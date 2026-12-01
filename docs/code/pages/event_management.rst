@@ -153,6 +153,24 @@ triggers to the same event. :class:`~psynet.modular_page.AudioPrompt` makes
    :pyobject: AudioPrompt.update_events
    :dedent: 4
 
+Browsers keep audio suspended until the participant clicks on the page. On a
+page that preloads audio as a media request, PsyNet asks the participant to
+turn on sound when needed. A custom component that plays or records sound in
+another way, for example through ``psynet.media.audioContext``, Tone.js or an
+unmuted ``<video>``, should declare it in its page script, before
+``trialConstruct``:
+
+.. code-block:: javascript
+
+    psynet.media.requireAudio();
+
+Code that plays through an ``AudioContext`` of its own passes it, so that the
+participant's click starts it too:
+
+.. code-block:: javascript
+
+    psynet.media.requireAudio(myAudioContext);
+
 Measuring reaction time
 -----------------------
 
@@ -209,6 +227,12 @@ the two:
         ),
         time_estimate=5,
     )
+
+This suits occasional timed responses. For a run of fast reaction time
+trials, such as a flanker or lexical decision task, keep the trials on one
+page so that each follows the last without waiting for the server, and
+measure each reaction time with the page module's response clock; see
+:doc:`/code/trials/keeping_a_task_on_one_page` and the ``flanker`` demo.
 
 A bot's default push-button answer has no event log, so ``rt_ms`` is
 ``None``. To test the timing path, return

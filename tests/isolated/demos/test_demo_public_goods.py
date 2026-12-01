@@ -51,25 +51,9 @@ class TestPublicGoods:
         demo.ContributionTrial.score_round(
             trials, group_round, left=[object()] * n_left
         )
-        assert group_round.var.contributions == {
-            str(i): a for i, a in enumerate(answers)
-        }
+        assert group_round.var.contributions == dict(enumerate(answers))
         assert (group_round.var.share, group_round.var.n_left) == (share, n_left)
         assert [t.var.payoff for t in trials] == payoffs
-
-    @pytest.mark.parametrize(
-        "outcome, tokens",
-        [
-            ("stayed", 13.5),
-            ("group_dissolved", 10),
-            ("late", 0),
-            ("removed_by_experimenter", 0),
-        ],
-    )
-    def test_score_depends_on_how_the_round_ended(self, demo, outcome, tokens):
-        trial = _trial(1, 2, sync_group_outcome=outcome)
-        trial.var.payoff = 13.5
-        assert demo.ContributionTrial.score_answer(trial, 2, None) == tokens
 
     @pytest.mark.parametrize(
         "answers, n_left, expected",

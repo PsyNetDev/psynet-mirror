@@ -133,7 +133,7 @@ async function expectChatMessage(page, content) {
 
 async function getPersistedMessageContents(page) {
   return page.evaluate(async () => {
-    const roomId = String(psynet.var.chatroom_room_id);
+    const roomId = String(psynet.pageConfig.chatroom_room_id);
     const url =
       `/chatroom_history?room_id=${encodeURIComponent(roomId)}` +
       `&participant_id=${encodeURIComponent(dallinger.identity.participantId)}` +
@@ -166,8 +166,14 @@ async function leaveRoomAndWait(page) {
 test("websocket_chatroom demo relays and persists messages between two participants", { tag: "@both" }, async ({
   browser,
   page,
-  context
+  context,
+  browserName
 }) => {
+  test.skip(
+    browserName === "webkit",
+    "Found with Dallinger#10095: on WebKit, a participant sometimes sees " +
+      "the room picker where the consent page is expected."
+  );
   const absDir = path.resolve("demos/features/websocket_chatroom");
   const { proc, urlPromise } = startExperiment(absDir);
   const secondContext = await browser.newContext();

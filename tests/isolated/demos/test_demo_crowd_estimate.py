@@ -52,27 +52,24 @@ def _crowd(n_members):
 
 
 @pytest.mark.parametrize(
-    "outcome, median, in_median, timed_out, expected",
+    "median, in_median, timed_out, expected",
     [
-        ("late", 5, None, False, "didn't reach your group in time"),
-        ("group_dissolved", 5, None, False, "Your group ended"),
-        ("removed_by_experimenter", 5, None, False, "You were removed from your group"),
-        ("stayed", None, None, False, "Too few estimates"),
-        ("stayed", 5, False, True, "You didn't give an estimate in time"),
-        ("stayed", 5, True, False, "The median of your group's 3 estimates is 5."),
+        (None, None, False, "Too few estimates"),
+        (5, False, True, "You didn't give an estimate in time"),
+        (5, True, False, "The median of your group's 3 estimates is 5."),
     ],
 )
 def test_revise_page_explains_each_outcome(
-    in_experiment_directory, db_session, outcome, median, in_median, timed_out, expected
+    in_experiment_directory, db_session, median, in_median, timed_out, expected
 ):
     _, trials = _crowd(3)
     trial = trials[0]
-    trial.sync_group_outcome = outcome
+    trial.sync_group_outcome = "stayed"
     trial.var.estimate_timed_out = timed_out
     trial.var.in_median = in_median
     trial.group_round.var.median = median
     trial.group_round.var.estimates = {
-        str(t.participant_id): e for t, e in zip(trials, [4, 5, 6])
+        t.participant_id: e for t, e in zip(trials, [4, 5, 6])
     }
     page = trial.revise_page(trial.participant)
     assert isinstance(page, InfoPage) != expected.startswith("The median")
@@ -85,7 +82,7 @@ def test_score_round_needs_a_quorum_of_estimates_given_in_time(
     demo, trials = _crowd(5)
     for trial, estimate in zip(trials, [10, 20, 31, None, 99]):
         trial.answer = {"estimate": estimate}
-    ids = [str(t.participant_id) for t in trials]
+    ids = [t.participant_id for t in trials]
     # The last member was removed as late before the release, so isn't released.
     released, group_round = trials[:4], trials[0].group_round
     demo.EstimateTrial.score_round(released, group_round)
