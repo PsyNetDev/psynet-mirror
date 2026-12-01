@@ -23,20 +23,19 @@ export function activate({root}) {
 
     document.addEventListener("keydown", keydown);
     return {
-        update({contents, response: handle, signal}) {
+        async update({contents, response: handle, signal}) {
             const wait = Math.max(0, answeredAt + GAP_MS - performance.now());
-            setTimeout(() => {
-                if (signal.aborted) return;  // a newer trial has started
-                counter.textContent = `Trial ${contents.trial} of ${contents.n_trials}`;
-                for (const side of ["left", "right"]) {
-                    const grey = contents[side];
-                    root.querySelector(`#${side}-patch`).style.backgroundColor = `rgb(${grey}, ${grey}, ${grey})`;
-                    labels[side].style.fontWeight = "";
-                }
-                patches.style.visibility = "visible";
-                response = handle;
-                handle.startClock();
-            }, wait);
+            await new Promise((resolve) => setTimeout(resolve, wait));
+            if (signal.aborted) return;  // a newer trial has started
+            counter.textContent = `Trial ${contents.trial} of ${contents.n_trials}`;
+            for (const side of ["left", "right"]) {
+                const grey = contents[side];
+                root.querySelector(`#${side}-patch`).style.backgroundColor = `rgb(${grey}, ${grey}, ${grey})`;
+                labels[side].style.fontWeight = "";
+            }
+            patches.style.visibility = "visible";
+            response = handle;
+            handle.startClock();
         },
         cleanup: () => document.removeEventListener("keydown", keydown),
     };

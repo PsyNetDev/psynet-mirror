@@ -45,7 +45,9 @@ class ContrastTrial(GeometricStaircaseTrial):
         return JSPage(
             "contrast",
             tags.div(
-                tags.p(id="trial-counter", cls="text-muted small"),
+                tags.p(
+                    id="trial-counter", cls="text-muted small", style="min-height:1.5em"
+                ),
                 tags.p("Which patch is brighter?"),
                 tags.div(
                     *[
