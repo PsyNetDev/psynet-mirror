@@ -54,9 +54,13 @@ function draw(context, board, view, me, colors) {
     }
     let head = snake.body[0];
     if (head) {
-      // The heads are darker, and the player's own has a white center.
+      // Heads have a dark outline. The player's own has a white center, and
+      // the others a white ring, so that dark snakes still show their heads.
       drawSquare(context, board, head, "#111827", 1);
-      drawSquare(context, board, head, player === me ? "#ffffff" : color, 5);
+      drawSquare(context, board, head, "#ffffff", 3);
+      if (player !== me) {
+        drawSquare(context, board, head, color, 6);
+      }
     }
   });
 }
