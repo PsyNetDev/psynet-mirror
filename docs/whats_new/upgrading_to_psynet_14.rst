@@ -471,7 +471,7 @@ Search for ``var.get(`` and ``conditional(``.
 
       # Before, this raised an error, because the condition returns a list;
       # now a non-empty list chooses the first branch
-      conditional(lambda participant: participant.var.answers, ...)
+      conditional("has_answers", lambda participant: participant.var.answers, ...)
 
 * Phones and tablets are allowed by default. Set
   ``allow_mobile_devices = false`` to keep a study desktop-only.
@@ -661,28 +661,8 @@ Search for ``def fail_participant``, ``def data_check``,
 * The ``fail_trials_on_premature_exit`` argument is ignored: when a
   participant leaves or fails, their unfinished trials always fail and their
   submitted trials are kept.
-* Timeline constructs no longer need labels; the old forms still work but
-  warn. Delete the label that ``conditional`` and ``switch`` took as their
-  first argument, so that ``conditional("is_adult", lambda participant: ...,
-  logic)`` becomes ``conditional(lambda participant: ..., logic)``, and delete
-  ``label=`` from ``for_loop``, ``sequence`` and ``randomize``.
-* ``while_loop`` still accepts a label, as ``label=...``, which names its
-  ``while_loop:<label>`` failure tag on timeout. If an analysis reads that
-  tag, change ``while_loop("rounds", ...)`` to ``while_loop(..., label="rounds")``;
-  otherwise delete the label. Without one, a lambda condition gives a tag such
-  as ``while_loop:lambda@experiment.py:42``, which changes when the file is
-  edited.
-* ``participant.branch_log`` is gone, and ``log_chosen_branch`` is ignored
-  with a warning; delete it, whether passed by keyword or by position. By
-  position it is the third ``True``/``False`` after the branches, so
-  ``conditional(condition, a, b, True, True, False, 7)`` becomes
-  ``conditional(condition, a, b, True, True, 7)``; the warning names its
-  position and value. If an
-  analysis needs to know which branch a participant took, store it with
-  ``participant.var`` in a ``CodeBlock``.
 
-See :doc:`/code/trials/participant_and_trial_failure` and
-:doc:`/code/writing_a_timeline`.
+See :doc:`/code/trials/participant_and_trial_failure`.
 
 16. Response processing and rendering
 -------------------------------------
