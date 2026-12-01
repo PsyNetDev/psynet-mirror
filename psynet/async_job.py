@@ -24,6 +24,9 @@ pointing at the job.
 
 A :class:`WorkerAsyncJob` has a priority, ``"high"`` or ``"low"``, naming the
 RQ queue it is enqueued on; workers take jobs from the ``high`` queue first.
+A CPU-heavy job goes to Dallinger's CPU queue of the same priority instead
+(``cpu_high`` or ``cpu_low``), when the ``cpu_processes_per_worker`` setting
+starts CPU workers to run it.
 """
 
 import datetime
@@ -51,6 +54,7 @@ from sqlalchemy import (
     and_,
     func,
     inspect,
+    literal,
     or_,
 )
 from sqlalchemy.exc import NoResultFound
@@ -82,6 +86,35 @@ def check_priority(priority):
         raise ValueError(
             f"Invalid async job priority {priority!r}; expected one of {PRIORITIES}."
         )
+
+
+def check_cpu_heavy(cpu_heavy, where, name="cpu_heavy"):
+    """Raise ``TypeError`` unless ``cpu_heavy`` is ``True`` or ``False``.
+
+    ``where`` names what needs the declaration, such as ``"WorkerAsyncJob"``,
+    and ``name`` the argument or attribute that declares it.
+    """
+    if not isinstance(cpu_heavy, bool):
+        raise TypeError(
+            f"{where} needs {name} = True or False. Say True if the "
+            "job computes for long, such as an audio analysis or model fit, so "
+            "that it runs in a CPU worker and doesn't stall other async jobs; "
+            "say False if it mostly waits, for example on a web API or the "
+            "database. See WorkerAsyncJob's cpu_heavy parameter."
+        )
+
+
+def _queue_name(priority, cpu_heavy):
+    """Return the RQ queue a :class:`WorkerAsyncJob` runs on.
+
+    Without CPU workers, ordinary workers take CPU jobs after all their
+    other queues, so a CPU-heavy job keeps its priority's queue then.
+    """
+    from psynet.utils import get_config
+
+    if cpu_heavy and get_config().get("cpu_processes_per_worker", 0) > 0:
+        return f"cpu_{priority}"
+    return priority
 
 
 _running_async_job = ContextVar("psynet_running_async_job", default=False)
@@ -658,31 +691,46 @@ def _launch_unless_cancelled(spec):
 
 
 _CPU_HEAVY_RATIO = 0.5
+# Shorter stalls of a worker's other jobs are harmless, so CPU-heavy jobs
+# declared otherwise are only flagged if one run used this much CPU, and
+# jobs declared CPU-heavy only if they ran this long on average.
+_STALL_WARNING_S = 0.5
 
 
 def _get_cpu_time_summary():
     """Return CPU and wall times of finished async jobs.
 
-    Jobs are grouped by where they run, label and priority. ``runs_in`` is
-    ``"worker"`` for :class:`WorkerAsyncJob` and ``"web"`` for
-    :class:`LocalAsyncJob`, which runs in a thread of the process that
-    enqueued it, usually the web process, and has no priority.
+    Jobs are grouped by where they run, label, priority and, for worker jobs,
+    their ``cpu_heavy`` declaration. ``runs_in`` is ``"worker"`` for
+    :class:`WorkerAsyncJob` and ``"web"`` for :class:`LocalAsyncJob`, which
+    runs in a thread of the process that enqueued it, usually the web
+    process, and has no priority or ``cpu_heavy``.
     """
     keys = [
         "runs_in",
         "label",
         "priority",
+        "cpu_heavy",
         "count",
         "mean_cpu",
         "max_cpu",
         "mean_wall",
     ]
     summary = []
-    for cls, runs_in in [(LocalAsyncJob, "web"), (WorkerAsyncJob, "worker")]:
+    for cls, runs_in, cpu_heavy, group_by in [
+        (LocalAsyncJob, "web", literal(None), []),
+        (
+            WorkerAsyncJob,
+            "worker",
+            WorkerAsyncJob.cpu_heavy,
+            [WorkerAsyncJob.cpu_heavy],
+        ),
+    ]:
         rows = (
             db.session.query(
                 cls.label,
                 cls.priority,
+                cpu_heavy,
                 func.count(cls.id),
                 func.avg(cls.cpu_time),
                 func.max(cls.cpu_time),
@@ -693,8 +741,8 @@ def _get_cpu_time_summary():
                 cls.cpu_time != None,  # noqa: E711
                 cls.time_taken != None,  # noqa: E711
             )
-            .group_by(cls.label, cls.priority)
-            .order_by(cls.label, cls.priority)
+            .group_by(cls.label, cls.priority, *group_by)
+            .order_by(cls.label, cls.priority, *group_by)
             .all()
         )
         summary += [dict(zip(keys, (runs_in, *row))) for row in rows]
@@ -707,8 +755,14 @@ def _format_cpu_time_summary(rows):
     A row counts as CPU-heavy when its mean CPU time is at least
     ``_CPU_HEAVY_RATIO`` of its mean wall time; such jobs need a CPU core
     each while they run, whereas I/O-bound jobs mostly wait. The "Runs in"
-    column says whether that core is in a worker or the web process. Web
-    jobs have no priority and show ``-``.
+    column says whether that core is in a worker or the web process. The
+    last two columns put a worker job's ``cpu_heavy`` setting next to the
+    measurement; web jobs have no setting and show ``-``. Notes after the
+    table point out worker jobs whose measurements contradict their
+    ``cpu_heavy`` setting, and their rows end with ``<- Warning`` or
+    ``<- Note``: CPU-heavy ones set to ``False`` that ran for at least
+    ``_STALL_WARNING_S`` of CPU once, and ones set to ``True`` that are not
+    CPU-heavy and ran for at least ``_STALL_WARNING_S`` on average.
     """
     if not rows:
         return "No async jobs finished."
@@ -720,11 +774,35 @@ def _format_cpu_time_summary(rows):
         "Mean CPU (s)",
         "Max CPU (s)",
         "Mean wall (s)",
-        "CPU-heavy",
+        "cpu_heavy",
+        "Measured CPU-heavy",
+        "",
     ]
     table = [header]
+    notes = []
     for row in rows:
         cpu_heavy = row["mean_cpu"] >= _CPU_HEAVY_RATIO * row["mean_wall"]
+        declared = row.get("cpu_heavy")
+        flag = ""
+        if declared is False and cpu_heavy and row["max_cpu"] >= _STALL_WARNING_S:
+            flag = "<- Warning"
+            notes.append(
+                f"Warning: worker job {row['label']!r} looks CPU-heavy but is "
+                "declared cpu_heavy=False, so it can stall the other async "
+                "jobs in its worker process. Declare it CPU-heavy unless its "
+                "measured CPU time includes other jobs running beside it."
+            )
+        elif (
+            declared is True and not cpu_heavy and row["mean_wall"] >= _STALL_WARNING_S
+        ):
+            flag = "<- Note"
+            notes.append(
+                f"Note: worker job {row['label']!r} is declared cpu_heavy=True "
+                "but mostly waits; with cpu_heavy=False it could run beside "
+                "other jobs instead of queueing for a CPU worker, unless it "
+                "waits without letting them run, as in a C extension's "
+                "network call."
+            )
         table.append(
             [
                 row["runs_in"],
@@ -734,19 +812,22 @@ def _format_cpu_time_summary(rows):
                 f"{row['mean_cpu']:.3f}",
                 f"{row['max_cpu']:.3f}",
                 f"{row['mean_wall']:.3f}",
+                {True: "True", False: "False"}.get(declared, "-"),
                 "yes" if cpu_heavy else "no",
+                flag,
             ]
         )
     widths = [max(len(cell) for cell in column) for column in zip(*table)]
     lines = [
-        f"Async job CPU time (CPU-heavy: mean CPU >= {_CPU_HEAVY_RATIO:.0%} "
-        "of mean wall time):"
+        f"Async job CPU time (Measured CPU-heavy: mean CPU >= "
+        f"{_CPU_HEAVY_RATIO:.0%} of mean wall time):"
     ]
     for line in table:
         cells = [cell.ljust(width) for cell, width in zip(line[:3], widths[:3])]
-        cells += [cell.rjust(width) for cell, width in zip(line[3:], widths[3:])]
-        lines.append("  " + "  ".join(cells))
-    return "\n".join(lines)
+        cells += [cell.rjust(width) for cell, width in zip(line[3:7], widths[3:7])]
+        cells += [cell.ljust(width) for cell, width in zip(line[7:], widths[7:])]
+        lines.append(("  " + "  ".join(cells)).rstrip())
+    return "\n".join(lines + notes)
 
 
 def _get_pending_job_summary():
@@ -887,14 +968,28 @@ class WorkerAsyncJob(AsyncJob):
         jobs from the ``high`` queue before the ``low`` queue, but do not
         interrupt a running job: a high-priority job still waits for a free
         worker if every worker is busy.
+    cpu_heavy : bool
+        Required. ``True`` for a job that computes for long without waiting
+        on the network or the database, such as an audio analysis; ``False``
+        for a job that mostly waits, such as a web API call. A worker runs
+        many jobs at once in one process, and a CPU-heavy job would stall all
+        of them. If ``cpu_processes_per_worker`` is above 0 (PsyNet's default
+        is 1), a CPU-heavy job runs on the ``cpu_high`` or ``cpu_low`` queue,
+        in a process that runs one job at a time and takes ``cpu_high`` jobs
+        first; otherwise it runs on its priority's queue. A job that waits without yielding to gevent,
+        such as a network call made by a C extension, stalls the worker too,
+        so mark it ``True`` even though it uses little CPU. ``psynet test
+        local`` warns when a job's measured CPU time contradicts its
+        declaration.
     """
 
     cancelled = Column(Boolean, default=False)
+    cpu_heavy = Column(Boolean, default=False)
 
     def get_launch_spec(self) -> dict:
         spec = super().get_launch_spec()
         spec["timeout"] = self.timeout
-        spec["priority"] = self.priority
+        spec["queue"] = _queue_name(self.priority, self.cpu_heavy)
         return spec
 
     def __init__(
@@ -911,8 +1006,11 @@ class WorkerAsyncJob(AsyncJob):
         unique=False,
         timeout=None,
         priority="high",
+        cpu_heavy=None,
     ):
         check_priority(priority)
+        check_cpu_heavy(cpu_heavy, "WorkerAsyncJob")
+        self.cpu_heavy = cpu_heavy
         super().__init__(
             function,
             arguments,
@@ -929,13 +1027,13 @@ class WorkerAsyncJob(AsyncJob):
         )
 
     @classmethod
-    def get_redis_queue(cls, priority):
-        """Return the RQ queue for jobs of the given priority."""
-        return Queue(priority, connection=redis_conn)
+    def get_redis_queue(cls, name):
+        """Return the RQ queue with the given name, such as ``"high"`` or ``"cpu_high"``."""
+        return Queue(name, connection=redis_conn)
 
     @classmethod
     def launch(cls, spec: dict):
-        cls.get_redis_queue(spec["priority"]).enqueue_call(
+        cls.get_redis_queue(spec["queue"]).enqueue_call(
             func=cls.call_function_with_logger,
             args=(),
             kwargs=dict(async_job_id=spec["id"]),
