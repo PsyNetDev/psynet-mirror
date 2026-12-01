@@ -23,7 +23,7 @@ closes once nobody is left on it, and the next participant founds a new
 society with a new lake.
 
 The game records each catch with ``record``, so the export reads the
-society's history from the lake's ``moments``.
+catches from the lake's ``moments``.
 """
 
 import random
@@ -364,9 +364,7 @@ def get_timeline():
             max_wait_time=GROUPING_WAIT,
             waiting_message="Waiting for a society to join…",
         ),
-        conditional(
-            "newcomer", lake_is_open, PageMaker(history_page, time_estimate=20)
-        ),
+        conditional("newcomer", lake_is_open, PageMaker(tips_page, time_estimate=20)),
         PlayLiveGame(
             group_type="society",
             game_class=Fishing,
@@ -417,7 +415,7 @@ def lake_is_open(participant: Participant) -> bool:
     return "fishing" in society.running_live_games
 
 
-def history_page(participant: Participant):
+def tips_page(participant: Participant):
     """Show a newcomer the tips of members who have left."""
     society = participant.active_sync_groups["society"]
     tips = [
@@ -434,7 +432,7 @@ def history_page(participant: Participant):
                 for tip in tips[-TIPS_SHOWN:]:
                     tags.li(tip)
         else:
-            tags.p("Nobody has left the society yet, so there are no tips.")
+            tags.p("There are no tips yet.")
     return InfoPage(content, time_estimate=20)
 
 
@@ -448,7 +446,7 @@ def leave_a_tip(intro: str):
                     water(),
                     tags.p(
                         f"{intro} Leave one tip for the members who come after "
-                        "you. Newcomers will see it when they join the society.",
+                        "you. Newcomers will see the latest tips when they join the society.",
                         cls="fish-tip-intro",
                     ),
                 )
@@ -527,8 +525,8 @@ class Exp(psynet.experiment.Experiment):
         advance_past_wait_pages([founder])
         assert founder.current_page_label == "fish"
 
-        # Newcomers join the society while the others fish, read its
-        # history, and sail onto the lake without waiting. The third makes
+        # Newcomers join the society while the others fish, read the tips
+        # page, and sail onto the lake without waiting. The third makes
         # the lake too crowded, so the founder retires.
         for bot in newcomers:
             bot.take_page()

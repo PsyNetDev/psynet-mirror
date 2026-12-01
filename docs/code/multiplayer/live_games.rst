@@ -1446,7 +1446,8 @@ and its ``time`` in seconds since the game started, so
 messages, so like them they're written a few seconds behind the game, and
 they're in the exported ``realtime_event`` table, as effects with the name
 ``psynet_moment``. The ``microsociety_live`` demo records each catch as a
-moment and exports a row for each.
+moment, and its ``get_basic_data`` reads the catches from the moments, one
+row per catch.
 
 Dallinger also saves copies of the game's state, at most every five seconds
 by default (the game's ``checkpoint_interval``), and when the game ends.
