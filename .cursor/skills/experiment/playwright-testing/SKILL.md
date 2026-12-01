@@ -53,9 +53,10 @@ module.exports = defineConfig({
 });
 ```
 
-Start the experiment with `psynet debug local` in one terminal and wait for the
-ad URL in its log. From a non-interactive background shell, keep stdin open
-(`tail -f /dev/null | psynet debug local`), or the server can stop silently.
+Start the experiment with `psynet debug local --no-browsers` in one terminal
+and wait for the ad URL in its log. From a non-interactive background shell,
+keep stdin open (`tail -f /dev/null | psynet debug local --no-browsers`), or
+the server can stop silently.
 Set `PSYNET_URL` to the ad URL's scheme, host and port, and run the walk from
 another terminal:
 
@@ -110,6 +111,27 @@ await expect(page.locator("#main-body")).toContainText("How pleasant");
 
 A barrier or `wait_while` hold keeps the visible page and its
 `window.pageUuid` until the hold ends, so the helper also waits through holds.
+
+## Pages shown in advance
+
+With `prepare_trials_in_advance=True`, the server builds the next trials'
+pages before the earlier trials are answered. If a trial's page depends on
+an earlier answer, the browser logs "The page shown in advance no longer
+matches the server's" and replaces it with the server's page, so participants
+see the page flicker. Bot tests can't catch this. Fail the walk on it instead:
+
+```js
+let stalePages = [];
+test.beforeEach(({ context }) => {
+  stalePages = [];
+  context.on("console", (message) => {
+    if (message.text().includes("The page shown in advance no longer matches")) {
+      stalePages.push(message.text());
+    }
+  });
+});
+test.afterEach(() => expect(stalePages).toEqual([]));
+```
 
 ## Layout checks
 

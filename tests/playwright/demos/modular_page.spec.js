@@ -150,6 +150,11 @@ async function expectRejectedSubmissionRestores(page, button) {
     { times: 1 }
   );
   await expect(button).toBeEnabled({ timeout: STEP_TIMEOUT_MS });
+  // The next page may have been rendered in advance, which would be swapped
+  // in at once instead of waiting for the held submission.
+  await page.evaluate(() => {
+    psynet.upcomingPages = [];
+  });
   const boxBefore = await button.boundingBox();
   const spinner = button.locator(".psynet-button-spinner");
   try {
@@ -172,7 +177,12 @@ async function expectRejectedSubmissionRestores(page, button) {
   await expect(button).not.toHaveAttribute("aria-busy");
 }
 
-test("modular_page feature demo", { tag: "@both" }, async ({ page, context }) => {
+test("modular_page feature demo", { tag: "@both" }, async ({ page, context, browserName }) => {
+  test.fail(
+    browserName === "webkit",
+    "Found with Dallinger#10095: on WebKit, the frame-slider video page " +
+      "stays in trialConstruct and never enables Next."
+  );
   const absDir = path.resolve("demos/features/modular_page");
   await withExperiment(page, context, absDir, async (experimentPage) => {
     const submitTracker = startResponseSubmitTracker(experimentPage);
