@@ -47,7 +47,7 @@ have already failed. Otherwise, in this order, it:
 6. redirects the participant to ``unsuccessful_end``, unless they are already
    in an end branch or have completed the experiment.
 
-Three exceptions to this order remove the participant from groups before
+Four exceptions to this order remove the participant from groups before
 calling ``fail()``, so fail routines no longer see those groups in
 ``active_sync_groups``:
 
@@ -56,6 +56,10 @@ calling ``fail()``, so fail routines no longer see those groups in
 - a ``GroupBarrier``'s ``max_wait_action="fail"`` removes the waiter from all
   their groups (the barrier's as ``"waited_too_long"``, the others as
   ``"left_experiment"``);
+- a :class:`~psynet.live_game.PlayLiveGame`'s ``absent_action="fail"``
+  removes a player who didn't play its game from all their groups (the
+  PlayLiveGame's as ``"no_show"`` or ``"left_game"``, the others as
+  ``"left_experiment"``), once the game's result is saved;
 - a group dissolving with ``below_quorum="fail"`` removes them from that group
   (as ``"group_dissolved"``).
 
@@ -80,6 +84,15 @@ submitted answer is not stored, and ``_finalize_trial`` does not run for that
 trial. Timeline holds are the exception: they are rebuilt and resumed as
 usual so that their wait is settled. Code must not assume that an open page
 means its trial will complete.
+
+Queuing the redirect also queues a directed ``timeline_hold_wake`` message
+with ``reason="participant_failed"`` and the open page's ``page_uuid``
+(``_queue_failure_redirect``), unless a hold wake was queued for the page,
+so that a page with a group websocket (see ``_arrival_updates_for``)
+reloads ``/timeline`` straight away. Because pub/sub messages are lost
+before the websocket connects, ``arrival_notice_payload``, which the page
+fetches when it connects, reports the same page as ``failed_on_page``. Pages
+without a group websocket still wait for their next request.
 
 Sync groups
 ~~~~~~~~~~~
