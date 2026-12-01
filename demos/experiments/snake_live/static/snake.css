@@ -13,7 +13,7 @@
   /* Square, and small enough to fit the window with the text around it,
      including a row of scores for each player, since the arrow keys that
      steer the snake would otherwise scroll the page. */
-  width: min(100%, 100vh - 19rem - var(--snake-players, 2) * 2rem);
+  width: min(100%, 100vh - 20rem - var(--snake-players, 2) * 2.1rem);
   height: auto;
   margin: 0 auto;
   border: 1px solid #d8e2ef;

@@ -8,9 +8,9 @@ eaten pays a reward.
 
 Each snake has its player's pseudonym colour, and the scores below the board
 show each player's sticker in place of their name, so players can tell whose
-snake is whose. If two
-players in a group happen to share a colour, the snakes get the game's own
-colours instead, shown by a swatch next to each score.
+snake is whose. If two players in a group happen to share a colour, or the
+page doesn't know the colours, the snakes get the game's own colours instead,
+shown by a swatch next to each score.
 
 The game moves every snake one square on each of its ticks, eight times a
 second. A page only sends the game which way the player wants to turn. The

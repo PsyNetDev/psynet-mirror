@@ -22,9 +22,7 @@ function drawSquare(context, board, square, color, inset) {
 
 function drawFood(context, board, square) {
   let size = board.square;
-  context.font = `${size - 2}px sans-serif`;
-  context.textAlign = "center";
-  context.textBaseline = "middle";
+  // Emoji sit slightly high in their line box.
   context.fillText("🍎", (square[0] + 0.5) * size, (square[1] + 0.5) * size + 1);
 }
 
@@ -44,6 +42,9 @@ function draw(context, board, view, me, colors) {
   let size = board.size * board.square;
   context.fillStyle = "#f8fbff";
   context.fillRect(0, 0, size, size);
+  context.font = `${board.square - 2}px sans-serif`;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
   for (let square of view.food) {
     drawFood(context, board, square);
   }
@@ -71,6 +72,7 @@ export function activate({ root, config, psynet }) {
   let board = config.snake_board;
   let context = root.querySelector("#snake-board").getContext("2d");
   let timer = root.querySelector("#snake-timer");
+  let game = root.querySelector("#snake-game");
   let scores = root.querySelector("#snake-scores");
   let shownScores = null;
 
@@ -94,7 +96,11 @@ export function activate({ root, config, psynet }) {
   });
 
   function showScores(view, { colors, pseudonyms }) {
-    let key = JSON.stringify([view.snakes.map((snake) => [snake.food, snake.crashes]), colors]);
+    let key = JSON.stringify([
+      view.snakes.map((snake) => [snake.food, snake.crashes]),
+      colors,
+      live.players.map((shown) => [shown.label, shown.you, shown.sticker_html]),
+    ]);
     if (key === shownScores) {
       return;
     }
@@ -108,6 +114,7 @@ export function activate({ root, config, psynet }) {
         if (shown?.sticker_html) {
           let sticker = document.createElement("span");
           sticker.className = "snake-sticker";
+          // PsyNet escapes the sticker's HTML on the server.
           sticker.innerHTML = shown.sticker_html;
           item.append(sticker);
         }
@@ -151,7 +158,7 @@ export function activate({ root, config, psynet }) {
   // The game moves every snake on its ticks, and each tick's view shows the
   // whole board, so the page draws each view as it arrives.
   live.onChange((view) => {
-    root.querySelector("#snake-game").style.setProperty("--snake-players", view.snakes.length);
+    game.style.setProperty("--snake-players", view.snakes.length);
     let colors = snakeColors(board, live.players, view.snakes.length);
     draw(context, board, view, live.player, colors.colors);
     showScores(view, colors);
