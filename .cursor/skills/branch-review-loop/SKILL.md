@@ -59,7 +59,8 @@ for the user's approval. They may prefer fewer reviews or other models.
 - Push fixes with `git push -o ci.skip` (see "CI status checks" in
   `AGENTS.md`): reviewers read the local worktree, so these pushes only
   keep the MR up to date. Run the affected test files locally before each
-  review, and CI once at the converged head, before asking for approval.
+  review, and CI once at the converged head, before asking for approval,
+  by starting a merge request pipeline.
   A fix for a CI failure restarts the count only if it changes behaviour.
 
 ## When to step back
