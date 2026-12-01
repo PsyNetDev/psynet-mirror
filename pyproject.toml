@@ -60,8 +60,9 @@ experiment = [
     "botocore",
     # 13.1.0 runs local PostgreSQL 18, which `psynet services ensure` matches.
     # Pinned to the Dallinger master commit after 13.1.0 that merged
-    # Dallinger#10431 (live game runner stats) until it is released.
-    "dallinger[docker] @ git+https://github.com/Dallinger/Dallinger.git@966e4688549c110f8519ee38221a65f0031a6799",
+    # Dallinger#10459 (CPU workers), after Dallinger#10431 (live game runner
+    # stats), until they are released.
+    "dallinger[docker] @ git+https://github.com/Dallinger/Dallinger.git@fb29d49d39b842a28d49119359d4405900a52f2d",
     "debugpy",
     "dominate>=3.1",
     "flask",

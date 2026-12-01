@@ -92,11 +92,13 @@ in the JSON) is only reported, but if the summary warns that it grew during
 a steady state, the workers can't keep up long-term. That check uses the
 validation test if there is one, otherwise the largest passing test or the
 first failing one. For CPU-heavy jobs,
-also work out worker throughput: one worker process keeps up with about
-(session length) ÷ (job CPU time × jobs per participant) participants, with
-`cpu_avg` from `async_job_stats`. If the queue fails the next count, set
-`worker_greenlets_per_process = 1` and raise `worker_processes`, about one
-per spare CPU core. Report how you reached the recommended number of participants.
+also work out worker throughput: one CPU worker keeps up with about
+(session length) ÷ (job run time × jobs per participant) participants, with
+`avg` (the mean wall time) from `async_job_stats`, because a CPU worker is
+busy for the job's whole run and `cpu_avg` misses subprocesses' CPU time. If the queue fails the next count, check
+that the CPU-heavy jobs are marked `cpu_heavy` (so they run in CPU workers)
+and raise `worker_processes` until there is about one CPU worker per spare
+CPU core (spare cores ÷ `cpu_processes_per_worker`). Report how you reached the recommended number of participants.
 
 Each search test lasts one session but at most 5 minutes, so in a longer
 experiment the search only loads its first few minutes, such as consent and

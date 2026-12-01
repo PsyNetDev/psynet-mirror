@@ -125,18 +125,21 @@ Measuring async job CPU
 -----------------------
 
 At the end of ``psynet test local``, PsyNet logs how much CPU each kind of
-async job used, grouped by where the job runs, label and
-:ref:`priority <async_job_priority>`:
+async job used, grouped by where the job runs, label,
+:ref:`priority <async_job_priority>` and ``cpu_heavy`` declaration:
 
 .. code-block:: text
 
-    Async job CPU time (CPU-heavy: mean CPU >= 50% of mean wall time):
-      Runs in  Label           Priority  Count  Mean CPU (s)  Max CPU (s)  Mean wall (s)  CPU-heavy
-      worker   AsyncCodeBlock  high          2         0.027        0.052          0.085         no
+    Async job CPU time (Measured CPU-heavy: mean CPU >= 50% of mean wall time):
+      Runs in  Label           Priority  Count  Mean CPU (s)  Max CPU (s)  Mean wall (s)  cpu_heavy  Measured CPU-heavy
+      worker   AsyncCodeBlock  high          2         0.027        0.052          0.085  False      no
 
 ``worker`` rows are :class:`~psynet.async_job.WorkerAsyncJob` jobs, which run
 in worker processes. ``web`` rows are :class:`~psynet.async_job.LocalAsyncJob`
-jobs, such as asset deposits, which run in a thread of the web process. A
+jobs, such as asset deposits, which run in a thread of the web process. The
+last two columns put a worker job's ``cpu_heavy`` setting next to whether it
+measured as CPU-heavy; a row that contradicts its setting ends with
+``<- Warning`` or ``<- Note``, explained after the table. A
 CPU-heavy worker job keeps a core busy while it runs, so as load grows it
 needs more worker processes and a server with a core for each (see
 :ref:`performance_testing_async_workers`). An I/O-bound job, such as an API
@@ -261,7 +264,7 @@ crashes or that you interrupt keeps the tests that finished (see
 Async workers
 -------------
 
-Async jobs run in worker processes, separate from the web server. Two
+Async jobs run in worker processes, separate from the web server. Three
 config variables (see :doc:`/reference/configuration`) set how many run at
 once:
 
@@ -270,27 +273,34 @@ once:
   with ``num_dynos_worker`` instead.
 - ``worker_greenlets_per_process`` (default 20): how many jobs each process
   runs at once.
+- ``cpu_processes_per_worker`` (PsyNet's default 1): how many CPU workers
+  each worker process starts beside it for CPU-heavy jobs.
 
 Jobs in one process only overlap while they wait, for example on a web API
 or the database. A CPU-heavy job, such as audio analysis in Python, blocks
 the other jobs in its process: in the ``async_codeblock`` demo, one process
 finished about 14 one-second jobs a second when they slept, but only about
-one a second when they computed. For CPU-heavy jobs, such as tapping
-experiments that analyse recordings with REPP, set
-``worker_greenlets_per_process = 1`` and plan on about one worker process
-per CPU core. On SSH servers the workers get a low CPU priority, so they
-don't slow down participants' pages.
+one a second when they computed. Such jobs therefore run in CPU workers,
+which run one job at a time. Every job declares whether it is CPU-heavy
+(see :ref:`async_job_cpu_heavy`); recording trials such as
+:class:`~psynet.trial.audio.AudioRecordTrial` declare their analysis
+CPU-heavy. Plan on a CPU core for each CPU worker. On SSH servers the workers get a low CPU priority, so they don't
+slow down participants' pages.
 
 The summary estimates ``worker_processes`` from the steady state of one
 test, aiming to keep the workers about 70% busy at the recommended number
-of participants, and suggests ``worker_greenlets_per_process = 1`` when
-the jobs are CPU-heavy. For example, a tapping study with 43 s of audio
-analysis per 13-minute session gets::
+of participants. With CPU workers, it sizes them the same way and
+recommends enough worker processes for whichever needs more. Without CPU
+workers (``cpu_processes_per_worker = 0``), it suggests
+``worker_greenlets_per_process = 1`` when the other jobs are CPU-heavy; with
+them, the CPU table after ``psynet test local`` warns about such jobs instead,
+so declare them CPU-heavy. For example, a tapping study
+with 43 s of audio analysis per 13-minute session gets::
 
-    In the 130-bot test, jobs that participants wait for waited too long for one of the 10 worker processes.
+    In the 130-bot test, jobs that participants wait for waited too long for one of the 10 worker processes, up to 200 jobs at once, and 10 CPU workers.
     Recommended settings for 96 participants at once:
         worker_processes = 10
-    In the 96-bot validation test, the 10 worker processes were busy 55% of the time. Keep the current 10 (the load needs about 8). To go above 96, raise worker_processes above 10 and test again.
+    In the 96-bot validation test, the 10 CPU workers were busy 55% of the time. Keep the current 10 (the load needs about 8). To go above 96, raise worker_processes above 10 and test again.
 
 The settings are in ``config.txt`` form. ``(minimum)`` marks an estimate
 from workers that were saturated, and ``(all the cores left)`` a number
