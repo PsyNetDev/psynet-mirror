@@ -1,1 +1,1 @@
-Updated the Dallinger pin to a master commit whose development server keeps serving while it watches files for changes and waits on database queries, so real-time views in `psynet debug local` no longer stall or arrive in bursts.
+Updated the Dallinger pin to a commit whose development server keeps serving while it watches files for changes and waits on database queries, so real-time views in `psynet debug local` no longer stall or arrive in bursts. CPU workers now run each CPU-heavy async job in a process of their own, so they stop it at its timeout even while it computes.
