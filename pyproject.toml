@@ -65,7 +65,7 @@ experiment = [
     # Dallinger#10459 and #10484 (CPU workers and their job timeouts) and
     # Dallinger#10473 (dev worker and clock start without auto-reload), until
     # they are released.
-    "dallinger[docker] @ git+https://github.com/Dallinger/Dallinger.git@26de290f88a22ee34958f9681feb8137a072b805",
+    "dallinger[docker] @ git+https://github.com/pmcharrison/Dallinger.git@3d925c42e14f798c2e55be97c8ce8ae83c25a73f",
     "debugpy",
     "dominate>=3.1",
     "flask",
