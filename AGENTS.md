@@ -287,7 +287,68 @@ a Known limitations item), open a GitLab issue for it, one issue per item,
 with a Problem and an Idea section, and link the issue from the merge request
 description. Draft the issue and ask the user before creating it, unless they
 have already approved. Create it with `glab issue create` or the GitLab API
-(`GITLAB_TOKEN`).
+(`GITLAB_TOKEN`), passing `--label "type::<...>,area::<...>,needs-triage"`
+(plus `recruiter::*` or flags such as `dallinger`, `performance`, `breaking`,
+or `security` when applicable) — never leave new issues unlabeled or default
+to `type::maintenance` for features or docs.
+
+## GitLab issue triage
+
+PsyNet uses a 32-label GitLab taxonomy (31 active labels + closed-only
+`obsolete`) managed alongside the [PsyNet Triage app](https://psynetdev.gitlab.io/triage/)
+(source: [`PsyNetDev/triage`](https://gitlab.com/PsyNetDev/triage)) and the
+GitLab [Triage & Priority board](https://gitlab.com/PsyNetDev/PsyNet/-/boards/11840617).
+
+**Workflow:**
+
+- Human-filed issues enter the queue via `.gitlab/issue_templates/Bug.md` or
+  `.gitlab/issue_templates/Feature.md`, which pre-apply `type::bug` /
+  `type::feature` and `needs-triage`. Agent-filed issues must apply `type::*`,
+  `area::*`, and `needs-triage`.
+- Scheduled triage (`PsyNetDev/triage`) classifies `needs-triage` and unlabeled
+  issues/MRs, suggests a tentative `priority::*` and GitLab Weight, and opens a
+  weekly digest issue; it leaves `needs-triage` on and never auto-closes issues.
+- Maintainers review the digest in the triage app or Triage & Priority board,
+  confirm or adjust `priority::*`, and remove `needs-triage` once reviewed.
+- Do not add workflow-state labels (use GitLab's native Work Item Status,
+  assignees, linked MRs, and `Draft:` / Reviewer instead) and do not use
+  milestones in regular triage.
+
+**32-label taxonomy:**
+
+- **`type::*`** (4, scoped — required on every open issue except meta/digest
+  issues): `type::bug`, `type::feature`, `type::maintenance`, `type::docs`.
+  *Tie-breakers:* prose/README/docs/skill-only edits → `type::docs`; tests or
+  tooling that enforce/generate docs → `type::maintenance`; performance errors
+  or regressions → `type::bug` + `performance`; proactive scaling or tuning →
+  `type::maintenance` + `performance`.
+- **`priority::*`** (3, scoped — set during triage and confirmed by
+  maintainers): `priority::high`, `priority::medium`, `priority::low`. Routine
+  follow-ups can omit `priority::*` until triaged unless clearly urgent.
+- **`area::*`** (14, scoped — set the one primary subsystem; pure cross-cutting
+  `type::docs` issues may omit it): `area::core`, `area::trials-timeline`,
+  `area::deploy`, `area::cli`, `area::frontend-media`, `area::multiplayer`,
+  `area::recruiters`, `area::dev-tooling`, `area::export`, `area::dashboard`,
+  `area::testing-ci`, `area::demos`, `area::agent-skills`, `area::translation`.
+  *Seam tie-breakers:* `demos/`-only changes → `area::demos` (a framework bug
+  exposed by a demo takes the framework area); `pytest`, Playwright, `Bot`,
+  `performance-test`, or CI → `area::testing-ci`; `psynet/dev/*`, pre-commit,
+  packaging, or release automation → `area::dev-tooling`; `psynet/export/` or
+  `psynet/audit/` → `area::export`.
+- **`recruiter::*`** (3, scoped — optional, only for issues specific to one
+  recruiter): `recruiter::prolific`, `recruiter::lucid`,
+  `recruiter::lab-recruiter`. Pair with `area::recruiters` or the relevant
+  primary subsystem.
+- **Flags** (8, unscoped, multi-assignable): `needs-triage`,
+  `needs-discussion` (routes open questions/decisions to the weekly review),
+  `dallinger` (requires upstream `Dallinger/Dallinger` work), `security`,
+  `breaking` (targets next major release and needs a `breaking` changelog
+  fragment), `performance`, `release` (release MRs and release-engineering
+  tasks), and `obsolete` *(closed-only — never applied to open issues)*.
+
+For merge requests, labels are lightweight and optional: apply `type::*` and
+`area::*` (plus `breaking`, `dallinger`, `security`, or `release` when
+applicable).
 
 ## CLI development
 

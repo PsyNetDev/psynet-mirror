@@ -23,6 +23,8 @@ The process begins with identifying a particular *issue* that deserves to be fix
   :align: center
 
 |br|
+When opening a new issue on GitLab, pick the **Bug** or **Feature** template from the description template dropdown; each template prompts for the key context and pre-applies ``type::bug`` or ``type::feature`` together with ``needs-triage``. Maintainers triage incoming issues using scoped labels (``type::*``, ``priority::*``, ``area::*``, and optional ``recruiter::*``) plus cross-cutting flags (``needs-discussion``, ``dallinger``, ``security``, ``breaking``, ``performance``, ``release``) via the `PsyNet Triage app <https://psynetdev.gitlab.io/triage/>`__ and the GitLab `Triage & Priority board <https://gitlab.com/PsyNetDev/PsyNet/-/boards/11840617>`__.
+
 Let's suppose that we want to address issue #288, 'Add Node.participant and Network.participant attributes'.
 We click on the issue for more detail:
 
