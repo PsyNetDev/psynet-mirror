@@ -16,6 +16,9 @@ const EXPERIMENT_DIR = path.resolve("tests/playwright/experiments/enable_audio")
 // Playwright's own input counts as a click, so whether a real engine refuses
 // audio is not reproducible here; the test makes the browser refuse instead:
 // contexts report "suspended" and resume() never settles until allowed.
+// Once allowed, a context still reports "suspended" until resume() is called
+// on it, so a late browser statechange event (or user activation on mousedown)
+// cannot close the dialog before the test's click on #resume-button lands.
 // window.__audioPromptShows counts how often the dialog has opened.
 async function refuseAudioUntilAllowed(context) {
   await context.addInitScript(() => {
@@ -34,6 +37,20 @@ async function refuseAudioUntilAllowed(context) {
       childList: true,
       subtree: true,
     });
+    let allowAudio = false;
+    let resumedContexts = new WeakSet();
+    Object.defineProperty(window, "__allowAudio", {
+      configurable: true,
+      get() {
+        return allowAudio;
+      },
+      set(value) {
+        allowAudio = Boolean(value);
+        if (!allowAudio) {
+          resumedContexts = new WeakSet();
+        }
+      },
+    });
     if (!window.BaseAudioContext) {
       return;
     }
@@ -41,12 +58,18 @@ async function refuseAudioUntilAllowed(context) {
     const state = Object.getOwnPropertyDescriptor(proto, "state").get;
     Object.defineProperty(proto, "state", {
       get() {
-        return window.__allowAudio ? state.call(this) : "suspended";
+        return allowAudio && resumedContexts.has(this)
+          ? state.call(this)
+          : "suspended";
       },
     });
     const resume = AudioContext.prototype.resume;
     AudioContext.prototype.resume = function () {
-      return window.__allowAudio ? resume.call(this) : new Promise(() => {});
+      if (!allowAudio) {
+        return new Promise(() => {});
+      }
+      resumedContexts.add(this);
+      return resume.call(this);
     };
   });
 }
