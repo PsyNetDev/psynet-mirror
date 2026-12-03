@@ -287,10 +287,10 @@ a Known limitations item), open a GitLab issue for it, one issue per item,
 with a Problem and an Idea section, and link the issue from the merge request
 description. Draft the issue and ask the user before creating it, unless they
 have already approved. Create it with `glab issue create` or the GitLab API
-(`GITLAB_TOKEN`), passing `--label "type::<...>,area::<...>,needs-triage"`
-(plus `recruiter::*` or flags such as `dallinger`, `performance`, `breaking`,
-or `security` when applicable) — never leave new issues unlabeled or default
-to `type::maintenance` for features or docs.
+(`GITLAB_TOKEN`), passing `--label "type::<...>,area::<...>"` (plus
+`recruiter::*` or flags such as `needs-discussion`, `dallinger`, `performance`,
+`breaking`, or `security` when applicable) — never leave new issues unlabeled or
+default to `type::maintenance` for features or docs.
 
 ## GitLab issue triage
 
@@ -301,15 +301,20 @@ GitLab [Triage & Priority board](https://gitlab.com/PsyNetDev/PsyNet/-/boards/11
 
 **Workflow:**
 
-- Human-filed issues enter the queue via `.gitlab/issue_templates/Bug.md` or
+- Human-filed issues use `.gitlab/issue_templates/Bug.md` or
   `.gitlab/issue_templates/Feature.md`, which pre-apply `type::bug` /
-  `type::feature` and `needs-triage`. Agent-filed issues must apply `type::*`,
-  `area::*`, and `needs-triage`.
-- Scheduled triage (`PsyNetDev/triage`) classifies `needs-triage` and unlabeled
-  issues/MRs, suggests a tentative `priority::*` and GitLab Weight, and opens a
-  weekly digest issue; it leaves `needs-triage` on and never auto-closes issues.
-- Maintainers review the digest in the triage app or Triage & Priority board,
-  confirm or adjust `priority::*`, and remove `needs-triage` once reviewed.
+  `type::feature`. Agent-filed issues must apply `type::*` and `area::*`.
+- Scheduled weekly auto-triage (`PsyNetDev/triage`) automatically classifies
+  new and unlabeled issues/MRs (`type::*`, `priority::*`, `area::*`, weight,
+  and applicable flags) and opens a weekly digest issue; it never auto-closes
+  issues.
+- Apply `needs-discussion` whenever an issue needs human input or a team
+  decision; maintainers review `needs-discussion` items and adjust priorities
+  or weights in the triage app or Triage & Priority board.
+- **Post-merge review:** For routine changes, authors merge once CI and
+  automated checks (such as `/branch-review`) are green; maintainers spot-check
+  merged MRs in the triage web app and apply `reviewed`. High-risk changes can
+  still use pre-merge review.
 - Do not add workflow-state labels (use GitLab's native Work Item Status,
   assignees, linked MRs, and `Draft:` / Reviewer instead) and do not use
   milestones in regular triage.
@@ -322,9 +327,10 @@ GitLab [Triage & Priority board](https://gitlab.com/PsyNetDev/PsyNet/-/boards/11
   tooling that enforce/generate docs → `type::maintenance`; performance errors
   or regressions → `type::bug` + `performance`; proactive scaling or tuning →
   `type::maintenance` + `performance`.
-- **`priority::*`** (3, scoped — set during triage and confirmed by
-  maintainers): `priority::high`, `priority::medium`, `priority::low`. Routine
-  follow-ups can omit `priority::*` until triaged unless clearly urgent.
+- **`priority::*`** (3, scoped — set during weekly auto-triage and adjusted by
+  maintainers as needed): `priority::high`, `priority::medium`, `priority::low`.
+  Routine follow-ups can omit `priority::*` until auto-triaged unless clearly
+  urgent.
 - **`area::*`** (14, scoped — set the one primary subsystem; pure cross-cutting
   `type::docs` issues may omit it): `area::core`, `area::trials-timeline`,
   `area::deploy`, `area::cli`, `area::frontend-media`, `area::multiplayer`,
@@ -339,16 +345,17 @@ GitLab [Triage & Priority board](https://gitlab.com/PsyNetDev/PsyNet/-/boards/11
   recruiter): `recruiter::prolific`, `recruiter::lucid`,
   `recruiter::lab-recruiter`. Pair with `area::recruiters` or the relevant
   primary subsystem.
-- **Flags** (8, unscoped, multi-assignable): `needs-triage`,
-  `needs-discussion` (routes open questions/decisions to the weekly review),
-  `dallinger` (requires upstream `Dallinger/Dallinger` work), `security`,
-  `breaking` (targets next major release and needs a `breaking` changelog
-  fragment), `performance`, `release` (release MRs and release-engineering
-  tasks), and `obsolete` *(closed-only — never applied to open issues)*.
+- **Flags** (8, unscoped, multi-assignable): `needs-discussion` (routes open
+  questions or issues needing human input to the weekly review), `dallinger`
+  (requires upstream `Dallinger/Dallinger` work), `security`, `breaking`
+  (targets next major release and needs a `breaking` changelog fragment),
+  `performance`, `release` (release MRs and release-engineering tasks),
+  `reviewed` (marks merged MRs spot-checked by maintainers during post-merge
+  review), and `obsolete` *(closed-only — never applied to open issues)*.
 
 For merge requests, labels are lightweight and optional: apply `type::*` and
 `area::*` (plus `breaking`, `dallinger`, `security`, or `release` when
-applicable).
+applicable); maintainers add `reviewed` after post-merge spot-checks.
 
 ## CLI development
 

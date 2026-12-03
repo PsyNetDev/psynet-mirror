@@ -23,7 +23,7 @@ The process begins with identifying a particular *issue* that deserves to be fix
   :align: center
 
 |br|
-When opening a new issue on GitLab, pick the **Bug** or **Feature** template from the description template dropdown; each template prompts for the key context and pre-applies ``type::bug`` or ``type::feature`` together with ``needs-triage``. Maintainers triage incoming issues using scoped labels (``type::*``, ``priority::*``, ``area::*``, and optional ``recruiter::*``) plus cross-cutting flags (``needs-discussion``, ``dallinger``, ``security``, ``breaking``, ``performance``, ``release``) via the `PsyNet Triage app <https://psynetdev.gitlab.io/triage/>`__ and the GitLab `Triage & Priority board <https://gitlab.com/PsyNetDev/PsyNet/-/boards/11840617>`__.
+When opening a new issue on GitLab, pick the **Bug** or **Feature** template from the description template dropdown; each template prompts for the key context and pre-applies ``type::bug`` or ``type::feature``. New issues are auto-triaged weekly with scoped labels (``type::*``, ``priority::*``, ``area::*``, and optional ``recruiter::*``), a GitLab weight, and cross-cutting flags (``needs-discussion``, ``dallinger``, ``security``, ``breaking``, ``performance``, ``release``). Apply ``needs-discussion`` whenever human input is needed; maintainers review flagged items and adjust priorities via the `PsyNet Triage app <https://psynetdev.gitlab.io/triage/>`__ and the GitLab `Triage & Priority board <https://gitlab.com/PsyNetDev/PsyNet/-/boards/11840617>`__.
 
 Let's suppose that we want to address issue #288, 'Add Node.participant and Network.participant attributes'.
 We click on the issue for more detail:
@@ -327,6 +327,8 @@ How do we ensure that every contribution passes through the core PsyNet develope
 Let's now talk about the specifics of the process. If we navigate to the corresponding merge request in GitLab/GitHub, we should see evidence of our recent activity. In particular, if we navigate to the 'Changes' tab, we should see a diff representation of the changes that we have introduced. At this point take a few minutes to read through this diff representation line-by-line to verify the correctness of the changes. It's surprising how many mistakes this process can catch, even if it feels unnecessary.
 
 If you use Cursor, also run the automatic code review described in :doc:`branch_review` before asking for a human review. It merges the latest target branch into yours, reviews the diff, and updates the merge request title and description. Record in the Automatic code review section of the description whether it was run.
+
+For routine changes where CI and automated checks are green, authors with merge access may merge and rely on **post-merge review**: maintainers spot-check merged merge requests in the `PsyNet Triage app <https://psynetdev.gitlab.io/triage/>`__ and mark them ``reviewed``. High-risk changes (and contributions without merge access) still use pre-merge review as described below.
 
 The next task is to pass your merge request to the first reviewer listed in your merge request's Description. If you yourself are a non-core PsyNet developer, then your first reviewer will generally also be a non-core PsyNet developer.
 

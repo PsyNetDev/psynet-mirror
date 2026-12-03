@@ -7,4 +7,4 @@
 ## Alternatives / scope notes
 <!-- Optional: constraints, backward-compatibility considerations, or related issues. -->
 
-/label ~"type::feature" ~"needs-triage"
+/label ~"type::feature"

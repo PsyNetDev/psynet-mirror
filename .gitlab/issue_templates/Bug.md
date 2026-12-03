@@ -13,4 +13,4 @@
 ## Logs or screenshots
 <!-- Paste relevant traceback, console output, or screenshot. -->
 
-/label ~"type::bug" ~"needs-triage"
+/label ~"type::bug"
