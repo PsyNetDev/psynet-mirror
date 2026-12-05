@@ -441,13 +441,14 @@ def test_barrier_for_arrival_overrides_cached_zero_flag(
     monkeypatch.setattr("psynet.experiment.is_experiment_launched", lambda: True)
     monkeypatch.setattr("psynet.sync._claim_barrier_instance", lambda *a, **kw: None)
 
+    exp = _make_experiment(Timeline(InfoPage("hello", time_estimate=1)))
     participant = Participant(
         worker_id="w1",
         assignment_id="a1",
         hit_id="h1",
         recruiter_id="hotair",
         mode="debug",
-        experiment=None,
+        experiment=exp,
     )
     db_session.add(participant)
     db_session.flush()
