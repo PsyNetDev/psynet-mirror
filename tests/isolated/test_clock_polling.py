@@ -18,6 +18,7 @@ from psynet.experiment import (
     _should_run_clock_poller,
 )
 from psynet.page import InfoPage
+from psynet.pytest_psynet import path_to_test_experiment
 from psynet.sync import Barrier, SimpleGrouper
 from psynet.timeline import Timeline, for_loop
 from psynet.trial.chain import ChainNode, ChainTrial, ChainTrialMaker
@@ -423,3 +424,66 @@ def test_clock_poller_fails_open_when_redis_errors(monkeypatch):
     _mark_clock_feature_used("barriers")
     assert _should_run_clock_poller("finalize_pending_trials") is True
     assert _should_run_clock_poller("finalize_pending_trials") is True
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+def test_barrier_for_arrival_overrides_cached_zero_flag(
+    in_experiment_directory, db_session, monkeypatch
+):
+    from psynet.participant import Participant
+    from psynet.sync import BarrierInstance
+
+    fake_redis = _FakeRedis()
+    fake_redis.set(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers", "0")
+    monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
+    monkeypatch.setattr("psynet.experiment.is_experiment_launched", lambda: True)
+    monkeypatch.setattr("psynet.sync._claim_barrier_instance", lambda *a, **kw: None)
+
+    participant = Participant(
+        worker_id="w1",
+        assignment_id="a1",
+        hit_id="h1",
+        recruiter_id="hotair",
+        mode="debug",
+        experiment=None,
+    )
+    db_session.add(participant)
+    db_session.flush()
+
+    barrier = Barrier("dynamic_barrier", lambda: False)
+    instance = BarrierInstance.for_arrival(barrier, participant)
+    assert instance is not None
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") == b"1"
+
+
+def test_set_nx_does_not_overwrite_concurrent_feature_activation(monkeypatch):
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
+    monkeypatch.setattr("psynet.experiment.is_experiment_launched", lambda: True)
+
+    exp = _make_experiment(Timeline(InfoPage("hello", time_estimate=1)))
+    monkeypatch.setattr("psynet.experiment.get_experiment", lambda: exp)
+
+    # Simulate web marking "barriers" = "1" while the clock's DB probe returns False.
+    def racy_probe():
+        fake_redis.set(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers", "1")
+        return False
+
+    monkeypatch.setattr("psynet.experiment._has_active_barrier_work", racy_probe)
+    calls = []
+    monkeypatch.setattr("psynet.sync.check_barriers", lambda: calls.append("barriers"))
+
+    Experiment._check_barriers()
+    # The clock's SET NX "0" must not clobber the concurrent "1".
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") == b"1"
+
+    Experiment._check_barriers()
+    assert calls == ["barriers"]
+
+
+def test_recording_summary_property_intact():
+    from psynet.trial.record import Recording
+
+    assert isinstance(Recording.recording_summary, property)

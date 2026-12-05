@@ -281,6 +281,9 @@ def _reserve_recording(
     _renew_lease(asset)
     db.session.add(asset)
     db.session.flush()
+    from .experiment import _mark_clock_feature_used
+
+    _mark_clock_feature_used("recordings")
     return asset, {
         "id": str(asset.id),
         "url": f"/media-upload/{asset.id}",
@@ -545,6 +548,9 @@ def _receive_recording_body(
                 + timedelta(seconds=recording.upload_context["processing_timeout"])
             )
             recording.upload_status = "received"
+        from .experiment import _mark_clock_feature_used
+
+        _mark_clock_feature_used("recordings")
         retained = True
     finally:
         stop_watchdog.set()

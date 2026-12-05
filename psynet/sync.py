@@ -6702,6 +6702,12 @@ class BarrierInstance(SQLBase, SQLMixin):
     @classmethod
     def for_arrival(cls, barrier, participant):
         """Return the stable instance that should receive this participant."""
+        from .experiment import _mark_clock_feature_used
+
+        # Mark explicitly because the insert below uses core pg_insert, which
+        # bypasses SQLAlchemy ORM after_insert events, and reactivation reuses
+        # an existing row.
+        _mark_clock_feature_used("barriers")
         # Group links may have been created immediately before this barrier.
         # Flush so association-backed ``active_sync_groups`` resolves the group.
         db.session.flush()

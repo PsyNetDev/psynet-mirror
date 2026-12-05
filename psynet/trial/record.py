@@ -38,13 +38,6 @@ class Recording(FileAsset):
     upload_max_bytes = Column(Integer)
     upload_context = Column(PythonDict)
 
-
-@event.listens_for(Recording, "after_insert", propagate=True)
-def _on_recording_inserted(mapper, connection, target):
-    from ..experiment import _mark_clock_feature_used
-
-    _mark_clock_feature_used("recordings")
-
     @property
     def recording_summary(self):
         """Return researcher-facing outcomes without upload credentials or file paths.
@@ -71,6 +64,13 @@ def _on_recording_inserted(mapper, connection, target):
             "upload_received_at": self.upload_received_at,
             "upload_processing_deadline": self.upload_processing_deadline,
         }
+
+
+@event.listens_for(Recording, "after_insert", propagate=True)
+def _on_recording_inserted(mapper, connection, target):
+    from ..experiment import _mark_clock_feature_used
+
+    _mark_clock_feature_used("recordings")
 
 
 class RecordingAnalysisPlot(FileAsset):
