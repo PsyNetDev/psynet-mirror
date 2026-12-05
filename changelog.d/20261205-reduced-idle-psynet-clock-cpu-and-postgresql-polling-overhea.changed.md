@@ -1,0 +1,1 @@
+Reduced idle PsyNet clock CPU and PostgreSQL polling overhead by skipping pollers for unused features, relaxing pending-trial recovery polling to 5 s, and backing off active pollers to 30 s when idle.

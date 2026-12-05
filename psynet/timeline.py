@@ -3409,7 +3409,13 @@ class Timeline:
         for elt in self.all_elts:
             elt.id = None
         self.elts["main"] = join(*elts, self.elts["main"])
-        self.__dict__.pop("trial_makers", None)
+        for attr in (
+            "trial_makers",
+            "has_growable_trial_makers",
+            "has_barriers",
+            "has_sync_groups",
+        ):
+            self.__dict__.pop(attr, None)
         self._compile()
 
     @property
@@ -3549,6 +3555,31 @@ class Timeline:
             for e in self.all_elts
             if isinstance(e, RegisterTrialMaker)
         }
+
+    @cached_property
+    def has_growable_trial_makers(self):
+        """Return whether any registered trial maker can grow chain networks."""
+        from .trial.chain import ChainTrialMaker
+
+        return any(
+            isinstance(trial_maker, ChainTrialMaker)
+            and getattr(trial_maker.network_class, "nodes_can_spawn", True)
+            for trial_maker in self.trial_makers.values()
+        )
+
+    @cached_property
+    def has_barriers(self):
+        """Return whether the timeline defines any synchronization barriers."""
+        return any(self._barriers())
+
+    @cached_property
+    def has_sync_groups(self):
+        """Return whether the timeline defines any sync-group barriers or groupers."""
+        from .sync import GroupBarrier, Grouper
+
+        return any(
+            isinstance(barrier, (Grouper, GroupBarrier)) for barrier in self._barriers()
+        )
 
     def get_trial_maker(self, trial_maker_id):
         try:

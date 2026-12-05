@@ -364,6 +364,136 @@ def is_experiment_launched():
     return redis_vars.get("launch_finished", default=False)
 
 
+_PARTICIPANT_ACTIVITY_REDIS_KEY = "psynet:last_participant_activity"
+_PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS = 10.0
+_CLOCK_IDLE_THRESHOLD_SECONDS = 300.0
+_CLOCK_IDLE_POLL_INTERVAL_SECONDS = 30.0
+_PARTICIPANT_ACTIVITY_EXACT_PATHS = frozenset(
+    {
+        "/ad",
+        "/consent",
+        "/start",
+        "/timeline",
+        "/response",
+        "/error-page",
+        "/terminate_participant",
+    }
+)
+_PARTICIPANT_ACTIVITY_PATH_PREFIXES = (
+    "/timeline/",
+    "/media-upload/",
+    "/asset/",
+    "/live_game/",
+    "/prepare_early_exit_plan/",
+    "/execute_early_exit_plan/",
+    "/participant_status/",
+    "/log/",
+)
+_last_participant_activity_write_monotonic = None
+_clock_poller_last_run = {}
+
+
+def _is_participant_activity_path(path):
+    """Return True if *path* represents participant traffic rather than health/admin checks."""
+    if not path:
+        return False
+    return path in _PARTICIPANT_ACTIVITY_EXACT_PATHS or path.startswith(
+        _PARTICIPANT_ACTIVITY_PATH_PREFIXES
+    )
+
+
+def _record_participant_activity(force=False):
+    """Record a throttled last-activity wall-clock timestamp in Redis."""
+    global _last_participant_activity_write_monotonic
+    now_monotonic = time.monotonic()
+    if (
+        not force
+        and _last_participant_activity_write_monotonic is not None
+        and (now_monotonic - _last_participant_activity_write_monotonic)
+        < _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS
+    ):
+        return
+    try:
+        db.redis_conn.set(_PARTICIPANT_ACTIVITY_REDIS_KEY, str(time.time()))
+        _last_participant_activity_write_monotonic = now_monotonic
+    except Exception:
+        logger.warning(
+            "Could not record participant activity timestamp in Redis.",
+            exc_info=True,
+        )
+
+
+def _get_last_participant_activity():
+    """Return the last recorded participant activity epoch timestamp, or ``None``."""
+    try:
+        raw = db.redis_conn.get(_PARTICIPANT_ACTIVITY_REDIS_KEY)
+        if raw is None:
+            return None
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        return float(raw)
+    except Exception:
+        logger.warning(
+            "Could not read participant activity timestamp from Redis.",
+            exc_info=True,
+        )
+        return None
+
+
+def _is_clock_idle():
+    """Return True when the experiment has had no participant traffic past the idle threshold."""
+    last_activity = _get_last_participant_activity()
+    if last_activity is None:
+        return False
+    return (time.time() - last_activity) >= _CLOCK_IDLE_THRESHOLD_SECONDS
+
+
+def _should_run_clock_poller(name):
+    """Gate a clock poller with idle backoff when no participant traffic has arrived recently."""
+    now = time.monotonic()
+    last_run = _clock_poller_last_run.get(name)
+    if (
+        last_run is not None
+        and (now - last_run) < _CLOCK_IDLE_POLL_INTERVAL_SECONDS
+        and _is_clock_idle()
+    ):
+        return False
+    _clock_poller_last_run[name] = now
+    return True
+
+
+def _reset_clock_poller_state():
+    """Clear in-process clock poller and activity-throttle state (used in tests)."""
+    global _last_participant_activity_write_monotonic
+    _last_participant_activity_write_monotonic = None
+    _clock_poller_last_run.clear()
+
+
+def _should_poll_grow_networks(exp):
+    """Return True if *exp* needs periodic network growth polling."""
+    if not isinstance(exp, Experiment):
+        return True
+    if type(exp).grow_networks is not Experiment.grow_networks:
+        return True
+    return exp.timeline.has_growable_trial_makers
+
+
+def _should_poll_barriers(exp):
+    """Return True if *exp* defines any barriers that need periodic polling."""
+    if not isinstance(exp, Experiment):
+        return True
+    return exp.timeline.has_barriers
+
+
+def _should_poll_sync_groups(exp):
+    """Return True if *exp* needs periodic sync-group maintenance polling."""
+    if not isinstance(exp, Experiment):
+        return True
+    if type(exp).check_sync_groups is not Experiment.check_sync_groups:
+        return True
+    return exp.timeline.has_sync_groups
+
+
 def json_serial(obj):
     """JSON serializer for objects not serializable by default json code"""
     if isinstance(obj, datetime):
@@ -1379,6 +1509,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         db.session.commit()
         redis_vars.set("launch_finished", True)
+        _record_participant_activity(force=True)
         self.notifier.on_launch()
 
         # This log message is used by the testing logic to identify when the experiment has been launched
@@ -1452,6 +1583,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @staticmethod
     def before_request():
         flask_app_globals.request_start_time = time.monotonic()
+        if _is_participant_activity_path(request.path):
+            _record_participant_activity()
         return (
             _refuse_cross_site_dashboard_request() or refuse_new_participant_if_full()
         )
@@ -2438,12 +2571,16 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @scheduled_task("interval", seconds=2, max_instances=1)
     @log_time_taken
     @staticmethod
-    @with_transaction
     def _grow_networks():
         if not is_experiment_launched():
             return
         exp = get_experiment()
-        exp.grow_networks()
+        if not _should_poll_grow_networks(exp):
+            return
+        if not _should_run_clock_poller("grow_networks"):
+            return
+        with transaction():
+            exp.grow_networks()
 
     @staticmethod
     def _fail_grown_network(network):
@@ -2468,7 +2605,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         networks = []
         exp = get_experiment()
         for trial_maker in exp.timeline.trial_makers.values():
-            if isinstance(trial_maker, ChainTrialMaker):
+            if isinstance(trial_maker, ChainTrialMaker) and getattr(
+                trial_maker.network_class, "nodes_can_spawn", True
+            ):
                 networks.extend(trial_maker.get_networks_ready_to_grow())
 
         if len(networks) > 0:
@@ -2492,27 +2631,36 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         """Resolve received and missing recordings without relying on the browser."""
         if not is_experiment_launched():
             return
+        if not _should_run_clock_poller("check_recording_uploads"):
+            return
         from .media_upload import _expire_recordings, _queue_received_recordings
 
         _expire_recordings()
         _queue_received_recordings()
 
-    @scheduled_task("interval", seconds=0.5, max_instances=1)
+    @scheduled_task("interval", seconds=5, max_instances=1)
     @log_time_taken
     @staticmethod
-    @with_transaction
     def _finalize_pending_trials():
         if not is_experiment_launched():
             return
+        if not _should_run_clock_poller("finalize_pending_trials"):
+            return
         # Event-driven finalize checks remain the fast path. This poller only
         # recovers trials that became ready without those callbacks running.
-        Trial.finalize_pending_trials()
+        with transaction():
+            Trial.finalize_pending_trials()
 
     @scheduled_task("interval", seconds=0.5, max_instances=1)
     @log_time_taken
     @staticmethod
     def _check_barriers():
         if not is_experiment_launched():
+            return
+        exp = get_experiment()
+        if not _should_poll_barriers(exp):
+            return
+        if not _should_run_clock_poller("check_barriers"):
             return
         from .sync import check_barriers
 
@@ -2524,7 +2672,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     def _check_sync_groups():
         if not is_experiment_launched():
             return
-        get_experiment().check_sync_groups()
+        exp = get_experiment()
+        if not _should_poll_sync_groups(exp):
+            return
+        if not _should_run_clock_poller("check_sync_groups"):
+            return
+        exp.check_sync_groups()
 
     @staticmethod
     def check_sync_groups():
