@@ -369,6 +369,7 @@ _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS = 10.0
 _CLOCK_IDLE_THRESHOLD_SECONDS = 300.0
 _CLOCK_IDLE_POLL_INTERVAL_SECONDS = 30.0
 _CLOCK_FEATURE_REDIS_PREFIX = "psynet:clock_feature:"
+_CLOCK_FEATURE_NEGATIVE_TTL_SECONDS = 60
 _REDIS_READ_ERROR = object()
 _PARTICIPANT_ACTIVITY_EXACT_PATHS = frozenset(
     {
@@ -523,12 +524,12 @@ def _has_used_clock_feature(feature_name, static_present, db_probe):
         )
         return True
 
-    # Key missing (first clock tick or after Redis reset): probe once.
+    # Key missing (first clock tick, negative TTL expired, or Redis reset): probe once.
     if db_probe():
         _mark_clock_feature_used(feature_name)
         return True
     try:
-        db.redis_conn.set(key, "0", nx=True)
+        db.redis_conn.set(key, "0", ex=_CLOCK_FEATURE_NEGATIVE_TTL_SECONDS, nx=True)
     except Exception:
         logger.warning(
             "Could not initialize clock feature flag %r in Redis.",
@@ -539,17 +540,16 @@ def _has_used_clock_feature(feature_name, static_present, db_probe):
 
 
 def _has_active_barrier_work():
-    """Return True if any active BarrierInstance or dissolving SyncGroup exists."""
-    from .sync import BarrierInstance, SyncGroup
+    """Return True if any waiting barrier visit or active/dissolving SyncGroup exists."""
+    from .sync import SyncGroup, _waiting_barrier_instance_ids
 
+    if _waiting_barrier_instance_ids():
+        return True
     with transaction(commit=False):
-        if (
-            db.session.query(BarrierInstance.id).filter_by(active=True).first()
-            is not None
-        ):
-            return True
         return (
-            db.session.query(SyncGroup.id).filter_by(dissolving=True).first()
+            db.session.query(SyncGroup.id)
+            .filter(SyncGroup.active.is_(True) | SyncGroup.dissolving.is_(True))
+            .first()
             is not None
         )
 

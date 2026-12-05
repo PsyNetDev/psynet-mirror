@@ -9,7 +9,7 @@ import os
 import tempfile
 
 import dominate.tags as tags
-from sqlalchemy import Column, DateTime, Integer, String, event
+from sqlalchemy import Column, DateTime, Integer, String
 
 from ..asset import FileAsset
 from ..field import PythonDict, claim_var
@@ -64,13 +64,6 @@ class Recording(FileAsset):
             "upload_received_at": self.upload_received_at,
             "upload_processing_deadline": self.upload_processing_deadline,
         }
-
-
-@event.listens_for(Recording, "after_insert", propagate=True)
-def _on_recording_inserted(mapper, connection, target):
-    from ..experiment import _mark_clock_feature_used
-
-    _mark_clock_feature_used("recordings")
 
 
 class RecordingAnalysisPlot(FileAsset):

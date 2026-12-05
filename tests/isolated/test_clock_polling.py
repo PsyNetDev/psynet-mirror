@@ -5,12 +5,14 @@ import pytest
 from dallinger.experiment import EXPERIMENT_TASK_REGISTRATIONS
 
 from psynet.experiment import (
+    _CLOCK_FEATURE_NEGATIVE_TTL_SECONDS,
     _CLOCK_FEATURE_REDIS_PREFIX,
     _CLOCK_IDLE_POLL_INTERVAL_SECONDS,
     _CLOCK_IDLE_THRESHOLD_SECONDS,
     _PARTICIPANT_ACTIVITY_REDIS_KEY,
     _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS,
     Experiment,
+    _has_active_barrier_work,
     _is_participant_activity_path,
     _mark_clock_feature_used,
     _record_participant_activity,
@@ -35,16 +37,21 @@ def reset_clock_state():
 class _FakeRedis:
     def __init__(self):
         self.store = {}
+        self.ttls = {}
         self.set_calls = 0
 
     def get(self, key):
         return self.store.get(key)
 
-    def set(self, key, value, nx=False):
+    def set(self, key, value, ex=None, nx=False):
         if nx and key in self.store:
             return False
         self.set_calls += 1
         self.store[key] = value.encode("utf-8") if isinstance(value, str) else value
+        if ex is not None:
+            self.ttls[key] = ex
+        else:
+            self.ttls.pop(key, None)
         return True
 
 
@@ -209,7 +216,6 @@ def test_after_insert_listeners_mark_clock_features(monkeypatch):
     monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
 
     from psynet.sync import _on_barrier_instance_inserted, _on_sync_group_inserted
-    from psynet.trial.record import _on_recording_inserted
 
     _on_barrier_instance_inserted(None, None, None)
     assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") == b"1"
@@ -219,9 +225,6 @@ def test_after_insert_listeners_mark_clock_features(monkeypatch):
     _on_sync_group_inserted(None, None, None)
     assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") == b"1"
     assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") == b"1"
-
-    _on_recording_inserted(None, None, None)
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}recordings") == b"1"
 
 
 def test_missing_feature_flag_probes_db_once_for_existing_rows(monkeypatch):
@@ -488,3 +491,89 @@ def test_recording_summary_property_intact():
     from psynet.trial.record import Recording
 
     assert isinstance(Recording.recording_summary, property)
+
+
+def test_negative_feature_flag_has_ttl_and_recovers_after_failed_activation(
+    monkeypatch,
+):
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
+    monkeypatch.setattr("psynet.experiment.is_experiment_launched", lambda: True)
+
+    exp = _make_experiment(Timeline(InfoPage("hello", time_estimate=1)))
+    monkeypatch.setattr("psynet.experiment.get_experiment", lambda: exp)
+
+    work_present = [False]
+    monkeypatch.setattr(
+        "psynet.experiment._has_active_barrier_work", lambda: work_present[0]
+    )
+    calls = []
+    monkeypatch.setattr("psynet.sync.check_barriers", lambda: calls.append("barriers"))
+
+    # Clock caches "0" with a bounded TTL when no work exists yet.
+    Experiment._check_barriers()
+    key = f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers"
+    assert fake_redis.get(key) == b"0"
+    assert fake_redis.ttls[key] == _CLOCK_FEATURE_NEGATIVE_TTL_SECONDS
+    assert calls == []
+
+    # Simulate work arriving while Redis SET "1" fails (leaving "0" in Redis).
+    work_present[0] = True
+    # Once the bounded negative TTL expires, the next tick re-probes Postgres
+    # and activates polling without another arrival.
+    fake_redis.store.pop(key)
+    Experiment._check_barriers()
+    assert calls == ["barriers"]
+    assert fake_redis.get(key) == b"1"
+
+
+def test_barrier_cold_probe_detects_waiting_visits_from_sync_snapshot(monkeypatch):
+    monkeypatch.setattr(
+        "psynet.sync._waiting_barrier_instance_ids",
+        lambda: {"inactive-visit-with-waiter": (None, (1, 1))},
+    )
+    assert _has_active_barrier_work() is True
+
+
+def test_live_game_participant_callbacks_record_activity_but_tick_does_not(
+    monkeypatch,
+):
+    from psynet.live_game.method_wrappers import _stores_json
+
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
+
+    class _DummyGame:
+        convert_state_to_json = False
+        ready_timeout = 10.0
+
+        def _close_unless_accepting(self, state):
+            pass
+
+        @_stores_json
+        def tick(self, state, now):
+            return state
+
+        @_stores_json
+        def apply(self, state, player_id, message, now, sent):
+            return state
+
+    game = _DummyGame()
+    game.tick({"psynet": {"started_at": None}}, 1.0)
+    assert _PARTICIPANT_ACTIVITY_REDIS_KEY not in fake_redis.store
+
+    game.apply(
+        {
+            "psynet": {
+                "started_at": 1.0,
+                "participant_ids": [1],
+                "ends_at": None,
+                "close_at": None,
+            }
+        },
+        "1",
+        {},
+        2.0,
+        2.0,
+    )
+    assert _PARTICIPANT_ACTIVITY_REDIS_KEY in fake_redis.store
