@@ -3559,11 +3559,8 @@ class Timeline:
     @cached_property
     def has_growable_trial_makers(self):
         """Return whether any registered trial maker can grow chain networks."""
-        from .trial.chain import ChainTrialMaker
-
         return any(
-            isinstance(trial_maker, ChainTrialMaker)
-            and getattr(trial_maker.network_class, "nodes_can_spawn", True)
+            _is_growable_trial_maker(trial_maker)
             for trial_maker in self.trial_makers.values()
         )
 
@@ -3954,6 +3951,15 @@ def estimate_duration(logic):
     # This join ensures that any modules are resolved into lists of Elts.
     elts = join(logic)
     return CreditEstimate(elts).get_max("time")
+
+
+def _is_growable_trial_maker(trial_maker):
+    """Return True if *trial_maker* is a chain trial maker whose networks can grow."""
+    from .trial.chain import ChainTrialMaker
+
+    return isinstance(trial_maker, ChainTrialMaker) and getattr(
+        trial_maker.network_class, "nodes_can_spawn", True
+    )
 
 
 def _page_trial(page, participant):

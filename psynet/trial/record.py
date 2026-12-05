@@ -9,7 +9,7 @@ import os
 import tempfile
 
 import dominate.tags as tags
-from sqlalchemy import Column, DateTime, Integer, String
+from sqlalchemy import Column, DateTime, Integer, String, event
 
 from ..asset import FileAsset
 from ..field import PythonDict, claim_var
@@ -37,6 +37,13 @@ class Recording(FileAsset):
     upload_processing_deadline = Column(DateTime)
     upload_max_bytes = Column(Integer)
     upload_context = Column(PythonDict)
+
+
+@event.listens_for(Recording, "after_insert", propagate=True)
+def _on_recording_inserted(mapper, connection, target):
+    from ..experiment import _mark_clock_feature_used
+
+    _mark_clock_feature_used("recordings")
 
     @property
     def recording_summary(self):

@@ -165,6 +165,7 @@ from sqlalchemy import (
     select,
     text,
 )
+from sqlalchemy import event as sa_event
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -7978,3 +7979,19 @@ class GroupCloser(GroupBarrier):
 
 def _close_sync_group(group):
     group.close()
+
+
+@sa_event.listens_for(BarrierInstance, "after_insert", propagate=True)
+def _on_barrier_instance_inserted(mapper, connection, target):
+    from .experiment import _mark_clock_feature_used
+
+    _mark_clock_feature_used("barriers")
+
+
+@sa_event.listens_for(SyncGroup, "after_insert", propagate=True)
+def _on_sync_group_inserted(mapper, connection, target):
+    from .experiment import _mark_clock_feature_used
+
+    _mark_clock_feature_used("sync_groups")
+    # check_barriers() also finishes deferred group dissolutions.
+    _mark_clock_feature_used("barriers")

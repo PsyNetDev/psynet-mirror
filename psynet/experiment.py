@@ -368,6 +368,8 @@ _PARTICIPANT_ACTIVITY_REDIS_KEY = "psynet:last_participant_activity"
 _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS = 10.0
 _CLOCK_IDLE_THRESHOLD_SECONDS = 300.0
 _CLOCK_IDLE_POLL_INTERVAL_SECONDS = 30.0
+_CLOCK_FEATURE_REDIS_PREFIX = "psynet:clock_feature:"
+_REDIS_READ_ERROR = object()
 _PARTICIPANT_ACTIVITY_EXACT_PATHS = frozenset(
     {
         "/ad",
@@ -375,6 +377,7 @@ _PARTICIPANT_ACTIVITY_EXACT_PATHS = frozenset(
         "/start",
         "/timeline",
         "/response",
+        "/presence",
         "/error-page",
         "/terminate_participant",
     }
@@ -384,6 +387,7 @@ _PARTICIPANT_ACTIVITY_PATH_PREFIXES = (
     "/media-upload/",
     "/asset/",
     "/live_game/",
+    "/api/",
     "/prepare_early_exit_plan/",
     "/execute_early_exit_plan/",
     "/participant_status/",
@@ -391,6 +395,7 @@ _PARTICIPANT_ACTIVITY_PATH_PREFIXES = (
 )
 _last_participant_activity_write_monotonic = None
 _clock_poller_last_run = {}
+_clock_feature_enabled = set()
 
 
 def _is_participant_activity_path(path):
@@ -406,17 +411,21 @@ def _record_participant_activity(force=False):
     """Record a throttled last-activity wall-clock timestamp in Redis."""
     global _last_participant_activity_write_monotonic
     now_monotonic = time.monotonic()
+    previous_write = _last_participant_activity_write_monotonic
     if (
         not force
-        and _last_participant_activity_write_monotonic is not None
-        and (now_monotonic - _last_participant_activity_write_monotonic)
+        and previous_write is not None
+        and (now_monotonic - previous_write)
         < _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS
     ):
         return
+    # Reserve the throttle window before yielding to Redis I/O so concurrent
+    # requests in the same worker do not issue redundant SET calls.
+    _last_participant_activity_write_monotonic = now_monotonic
     try:
         db.redis_conn.set(_PARTICIPANT_ACTIVITY_REDIS_KEY, str(time.time()))
-        _last_participant_activity_write_monotonic = now_monotonic
     except Exception:
+        _last_participant_activity_write_monotonic = previous_write
         logger.warning(
             "Could not record participant activity timestamp in Redis.",
             exc_info=True,
@@ -424,7 +433,11 @@ def _record_participant_activity(force=False):
 
 
 def _get_last_participant_activity():
-    """Return the last recorded participant activity epoch timestamp, or ``None``."""
+    """Return the last recorded participant activity epoch timestamp.
+
+    Returns ``None`` if the key does not exist yet, or ``_REDIS_READ_ERROR``
+    if Redis could not be read.
+    """
     try:
         raw = db.redis_conn.get(_PARTICIPANT_ACTIVITY_REDIS_KEY)
         if raw is None:
@@ -437,13 +450,26 @@ def _get_last_participant_activity():
             "Could not read participant activity timestamp from Redis.",
             exc_info=True,
         )
-        return None
+        return _REDIS_READ_ERROR
 
 
 def _is_clock_idle():
     """Return True when the experiment has had no participant traffic past the idle threshold."""
     last_activity = _get_last_participant_activity()
+    if last_activity is _REDIS_READ_ERROR:
+        return False
     if last_activity is None:
+        # An in-place upgrade (--update) skips on_launch(), so initialize a
+        # missing key atomically (NX) to now. The app stays active for the
+        # idle threshold and then backs off cleanly if no participants arrive.
+        now = time.time()
+        try:
+            db.redis_conn.set(_PARTICIPANT_ACTIVITY_REDIS_KEY, str(now), nx=True)
+        except Exception:
+            logger.warning(
+                "Could not initialize participant activity timestamp in Redis.",
+                exc_info=True,
+            )
         return False
     return (time.time() - last_activity) >= _CLOCK_IDLE_THRESHOLD_SECONDS
 
@@ -462,11 +488,106 @@ def _should_run_clock_poller(name):
     return True
 
 
+def _mark_clock_feature_used(feature_name):
+    """Record in Redis that *feature_name* has been used at runtime."""
+    _clock_feature_enabled.add(feature_name)
+    try:
+        db.redis_conn.set(f"{_CLOCK_FEATURE_REDIS_PREFIX}{feature_name}", "1")
+    except Exception:
+        logger.warning(
+            "Could not mark clock feature %r as used in Redis.",
+            feature_name,
+            exc_info=True,
+        )
+
+
+def _has_used_clock_feature(feature_name, static_present, db_probe):
+    """Return True if *feature_name* is declared statically or has been used dynamically."""
+    if static_present or feature_name in _clock_feature_enabled:
+        return True
+    key = f"{_CLOCK_FEATURE_REDIS_PREFIX}{feature_name}"
+    try:
+        raw = db.redis_conn.get(key)
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        if raw == "1":
+            _clock_feature_enabled.add(feature_name)
+            return True
+        if raw == "0":
+            return False
+    except Exception:
+        logger.warning(
+            "Could not read clock feature flag %r from Redis.",
+            feature_name,
+            exc_info=True,
+        )
+        return True
+
+    # Key missing (first clock tick or after Redis reset): probe once.
+    if db_probe():
+        _mark_clock_feature_used(feature_name)
+        return True
+    try:
+        db.redis_conn.set(key, "0", nx=True)
+    except Exception:
+        logger.warning(
+            "Could not initialize clock feature flag %r in Redis.",
+            feature_name,
+            exc_info=True,
+        )
+    return False
+
+
+def _has_active_barrier_work():
+    """Return True if any active BarrierInstance or dissolving SyncGroup exists."""
+    from .sync import BarrierInstance, SyncGroup
+
+    with transaction(commit=False):
+        if (
+            db.session.query(BarrierInstance.id).filter_by(active=True).first()
+            is not None
+        ):
+            return True
+        return (
+            db.session.query(SyncGroup.id).filter_by(dissolving=True).first()
+            is not None
+        )
+
+
+def _has_active_sync_groups():
+    """Return True if any active SyncGroup exists."""
+    from .sync import SyncGroup
+
+    with transaction(commit=False):
+        return db.session.query(SyncGroup.id).filter_by(active=True).first() is not None
+
+
+def _has_active_recording_uploads():
+    """Return True if any in-flight Recording upload or receipt file exists."""
+    from .media_upload import _upload_directory
+
+    directory = _upload_directory()
+    if directory.exists() and any(directory.glob("psynet-upload-*")):
+        return True
+    with transaction(commit=False):
+        return (
+            db.session.query(Recording.id)
+            .filter(
+                Recording.upload_status.in_(
+                    ("pending", "received", "queued", "processing")
+                )
+            )
+            .first()
+            is not None
+        )
+
+
 def _reset_clock_poller_state():
     """Clear in-process clock poller and activity-throttle state (used in tests)."""
     global _last_participant_activity_write_monotonic
     _last_participant_activity_write_monotonic = None
     _clock_poller_last_run.clear()
+    _clock_feature_enabled.clear()
 
 
 def _should_poll_grow_networks(exp):
@@ -479,10 +600,12 @@ def _should_poll_grow_networks(exp):
 
 
 def _should_poll_barriers(exp):
-    """Return True if *exp* defines any barriers that need periodic polling."""
+    """Return True if *exp* defines or has created any barriers or dissolving groups."""
     if not isinstance(exp, Experiment):
         return True
-    return exp.timeline.has_barriers
+    return _has_used_clock_feature(
+        "barriers", exp.timeline.has_barriers, _has_active_barrier_work
+    )
 
 
 def _should_poll_sync_groups(exp):
@@ -491,7 +614,14 @@ def _should_poll_sync_groups(exp):
         return True
     if type(exp).check_sync_groups is not Experiment.check_sync_groups:
         return True
-    return exp.timeline.has_sync_groups
+    return _has_used_clock_feature(
+        "sync_groups", exp.timeline.has_sync_groups, _has_active_sync_groups
+    )
+
+
+def _should_poll_recording_uploads():
+    """Return True if any recording upload has been created or is pending."""
+    return _has_used_clock_feature("recordings", False, _has_active_recording_uploads)
 
 
 def json_serial(obj):
@@ -2593,7 +2723,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @staticmethod
     def grow_networks():
-        from psynet.trial.chain import ChainTrialMaker
+        from psynet.timeline import _is_growable_trial_maker
 
         # The poller is the authoritative growth backstop for both across- and
         # within-chain networks. Within-chain trial finalization still attempts
@@ -2605,9 +2735,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         networks = []
         exp = get_experiment()
         for trial_maker in exp.timeline.trial_makers.values():
-            if isinstance(trial_maker, ChainTrialMaker) and getattr(
-                trial_maker.network_class, "nodes_can_spawn", True
-            ):
+            if _is_growable_trial_maker(trial_maker):
                 networks.extend(trial_maker.get_networks_ready_to_grow())
 
         if len(networks) > 0:
@@ -2630,6 +2758,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     def _check_recording_uploads():
         """Resolve received and missing recordings without relying on the browser."""
         if not is_experiment_launched():
+            return
+        if not _should_poll_recording_uploads():
             return
         if not _should_run_clock_poller("check_recording_uploads"):
             return
@@ -3144,6 +3274,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         don't receive ``/experiment-socket`` messages. Messages on other
         channels go to ``receive_message`` as Dallinger's default does.
         """
+        _record_participant_activity()
         handlers = [
             handler
             for handler in self._websocket_message_handlers.get(channel_name, [])
