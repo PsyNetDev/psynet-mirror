@@ -209,12 +209,12 @@ def test_dynamic_for_loop_grouper_activates_barrier_and_group_pollers(monkeypatc
         Experiment, "check_sync_groups", staticmethod(lambda: calls.append("groups"))
     )
 
-    # Before any dynamic barrier/group is created, pollers cache "0" and skip.
+    # Before any dynamic barrier/group is created, pollers cache "0:<ts>" and skip.
     Experiment._check_barriers()
     Experiment._check_sync_groups()
     assert calls == []
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") == b"0"
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") == b"0"
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers").startswith(b"0:")
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups").startswith(b"0:")
 
     # When a dynamic BarrierInstance / SyncGroup is created (e.g. inside web),
     # marking the feature in Redis immediately activates polling in the clock.
@@ -564,11 +564,14 @@ def test_negative_feature_flag_has_ttl_and_recovers_after_failed_activation(
     calls = []
     monkeypatch.setattr("psynet.sync.check_barriers", lambda: calls.append("barriers"))
 
-    # Clock caches "0" with a short active TTL when active (so a missed
+    # Clock caches "0:<ts>" with a short active TTL when active (so a missed
     # Redis notification still recovers within seconds), and 60 s when idle.
+    now_wall = [1000.0]
+    monkeypatch.setattr("psynet.experiment.time.time", lambda: now_wall[0])
+
     Experiment._check_barriers()
     key = f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers"
-    assert fake_redis.get(key) == b"0"
+    assert fake_redis.get(key).startswith(b"0:")
     assert fake_redis.ttls[key] == _CLOCK_FEATURE_ACTIVE_NEGATIVE_TTL_SECONDS
     assert calls == []
 
@@ -576,19 +579,18 @@ def test_negative_feature_flag_has_ttl_and_recovers_after_failed_activation(
     fake_redis.store.pop(key)
     fake_redis.set(
         _PARTICIPANT_ACTIVITY_REDIS_KEY,
-        str(1000.0 - _CLOCK_IDLE_THRESHOLD_SECONDS - 10.0),
+        str(now_wall[0] - _CLOCK_IDLE_THRESHOLD_SECONDS - 10.0),
     )
-    monkeypatch.setattr("psynet.experiment.time.time", lambda: 1000.0)
     Experiment._check_barriers()
-    assert fake_redis.get(key) == b"0"
+    assert fake_redis.get(key).startswith(b"0:")
     assert fake_redis.ttls[key] == _CLOCK_FEATURE_NEGATIVE_TTL_SECONDS
     assert calls == []
 
-    # Simulate work arriving while Redis SET "1" fails (leaving "0" in Redis).
+    # Returning traffic shortens the 60 s idle negative cache to the 2 s active
+    # window without manually deleting the Redis key.
     work_present[0] = True
-    # Once the bounded negative TTL expires, the next tick re-probes Postgres
-    # and activates polling without another arrival (even if previously idle).
-    fake_redis.store.pop(key)
+    fake_redis.set(_PARTICIPANT_ACTIVITY_REDIS_KEY, str(now_wall[0]))
+    now_wall[0] += _CLOCK_FEATURE_ACTIVE_NEGATIVE_TTL_SECONDS + 0.5
     Experiment._check_barriers()
     assert calls == ["barriers"]
     assert fake_redis.get(key) == b"1"
@@ -694,6 +696,31 @@ def test_custom_chain_network_defaulting_nodes_can_spawn_false_is_growable():
     )
     assert tm2.network_class is _GrowableStaticSubclassNetwork
     assert Timeline(tm2).has_growable_trial_makers is True
+
+    # A custom ChainTrialMaker overriding get_networks_ready_to_grow keeps its
+    # growth backstop even when using the exact StaticNetwork class.
+    class CustomReadyStaticMaker(ChainTrialMaker):
+        def get_networks_ready_to_grow(self):
+            return []
+
+    tm3 = CustomReadyStaticMaker(
+        id_="custom_ready_static",
+        trial_class=_DummyChainTrial,
+        node_class=ChainNode,
+        network_class=StaticNetwork,
+        chain_type="across",
+        expected_trials_per_participant=1,
+        max_nodes_per_chain=2,
+        chains_per_experiment=1,
+        trials_per_node=1,
+        chain_order="random",
+        check_performance_at_end=False,
+        check_performance_every_trial=False,
+        recruit_mode="n_participants",
+        target_n_participants=1,
+    )
+    assert tm3.network_class is StaticNetwork
+    assert Timeline(tm3).has_growable_trial_makers is True
 
 
 def test_chat_send_relay_records_only_participant_originated_frames(monkeypatch):

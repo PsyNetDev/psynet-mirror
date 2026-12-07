@@ -7730,6 +7730,7 @@ def _finish_dissolving_groups():
                 logger.debug("Dissolving sync group %s is busy.", group_id)
                 continue
             logger.exception("Failed to finish dissolving sync group %s.", group_id)
+    return bool(group_ids)
 
 
 def _visits_due(waiting, sweep_ends):
@@ -7794,16 +7795,16 @@ def check_barriers():
     :func:`_report_divergences`).
     """
     seen = set()
-    _check_barriers(seen)
+    had_dissolving = _check_barriers(seen)
     if seen:
         _report_divergences()
-    return bool(seen)
+    return bool(seen) or bool(had_dissolving)
 
 
 def _check_barriers(seen):
     """Do the work of :func:`check_barriers`, adding each visit checked to ``seen``."""
     with _defer_timeline_hold_wakes():
-        _finish_dissolving_groups()
+        had_dissolving = _finish_dissolving_groups()
         _time_out_overdue_waiters(time.monotonic() + _POLLER_SWEEP_BUDGET_SECONDS)
         sweep_ends = time.monotonic() + _POLLER_SWEEP_BUDGET_SECONDS
         # Settle on an empty snapshot *before* more work. The False yield is
@@ -7819,7 +7820,7 @@ def _check_barriers(seen):
                 if instance_id not in seen
             }
             if not waiting:
-                return
+                return had_dissolving
             if not can_work:
                 raise RuntimeError(
                     "Barrier poller sweep did not settle after "

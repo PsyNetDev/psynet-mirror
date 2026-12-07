@@ -475,6 +475,10 @@ def _has_running_live_games():
         exp = get_experiment()
         games = getattr(exp, "realtime_games", None) or live_game_classes()
     except Exception:
+        logger.warning(
+            "Could not inspect experiment.realtime_games; falling back to registered LiveGame classes.",
+            exc_info=True,
+        )
         games = live_game_classes()
     if not games:
         return False
@@ -602,6 +606,11 @@ def _schedule_clock_feature_used(feature_name, session=None):
     if target_session is db.session() and target_session.in_transaction():
         _clock_feature_queue.get().add(feature_name)
         return
+    if target_session.in_transaction():
+        # Independent Session(db.engine) cannot hook into _SessionQueue; avoid
+        # performing Redis I/O while locks are held and let the clock's DB probe
+        # discover the committed row instead.
+        return
     _mark_clock_feature_used(feature_name)
 
 
@@ -617,8 +626,22 @@ def _has_used_clock_feature(feature_name, static_present, db_probe):
         if raw == "1":
             _clock_feature_enabled.add(feature_name)
             return True
-        if raw == "0":
-            return False
+        if raw is not None and (raw == "0" or raw.startswith("0:")):
+            if _is_clock_idle():
+                return False
+            if raw.startswith("0:"):
+                try:
+                    cached_at = float(raw[2:])
+                except ValueError:
+                    cached_at = None
+                if (
+                    cached_at is not None
+                    and (time.time() - cached_at)
+                    < _CLOCK_FEATURE_ACTIVE_NEGATIVE_TTL_SECONDS
+                ):
+                    return False
+            else:
+                return False
     except Exception:
         logger.warning(
             "Could not read clock feature flag %r from Redis.",
@@ -631,13 +654,26 @@ def _has_used_clock_feature(feature_name, static_present, db_probe):
     if db_probe():
         _mark_clock_feature_used(feature_name, force=True)
         return True
+    is_idle = _is_clock_idle()
     negative_ttl = (
         _CLOCK_FEATURE_NEGATIVE_TTL_SECONDS
-        if _is_clock_idle()
+        if is_idle
         else _CLOCK_FEATURE_ACTIVE_NEGATIVE_TTL_SECONDS
     )
+    negative_value = f"0:{time.time()}"
     try:
-        db.redis_conn.set(key, "0", ex=negative_ttl, nx=True)
+        if raw is not None and raw.startswith("0:"):
+            # Refresh an expired idle negative entry when traffic resumed,
+            # without overwriting a concurrent "1" if one was written.
+            current = db.redis_conn.get(key)
+            if isinstance(current, bytes):
+                current = current.decode("utf-8")
+            if current == "1":
+                _clock_feature_enabled.add(feature_name)
+                return True
+            db.redis_conn.set(key, negative_value, ex=negative_ttl)
+        else:
+            db.redis_conn.set(key, negative_value, ex=negative_ttl, nx=True)
     except Exception:
         logger.warning(
             "Could not initialize clock feature flag %r in Redis.",
