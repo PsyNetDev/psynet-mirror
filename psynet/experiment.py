@@ -405,78 +405,64 @@ _barriers_had_pending_work = False
 _running_live_games_cache = None  # (checked_monotonic, has_running)
 
 
+def _clock_redis_get(key, label):
+    """Read a UTF-8 Redis string, returning ``None`` if absent or ``_REDIS_READ_ERROR`` on failure."""
+    try:
+        raw = db.redis_conn.get(key)
+        return raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    except Exception:
+        logger.warning("Could not read %s from Redis.", label, exc_info=True)
+        return _REDIS_READ_ERROR
+
+
+def _clock_redis_set(key, value, label, **kwargs):
+    """Write a Redis key, logging a warning and returning ``False`` on failure."""
+    try:
+        db.redis_conn.set(key, value, **kwargs)
+        return True
+    except Exception:
+        logger.warning("Could not write %s in Redis.", label, exc_info=True)
+        return False
+
+
 def _is_participant_activity_path(path):
     """Return True if *path* represents participant traffic rather than health/admin checks."""
-    if not path:
-        return False
-    return path in _PARTICIPANT_ACTIVITY_EXACT_PATHS or path.startswith(
-        _PARTICIPANT_ACTIVITY_PATH_PREFIXES
+    return bool(path) and (
+        path in _PARTICIPANT_ACTIVITY_EXACT_PATHS
+        or path.startswith(_PARTICIPANT_ACTIVITY_PATH_PREFIXES)
     )
 
 
 def _record_participant_activity(force=False):
     """Record a throttled last-activity wall-clock timestamp in Redis."""
     global _last_participant_activity_write_monotonic
-    now_monotonic = time.monotonic()
-    previous_write = _last_participant_activity_write_monotonic
+    now = time.monotonic()
+    prev = _last_participant_activity_write_monotonic
     if (
         not force
-        and previous_write is not None
-        and (now_monotonic - previous_write)
-        < _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS
+        and prev is not None
+        and (now - prev) < _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS
     ):
         return
-    # Reserve the throttle window before yielding to Redis I/O so concurrent
-    # requests do not issue redundant SET calls and Redis outages remain
-    # rate-limited instead of retrying on every request.
-    _last_participant_activity_write_monotonic = now_monotonic
-    try:
-        db.redis_conn.set(_PARTICIPANT_ACTIVITY_REDIS_KEY, str(time.time()))
-    except Exception:
-        logger.warning(
-            "Could not record participant activity timestamp in Redis.",
-            exc_info=True,
-        )
-
-
-def _get_last_participant_activity():
-    """Return the last recorded participant activity epoch timestamp.
-
-    Returns ``None`` if the key does not exist yet, or ``_REDIS_READ_ERROR``
-    if Redis could not be read.
-    """
-    try:
-        raw = db.redis_conn.get(_PARTICIPANT_ACTIVITY_REDIS_KEY)
-        if raw is None:
-            return None
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8")
-        return float(raw)
-    except Exception:
-        logger.warning(
-            "Could not read participant activity timestamp from Redis.",
-            exc_info=True,
-        )
-        return _REDIS_READ_ERROR
+    # Reserve before Redis I/O to coalesce concurrent calls and rate-limit outages.
+    _last_participant_activity_write_monotonic = now
+    _clock_redis_set(
+        _PARTICIPANT_ACTIVITY_REDIS_KEY,
+        str(time.time()),
+        "participant activity timestamp",
+    )
 
 
 def _has_running_live_games():
-    """Return True if any LiveGame or listed RealtimeGame session is currently running.
-
-    Live-game WebSocket frames bypass ``Experiment.handle_websocket_message``
-    and run inside Dallinger's timed realtime runner, so we avoid Redis I/O
-    on every game frame and instead keep clock pollers active while any
-    real-time game session is running.
-    """
+    """Return True if any LiveGame or listed RealtimeGame session is currently running."""
     global _running_live_games_cache
     from .live_game import live_game_classes
 
     try:
-        exp = get_experiment()
-        games = getattr(exp, "realtime_games", None) or live_game_classes()
+        games = getattr(get_experiment(), "realtime_games", None) or live_game_classes()
     except Exception:
         logger.warning(
-            "Could not inspect experiment.realtime_games; falling back to registered LiveGame classes.",
+            "Could not inspect experiment.realtime_games; falling back to LiveGame classes.",
             exc_info=True,
         )
         games = live_game_classes()
@@ -506,21 +492,24 @@ def _has_running_live_games():
 
 def _is_clock_idle():
     """Return True when the experiment has had no participant traffic past the idle threshold."""
-    last_activity = _get_last_participant_activity()
-    if last_activity is _REDIS_READ_ERROR:
+    raw = _clock_redis_get(
+        _PARTICIPANT_ACTIVITY_REDIS_KEY, "participant activity timestamp"
+    )
+    if raw is _REDIS_READ_ERROR:
         return False
-    if last_activity is None:
-        # An in-place upgrade (--update) skips on_launch(), so initialize a
-        # missing key atomically (NX) to now. The app stays active for the
-        # idle threshold and then backs off cleanly if no participants arrive.
-        now = time.time()
-        try:
-            db.redis_conn.set(_PARTICIPANT_ACTIVITY_REDIS_KEY, str(now), nx=True)
-        except Exception:
-            logger.warning(
-                "Could not initialize participant activity timestamp in Redis.",
-                exc_info=True,
-            )
+    if raw is None:
+        # In-place --update skips on_launch(); seed NX so the app backs off after the threshold.
+        _clock_redis_set(
+            _PARTICIPANT_ACTIVITY_REDIS_KEY,
+            str(time.time()),
+            "participant activity timestamp",
+            nx=True,
+        )
+        return False
+    try:
+        last_activity = float(raw)
+    except ValueError:
+        logger.warning("Invalid participant activity timestamp in Redis: %r", raw)
         return False
     if (time.time() - last_activity) < _CLOCK_IDLE_THRESHOLD_SECONDS:
         return False
@@ -542,76 +531,48 @@ def _should_run_clock_poller(name):
 
 
 def _mark_clock_feature_used(feature_name, force=False):
-    """Record in Redis that *feature_name* has been used at runtime.
-
-    Successful publishes are coalesced per process for
-    ``_CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS`` to avoid redundant Redis
-    writes on every request while still recovering after Redis key eviction.
-    In-flight publishes are reserved before Redis I/O to coalesce concurrent
-    bursts; failed writes restore the previous state so subsequent calls retry.
-    """
-    now_monotonic = time.monotonic()
-    previous_published = _clock_feature_published.get(feature_name)
+    """Record in Redis that *feature_name* has been used at runtime (coalesced per worker)."""
+    now = time.monotonic()
+    prev = _clock_feature_published.get(feature_name)
     if (
         not force
-        and previous_published is not None
-        and (now_monotonic - previous_published)
-        < _CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS
+        and prev is not None
+        and (now - prev) < _CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS
     ):
         return
-    _clock_feature_published[feature_name] = now_monotonic
-    try:
-        db.redis_conn.set(f"{_CLOCK_FEATURE_REDIS_PREFIX}{feature_name}", "1")
-    except Exception:
-        if previous_published is None:
+    _clock_feature_published[feature_name] = now
+    if not _clock_redis_set(
+        f"{_CLOCK_FEATURE_REDIS_PREFIX}{feature_name}",
+        "1",
+        f"clock feature {feature_name!r}",
+    ):
+        if prev is None:
             _clock_feature_published.pop(feature_name, None)
         else:
-            _clock_feature_published[feature_name] = previous_published
-        logger.warning(
-            "Could not mark clock feature %r as used in Redis.",
-            feature_name,
-            exc_info=True,
-        )
+            _clock_feature_published[feature_name] = prev
         return
     _clock_feature_enabled.add(feature_name)
     if feature_name == "barriers":
-        # Wake an already-idle clock so a newly arrived barrier waiter is
-        # evaluated on the next 0.5 s tick even without extra HTTP traffic.
         _record_participant_activity(force=True)
 
 
-def _publish_clock_features(features):
-    for name in features:
-        _mark_clock_feature_used(name)
-
-
 _clock_feature_queue = _SessionQueue(
-    "clock_features", set, on_commit=_publish_clock_features
+    "clock_features",
+    set,
+    on_commit=lambda features: [_mark_clock_feature_used(name) for name in features],
 )
 
 
 def _schedule_clock_feature_used(feature_name, session=None):
-    """Mark *feature_name* used in Redis after the outer transaction commits.
-
-    Uses ``_SessionQueue`` on ``db.session`` so savepoint rollbacks, root
-    rollbacks, and session closes are handled consistently without performing
-    Redis I/O while PostgreSQL locks are held. Falls back to immediate
-    publishing when called outside a ``db.session`` transaction.
-    """
+    """Mark *feature_name* used in Redis after the outer transaction commits."""
     if session is None:
         _mark_clock_feature_used(feature_name)
         return
-
-    target_session = session() if callable(session) else session
-    if target_session is db.session() and target_session.in_transaction():
+    target = session() if callable(session) else session
+    if target is db.session() and target.in_transaction():
         _clock_feature_queue.get().add(feature_name)
-        return
-    if target_session.in_transaction():
-        # Independent Session(db.engine) cannot hook into _SessionQueue; avoid
-        # performing Redis I/O while locks are held and let the clock's DB probe
-        # discover the committed row instead.
-        return
-    _mark_clock_feature_used(feature_name)
+    elif not target.in_transaction():
+        _mark_clock_feature_used(feature_name)
 
 
 def _has_used_clock_feature(feature_name, static_present, db_probe):
@@ -619,67 +580,40 @@ def _has_used_clock_feature(feature_name, static_present, db_probe):
     if static_present or feature_name in _clock_feature_enabled:
         return True
     key = f"{_CLOCK_FEATURE_REDIS_PREFIX}{feature_name}"
-    try:
-        raw = db.redis_conn.get(key)
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8")
-        if raw == "1":
-            _clock_feature_enabled.add(feature_name)
-            return True
-        if raw is not None and (raw == "0" or raw.startswith("0:")):
-            if _is_clock_idle():
-                return False
-            if raw.startswith("0:"):
-                try:
-                    cached_at = float(raw[2:])
-                except ValueError:
-                    cached_at = None
-                if (
-                    cached_at is not None
-                    and (time.time() - cached_at)
-                    < _CLOCK_FEATURE_ACTIVE_NEGATIVE_TTL_SECONDS
-                ):
-                    return False
-            else:
-                return False
-    except Exception:
-        logger.warning(
-            "Could not read clock feature flag %r from Redis.",
-            feature_name,
-            exc_info=True,
-        )
+    label = f"clock feature {feature_name!r}"
+    raw = _clock_redis_get(key, label)
+    if raw is _REDIS_READ_ERROR:
         return True
+    if raw == "1":
+        _clock_feature_enabled.add(feature_name)
+        return True
+    if raw is not None and (raw == "0" or raw.startswith("0:")):
+        if _is_clock_idle() or raw == "0":
+            return False
+        try:
+            if (
+                time.time() - float(raw[2:])
+            ) < _CLOCK_FEATURE_ACTIVE_NEGATIVE_TTL_SECONDS:
+                return False
+        except ValueError:
+            pass
 
-    # Key missing (first clock tick, negative TTL expired, or Redis reset): probe once.
     if db_probe():
         _mark_clock_feature_used(feature_name, force=True)
         return True
-    is_idle = _is_clock_idle()
-    negative_ttl = (
+    ttl = (
         _CLOCK_FEATURE_NEGATIVE_TTL_SECONDS
-        if is_idle
+        if _is_clock_idle()
         else _CLOCK_FEATURE_ACTIVE_NEGATIVE_TTL_SECONDS
     )
-    negative_value = f"0:{time.time()}"
-    try:
-        if raw is not None and raw.startswith("0:"):
-            # Refresh an expired idle negative entry when traffic resumed,
-            # without overwriting a concurrent "1" if one was written.
-            current = db.redis_conn.get(key)
-            if isinstance(current, bytes):
-                current = current.decode("utf-8")
-            if current == "1":
-                _clock_feature_enabled.add(feature_name)
-                return True
-            db.redis_conn.set(key, negative_value, ex=negative_ttl)
-        else:
-            db.redis_conn.set(key, negative_value, ex=negative_ttl, nx=True)
-    except Exception:
-        logger.warning(
-            "Could not initialize clock feature flag %r in Redis.",
-            feature_name,
-            exc_info=True,
-        )
+    neg_val = f"0:{time.time()}"
+    if raw is not None and raw.startswith("0:"):
+        if _clock_redis_get(key, label) == "1":
+            _clock_feature_enabled.add(feature_name)
+            return True
+        _clock_redis_set(key, neg_val, label, ex=ttl)
+    else:
+        _clock_redis_set(key, neg_val, label, ex=ttl, nx=True)
     return False
 
 
@@ -699,9 +633,7 @@ def _has_active_barrier_work():
             .first()
             is not None
         )
-        if has_waiter:
-            return True
-        return (
+        return has_waiter or (
             db.session.query(SyncGroup.id)
             .filter(SyncGroup.active.is_(True) | SyncGroup.dissolving.is_(True))
             .first()
@@ -753,30 +685,28 @@ def _reset_clock_poller_state():
 
 def _should_poll_grow_networks(exp):
     """Return True if *exp* needs periodic network growth polling."""
-    if not isinstance(exp, Experiment):
-        return True
-    if type(exp).grow_networks is not Experiment.grow_networks:
-        return True
-    return exp.timeline.has_growable_trial_makers
+    return (
+        not isinstance(exp, Experiment)
+        or type(exp).grow_networks is not Experiment.grow_networks
+        or exp.timeline.has_growable_trial_makers
+    )
 
 
 def _should_poll_barriers(exp):
     """Return True if *exp* defines or has created any barriers or dissolving groups."""
-    if not isinstance(exp, Experiment):
-        return True
-    return _has_used_clock_feature(
+    return not isinstance(exp, Experiment) or _has_used_clock_feature(
         "barriers", exp.timeline.has_barriers, _has_active_barrier_work
     )
 
 
 def _should_poll_sync_groups(exp):
     """Return True if *exp* needs periodic sync-group maintenance polling."""
-    if not isinstance(exp, Experiment):
-        return True
-    if type(exp).check_sync_groups is not Experiment.check_sync_groups:
-        return True
-    return _has_used_clock_feature(
-        "sync_groups", exp.timeline.has_sync_groups, _has_active_sync_groups
+    return (
+        not isinstance(exp, Experiment)
+        or type(exp).check_sync_groups is not Experiment.check_sync_groups
+        or _has_used_clock_feature(
+            "sync_groups", exp.timeline.has_sync_groups, _has_active_sync_groups
+        )
     )
 
 
