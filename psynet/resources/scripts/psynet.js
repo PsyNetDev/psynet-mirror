@@ -1098,6 +1098,7 @@
       psynet.initEarlyExitButton();
       initModal("comment-modal", "comment-button");
       psynet.pageLoadTime = new Date();
+      psynet.pageShownAt = performance.now();
       if (psynetTemplateData.flags.lucidRecruitment) {
         psynet.addBeforeUnloadEventListener();
       }
@@ -4081,11 +4082,41 @@
             stimulusId +
             "' with the player of the same name.'",
         );
-        data = new Blob([data]); // convert to blob
-        player.src = psynet.media.registerObjectUrl(URL.createObjectURL(data));
+        let blob = data instanceof Blob ? data : new Blob([data]);
+        player.preload = "auto";
+        let ready = new Promise((resolve, reject) => {
+          let cleanup = () => {
+            player.removeEventListener("loadeddata", onReady);
+            player.removeEventListener("canplay", onReady);
+            player.removeEventListener("canplaythrough", onReady);
+            player.removeEventListener("error", onError);
+          };
+          let onReady = () => {
+            cleanup();
+            resolve();
+          };
+          let onError = () => {
+            cleanup();
+            reject(
+              new Error(
+                "Failed to load video '" +
+                  stimulusId +
+                  "'" +
+                  (player.error?.message ? ": " + player.error.message : "."),
+              ),
+            );
+          };
+          player.addEventListener("loadeddata", onReady, { once: true });
+          player.addEventListener("canplay", onReady, { once: true });
+          player.addEventListener("canplaythrough", onReady, { once: true });
+          player.addEventListener("error", onError, { once: true });
+        });
+        player.src = psynet.media.registerObjectUrl(URL.createObjectURL(blob));
         player.classList.remove("loader");
         player.load();
-        await psynet.waitForEventListener(player, "canplaythrough");
+        if (player.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+          await ready;
+        }
       }
 
       if (!psynet.media.isCurrentLoadGeneration(args.loadGeneration)) {
@@ -4280,6 +4311,7 @@
       psynet.rememberLoadedDocumentScripts();
 
       psynet.pageLoadTime = new Date();
+      psynet.pageShownAt = performance.now();
       psynet.pageLoaded = true;
       psynet.assignmentId = psynetTemplateData.assignmentId;
       psynet.participantId = psynetTemplateData.participantId;
@@ -4367,6 +4399,19 @@
     // loads, before the next is sent, so answers given in advance are sent
     // before whatever the participant does next.
     let queueSubmission = serialQueue();
+
+    // Ignore the second click of a double-click that carries over from the
+    // previous page when a pre-rendered page swaps in and enables its buttons
+    // before the second click arrives.
+    const CARRYOVER_DOUBLE_CLICK_MS = 300;
+    psynet.isCarryoverDoubleClick = function (event) {
+      return Boolean(
+        event &&
+          event.detail > 1 &&
+          psynet.pageShownAt !== undefined &&
+          performance.now() - psynet.pageShownAt < CARRYOVER_DOUBLE_CLICK_MS,
+      );
+    };
 
     psynet.nextPage = async function (
       rawAnswer,
@@ -4706,6 +4751,7 @@
         psynet.ensureArrivalUpdates(response.page.attributes?.arrival_updates);
         psynet.waiting.start(response.page.attributes?.waiting);
         psynet.pageLoadTime = new Date();
+        psynet.pageShownAt = performance.now();
         psynet.pageState.backgroundRecording = response.page.attributes.background_recording;
         await psynet.prepareBackgroundRecording();
         psynet.pageState.recordingCaptureSources = psynet.pageState.backgroundRecording?.sources || [];

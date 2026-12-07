@@ -47,7 +47,10 @@
             if (!button) {
                 return;
             }
-            psynet.addPageEventListener(button, "click", function() {
+            psynet.addPageEventListener(button, "click", function(event) {
+                if (psynet.isCarryoverDoubleClick(event)) {
+                    return;
+                }
                 nextButtonState.handleClick();
             });
         });
@@ -70,8 +73,8 @@
                 if (!button) {
                     return;
                 }
-                psynet.addPageEventListener(button, "click", function() {
-                    if (!psynet.canGoBack()) {
+                psynet.addPageEventListener(button, "click", function(event) {
+                    if (psynet.isCarryoverDoubleClick(event) || !psynet.canGoBack()) {
                         return;
                     }
                     psynet.captureSubmissionControlState();
@@ -199,7 +202,12 @@
 
         psynet.trial.onEvent("trialConstruct", function() {
             document.querySelectorAll(".push-button").forEach(function(button) {
-                psynet.addPageEventListener(button, "click", function() {
+                psynet.addPageEventListener(button, "click", function(event) {
+                    {% if params.timed != true %}
+                    if (psynet.isCarryoverDoubleClick(event)) {
+                        return;
+                    }
+                    {% endif %}
                     pushButtonState.handleClick(button, button.id);
                 });
             });
@@ -1776,9 +1784,7 @@
     </style>
 
     <div id="slider-video-container">
-        <video id="slider-video" class="loader" width="{{ params.width }}" height="{{ params.height }}" style="visibility: hidden">
-            <source src="" type="video/{{ params.file_type }}"
-        </video>
+        <video id="slider-video" class="loader" preload="auto" playsinline width="{{ params.width }}" height="{{ params.height }}" style="visibility: hidden"></video>
     </div>
 
     <div id="slider-container">
@@ -1816,7 +1822,9 @@
             }
 
             let slider_value = slider.value;
-            video.currentTime = slider_value * video.duration;
+            if (Number.isFinite(video.duration)) {
+                video.currentTime = slider_value * video.duration;
+            }
             sliderVideoAnimationFrame = window.requestAnimationFrame(updateVideoFromSlider);
         };
 

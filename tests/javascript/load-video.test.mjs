@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const SOURCE = fs.readFileSync(
+  path.join(ROOT, "psynet/resources/scripts/psynet.js"),
+  "utf8"
+);
+const CREATE_VIDEO = SOURCE.match(
+  /createMediaFromBuffer\.video = async function[\s\S]*?\n    \};/
+)[0];
+
+function makeVideoLoader(player) {
+  const createMediaFromBuffer = {};
+  const createdBlobs = [];
+  const psynet = {
+    log: { debug() {} },
+    media: {
+      data: { video: { "slider-video": {} } },
+      downloadProgress: { set() {} },
+      isCurrentLoadGeneration: () => true,
+      registerObjectUrl: (url) => url,
+    },
+  };
+  const FakeURL = {
+    createObjectURL(blob) {
+      createdBlobs.push(blob);
+      return "blob:test-video";
+    },
+  };
+  new Function(
+    "createMediaFromBuffer",
+    "psynet",
+    "document",
+    "URL",
+    "HTMLMediaElement",
+    CREATE_VIDEO
+  )(
+    createMediaFromBuffer,
+    psynet,
+    { getElementById: () => player },
+    FakeURL,
+    { HAVE_CURRENT_DATA: 2 }
+  );
+  return { loadVideo: createMediaFromBuffer.video, psynet, createdBlobs };
+}
+
+function makeFakePlayer(onLoad) {
+  const listeners = new Map();
+  return {
+    preload: "",
+    src: "",
+    readyState: 0,
+    error: null,
+    classList: { remove() {} },
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    removeEventListener(type, fn) {
+      if (listeners.get(type) === fn) listeners.delete(type);
+    },
+    emit(type) {
+      const fn = listeners.get(type);
+      if (fn) {
+        listeners.delete(type);
+        fn();
+      }
+    },
+    load() {
+      onLoad(this, listeners);
+    },
+  };
+}
+
+it("preserves Blob MIME type and resolves on loadeddata without waiting for canplaythrough", async () => {
+  let listenersBeforeLoad = [];
+  const player = makeFakePlayer((el, listeners) => {
+    listenersBeforeLoad = [...listeners.keys()];
+    queueMicrotask(() => {
+      el.readyState = 2;
+      el.emit("loadeddata");
+    });
+  });
+  const { loadVideo, psynet, createdBlobs } = makeVideoLoader(player);
+  const blob = new Blob([new Uint8Array([1, 2, 3])], { type: "video/mp4" });
+
+  const ok = await loadVideo(blob, {
+    stimulusId: "slider-video",
+    mediaType: "video",
+    fileId: "slider-video",
+    loadGeneration: 1,
+  });
+
+  assert.equal(ok, true);
+  assert.equal(player.preload, "auto");
+  assert.equal(createdBlobs[0], blob);
+  assert.equal(createdBlobs[0].type, "video/mp4");
+  assert.ok(listenersBeforeLoad.includes("loadeddata"));
+  assert.ok(listenersBeforeLoad.includes("canplaythrough"));
+  assert.equal(psynet.media.data.video["slider-video"].loaded, true);
+});
+
+it("rejects on video error instead of hanging", async () => {
+  const player = makeFakePlayer((el) => {
+    queueMicrotask(() => {
+      el.error = { message: "MEDIA_ERR_DECODE" };
+      el.emit("error");
+    });
+  });
+  const { loadVideo } = makeVideoLoader(player);
+
+  await assert.rejects(
+    loadVideo(new Uint8Array([1, 2, 3]).buffer, {
+      stimulusId: "slider-video",
+      mediaType: "video",
+      fileId: "slider-video",
+      loadGeneration: 1,
+    }),
+    /Failed to load video 'slider-video': MEDIA_ERR_DECODE/
+  );
+});
