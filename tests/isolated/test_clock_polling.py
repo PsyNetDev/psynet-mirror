@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -6,13 +7,14 @@ from dallinger.experiment import EXPERIMENT_TASK_REGISTRATIONS
 
 from psynet.experiment import (
     _CLOCK_FEATURE_NEGATIVE_TTL_SECONDS,
+    _CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS,
     _CLOCK_FEATURE_REDIS_PREFIX,
     _CLOCK_IDLE_POLL_INTERVAL_SECONDS,
     _CLOCK_IDLE_THRESHOLD_SECONDS,
     _PARTICIPANT_ACTIVITY_REDIS_KEY,
     _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS,
     Experiment,
-    _has_active_barrier_work,
+    _has_used_clock_feature,
     _is_participant_activity_path,
     _mark_clock_feature_used,
     _record_participant_activity,
@@ -23,8 +25,12 @@ from psynet.page import InfoPage
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.sync import Barrier, SimpleGrouper
 from psynet.timeline import Timeline, for_loop
-from psynet.trial.chain import ChainNode, ChainTrial, ChainTrialMaker
+from psynet.trial.chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
 from psynet.trial.static import StaticNode, StaticTrial, StaticTrialMaker
+
+
+class _DynamicSpawnChainNetwork(ChainNetwork):
+    nodes_can_spawn = False
 
 
 @pytest.fixture(autouse=True)
@@ -211,17 +217,12 @@ def test_dynamic_for_loop_grouper_activates_barrier_and_group_pollers(monkeypatc
     assert calls == ["barriers", "groups"]
 
 
-def test_after_insert_listeners_mark_clock_features(monkeypatch):
+def test_sync_group_after_insert_listener_marks_features(monkeypatch):
     fake_redis = _FakeRedis()
     monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
 
-    from psynet.sync import _on_barrier_instance_inserted, _on_sync_group_inserted
+    from psynet.sync import _on_sync_group_inserted
 
-    _on_barrier_instance_inserted(None, None, None)
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") == b"1"
-
-    fake_redis.store.clear()
-    _reset_clock_poller_state()
     _on_sync_group_inserted(None, None, None)
     assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") == b"1"
     assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") == b"1"
@@ -300,7 +301,6 @@ def test_finalize_pending_trials_schedule_interval_is_relaxed():
         ("/timeline", True),
         ("/timeline/waiting_status", True),
         ("/response", True),
-        ("/presence", True),
         ("/api/custom-step", True),
         ("/media-upload/42", True),
         ("/media-upload/heartbeat", True),
@@ -459,7 +459,61 @@ def test_barrier_for_arrival_overrides_cached_zero_flag(
     barrier = Barrier("dynamic_barrier", lambda: False)
     instance = BarrierInstance.for_arrival(barrier, participant)
     assert instance is not None
+    # Deferred until after commit: no Redis I/O while PostgreSQL locks are held.
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") == b"0"
+
+    db_session.commit()
     assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") == b"1"
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+def test_sync_group_insert_and_received_recording_recovery_with_real_db(
+    in_experiment_directory, db_session, monkeypatch
+):
+    from psynet.sync import SyncGroup
+    from psynet.trial.record import Recording
+
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
+    monkeypatch.setattr("psynet.experiment.is_experiment_launched", lambda: True)
+
+    # Rolled-back SyncGroup insert must not flip Redis feature flags.
+    rolled_back = SyncGroup(group_type="test_rollback")
+    db_session.add(rolled_back)
+    db_session.flush()
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") is None
+    db_session.rollback()
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") is None
+
+    # Committed SyncGroup insert activates sync_groups and barriers post-commit.
+    committed = SyncGroup(group_type="test_commit")
+    db_session.add(committed)
+    db_session.commit()
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") == b"1"
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") == b"1"
+
+    # Pre-existing received Recording (e.g. after --update) is discovered on cold
+    # clock start with empty Redis and fresh process state.
+    recording = Recording(local_key="test_recording_recovery", input_path="")
+    recording.upload_status = "received"
+    db_session.add(recording)
+    db_session.commit()
+
+    fake_redis.store.clear()
+    _reset_clock_poller_state()
+    calls = []
+    monkeypatch.setattr(
+        "psynet.media_upload._expire_recordings", lambda: calls.append("expire")
+    )
+    monkeypatch.setattr(
+        "psynet.media_upload._queue_received_recordings", lambda: calls.append("queue")
+    )
+
+    Experiment._check_recording_uploads()
+    assert calls == ["expire", "queue"]
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}recordings") == b"1"
 
 
 def test_set_nx_does_not_overwrite_concurrent_feature_activation(monkeypatch):
@@ -527,53 +581,274 @@ def test_negative_feature_flag_has_ttl_and_recovers_after_failed_activation(
     assert fake_redis.get(key) == b"1"
 
 
-def test_barrier_cold_probe_detects_waiting_visits_from_sync_snapshot(monkeypatch):
-    monkeypatch.setattr(
-        "psynet.sync._waiting_barrier_instance_ids",
-        lambda: {"inactive-visit-with-waiter": (None, (1, 1))},
+def test_barrier_poller_does_not_back_off_while_waiters_remain(monkeypatch):
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
+    monkeypatch.setattr("psynet.experiment.is_experiment_launched", lambda: True)
+
+    now_mono = [100.0]
+    now_wall = [1000.0]
+    monkeypatch.setattr("psynet.experiment.time.monotonic", lambda: now_mono[0])
+    monkeypatch.setattr("psynet.experiment.time.time", lambda: now_wall[0])
+
+    # Mark app as idle (>5 min without participant HTTP traffic).
+    fake_redis.set(
+        _PARTICIPANT_ACTIVITY_REDIS_KEY,
+        str(now_wall[0] - _CLOCK_IDLE_THRESHOLD_SECONDS - 10.0),
     )
-    assert _has_active_barrier_work() is True
+
+    exp = _make_experiment(Timeline(Barrier("b1", lambda: False)))
+    monkeypatch.setattr("psynet.experiment.get_experiment", lambda: exp)
+
+    waiters_present = [True]
+    sweeps = []
+
+    def fake_check_barriers():
+        sweeps.append(now_mono[0])
+        return waiters_present[0]
+
+    monkeypatch.setattr("psynet.sync.check_barriers", fake_check_barriers)
+
+    # First sweep reports waiters; subsequent ticks stay at 0.5 s cadence even
+    # though no browser HTTP traffic has arrived.
+    Experiment._check_barriers()
+    now_mono[0] += 0.5
+    Experiment._check_barriers()
+    now_mono[0] += 0.5
+    waiters_present[0] = False
+    Experiment._check_barriers()
+    assert sweeps == [100.0, 100.5, 101.0]
+
+    # Once a sweep sees no waiters, idle backoff resumes.
+    now_mono[0] += 5.0
+    Experiment._check_barriers()
+    assert sweeps == [100.0, 100.5, 101.0]
 
 
-def test_live_game_participant_callbacks_record_activity_but_tick_does_not(
-    monkeypatch,
-):
-    from psynet.live_game.method_wrappers import _stores_json
-
+def test_chat_receive_message_counts_only_participant_originated_frames(monkeypatch):
     fake_redis = _FakeRedis()
     monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
 
-    class _DummyGame:
-        convert_state_to_json = False
-        ready_timeout = 10.0
+    exp = _make_experiment(Timeline(InfoPage("hello", time_estimate=1)))
+    exp._websocket_message_handlers = {}
 
-        def _close_unless_accepting(self, state):
-            pass
-
-        @_stores_json
-        def tick(self, state, now):
-            return state
-
-        @_stores_json
-        def apply(self, state, player_id, message, now, sent):
-            return state
-
-    game = _DummyGame()
-    game.tick({"psynet": {"started_at": None}}, 1.0)
+    # Server broadcast (participant=None) does not count as participant activity.
+    exp.receive_message("server broadcast", channel_name="chat", participant=None)
     assert _PARTICIPANT_ACTIVITY_REDIS_KEY not in fake_redis.store
 
-    game.apply(
-        {
-            "psynet": {
-                "started_at": 1.0,
-                "participant_ids": [1],
-                "ends_at": None,
-                "close_at": None,
-            }
-        },
-        "1",
-        {},
-        2.0,
-        2.0,
+    # Participant-originated frame records activity.
+    exp.receive_message(
+        "player message", channel_name="chat", participant=SimpleNamespace(id=1)
     )
     assert _PARTICIPANT_ACTIVITY_REDIS_KEY in fake_redis.store
+
+
+def test_custom_chain_network_defaulting_nodes_can_spawn_false_is_growable():
+    class DynamicSpawnTrialMaker(ChainTrialMaker):
+        network_class = _DynamicSpawnChainNetwork
+
+    timeline = Timeline(
+        DynamicSpawnTrialMaker(
+            id_="dynamic_spawn",
+            trial_class=_DummyChainTrial,
+            node_class=ChainNode,
+            chain_type="across",
+            expected_trials_per_participant=1,
+            max_nodes_per_chain=2,
+            chains_per_experiment=1,
+            trials_per_node=1,
+            chain_order="random",
+            check_performance_at_end=False,
+            check_performance_every_trial=False,
+            recruit_mode="n_participants",
+            target_n_participants=1,
+        )
+    )
+    assert timeline.has_growable_trial_makers is True
+
+
+def test_activity_write_stays_rate_limited_during_redis_outage(monkeypatch):
+    now_mono = [100.0]
+    attempts = [0]
+    fail = [True]
+
+    class _FlakyRedis:
+        def set(self, key, value, ex=None, nx=False):
+            attempts[0] += 1
+            if fail[0]:
+                raise ConnectionError("redis down")
+            return True
+
+    monkeypatch.setattr("psynet.experiment.time.monotonic", lambda: now_mono[0])
+    monkeypatch.setattr("psynet.experiment.db.redis_conn", _FlakyRedis())
+
+    _record_participant_activity()
+    now_mono[0] += 1.0
+    _record_participant_activity()
+    now_mono[0] += 1.0
+    _record_participant_activity()
+    assert attempts[0] == 1
+
+    # After the throttle window elapses and Redis recovers, writes resume.
+    fail[0] = False
+    now_mono[0] += _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS
+    _record_participant_activity()
+    assert attempts[0] == 2
+
+
+def test_feature_publish_coalesces_on_success_and_retries_on_failure(monkeypatch):
+    now_mono = [100.0]
+    attempts = [0]
+    fail = [True]
+    store = {}
+
+    class _FlakyRedis:
+        def set(self, key, value, ex=None, nx=False):
+            attempts[0] += 1
+            if fail[0]:
+                raise ConnectionError("redis down")
+            store[key] = value
+            return True
+
+    monkeypatch.setattr("psynet.experiment.time.monotonic", lambda: now_mono[0])
+    monkeypatch.setattr("psynet.experiment.db.redis_conn", _FlakyRedis())
+
+    # Failure is not cached, so the next call retries immediately.
+    _mark_clock_feature_used("barriers")
+    assert attempts[0] == 1
+    fail[0] = False
+    _mark_clock_feature_used("barriers")
+    assert attempts[0] == 2
+    assert store[f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers"] == "1"
+
+    # Subsequent calls within the coalesce interval issue no Redis SET.
+    now_mono[0] += 1.0
+    _mark_clock_feature_used("barriers")
+    assert attempts[0] == 2
+
+    # Past the coalesce interval, publishes again (recovers after key eviction).
+    now_mono[0] += _CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS
+    _mark_clock_feature_used("barriers")
+    assert attempts[0] == 3
+
+
+def test_has_used_clock_feature_fails_open_when_redis_get_raises(monkeypatch):
+    broken_redis = SimpleNamespace(
+        get=lambda key: (_ for _ in ()).throw(ConnectionError("redis down")),
+    )
+    monkeypatch.setattr("psynet.experiment.db.redis_conn", broken_redis)
+    assert _has_used_clock_feature("barriers", False, lambda: False) is True
+
+
+def test_media_upload_keeps_committed_file_if_redis_notification_interrupted(
+    tmp_path, monkeypatch
+):
+    from contextlib import contextmanager
+    from datetime import timedelta
+
+    from psynet import media_upload
+
+    receipt_dir = tmp_path / "uploads"
+    receipt_dir.mkdir()
+    monkeypatch.setattr(media_upload, "_upload_directory", lambda: receipt_dir)
+
+    deadline = media_upload._utcnow() + timedelta(seconds=60)
+    recording = SimpleNamespace(
+        id=42,
+        upload_status="pending",
+        upload_token_hash=None,
+        upload_max_bytes=1024,
+        upload_context={
+            "processing_timeout": 60,
+            "idle_timeout": 60,
+            "lifetime_deadline": deadline.isoformat(),
+        },
+        upload_lease_deadline=deadline,
+        input_path=None,
+        upload_received_at=None,
+        upload_processing_deadline=None,
+    )
+
+    class _FakeQuery:
+        def filter_by(self, **kw):
+            return self
+
+        def with_for_update(self):
+            return self
+
+        def one_or_none(self):
+            return recording
+
+    class _FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        @contextmanager
+        def begin(self):
+            yield
+
+        def get(self, model, pk):
+            return recording
+
+        def query(self, model):
+            return _FakeQuery()
+
+    monkeypatch.setattr(media_upload, "Session", lambda engine: _FakeSession())
+    monkeypatch.setattr(media_upload, "_authorize", lambda rec, tok: None)
+    monkeypatch.setattr(media_upload, "_check_receivable", lambda rec: True)
+
+    class _SimulatedGreenletExit(BaseException):
+        pass
+
+    monkeypatch.setattr(
+        "psynet.experiment._mark_clock_feature_used",
+        lambda feature: (_ for _ in ()).throw(_SimulatedGreenletExit()),
+    )
+
+    from io import BytesIO
+
+    payload = b"\x1a\x45\xdf\xa3audio-bytes"
+    with pytest.raises(_SimulatedGreenletExit):
+        media_upload._receive_recording_body(
+            42, "tok", BytesIO(payload), directory=receipt_dir
+        )
+
+    assert recording.upload_status == "received"
+    assert recording.input_path is not None
+    assert (receipt_dir / Path(recording.input_path).name).read_bytes() == payload
+
+
+def test_local_game_performs_no_redis_io(monkeypatch):
+    from psynet.live_game import LiveGame
+    from psynet.live_game.testing import LocalGame
+
+    class _MinimalGame(LiveGame):
+        tick_rate = 0
+
+        def initial_state(self, settings):
+            return {"count": 0}
+
+        def apply(self, state, player, message, now, sent):
+            state["count"] += 1
+
+        def view(self, state, player):
+            return state
+
+    monkeypatch.setattr(
+        "psynet.experiment.db.redis_conn",
+        SimpleNamespace(
+            set=lambda *a, **kw: (_ for _ in ()).throw(
+                AssertionError("LocalGame must not touch Redis")
+            ),
+            get=lambda *a, **kw: (_ for _ in ()).throw(
+                AssertionError("LocalGame must not touch Redis")
+            ),
+        ),
+    )
+
+    local = LocalGame(_MinimalGame, players=2)
+    local.send(0, {"move": "go"})
+    assert local.state["count"] == 1

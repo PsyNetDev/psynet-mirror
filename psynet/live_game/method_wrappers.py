@@ -26,8 +26,6 @@ from .record import _game_time
 
 # The game methods that can change the state, which is converted after each.
 _STATE_METHODS = ("apply", "tick", "on_join", "on_leave", "on_add", "on_start")
-# Outermost game callbacks triggered directly by participant WebSocket activity.
-_PARTICIPANT_ACTIVITY_METHODS = frozenset({"apply", "on_join", "on_leave"})
 
 # The parts of PsyNet's entry in the state that views leave out.
 _NOT_IN_VIEWS = (
@@ -108,10 +106,6 @@ def _converts_outermost_call(method, name, convert):
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
         outermost = not _in_game_code.get()
-        if outermost and name in _PARTICIPANT_ACTIVITY_METHODS:
-            from ..experiment import _record_participant_activity
-
-            _record_participant_activity()
         if session_part is not None and getattr(type(self), name) is wrapper:
             call = functools.partial(session_part, self, method, outermost)
         else:

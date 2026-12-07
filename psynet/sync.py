@@ -6702,12 +6702,12 @@ class BarrierInstance(SQLBase, SQLMixin):
     @classmethod
     def for_arrival(cls, barrier, participant):
         """Return the stable instance that should receive this participant."""
-        from .experiment import _mark_clock_feature_used
+        from .experiment import _schedule_clock_feature_used
 
-        # Mark explicitly because the insert below uses core pg_insert, which
-        # bypasses SQLAlchemy ORM after_insert events, and reactivation reuses
+        # Schedule post-commit notification because the insert below uses core
+        # pg_insert (bypassing ORM after_insert events) and reactivation reuses
         # an existing row.
-        _mark_clock_feature_used("barriers")
+        _schedule_clock_feature_used("barriers", session=db.session)
         # Group links may have been created immediately before this barrier.
         # Flush so association-backed ``active_sync_groups`` resolves the group.
         db.session.flush()
@@ -7794,6 +7794,7 @@ def check_barriers():
     _check_barriers(seen)
     if seen:
         _report_divergences()
+    return bool(seen)
 
 
 def _check_barriers(seen):
@@ -7987,17 +7988,13 @@ def _close_sync_group(group):
     group.close()
 
 
-@sa_event.listens_for(BarrierInstance, "after_insert", propagate=True)
-def _on_barrier_instance_inserted(mapper, connection, target):
-    from .experiment import _mark_clock_feature_used
-
-    _mark_clock_feature_used("barriers")
-
-
 @sa_event.listens_for(SyncGroup, "after_insert", propagate=True)
 def _on_sync_group_inserted(mapper, connection, target):
-    from .experiment import _mark_clock_feature_used
+    from sqlalchemy import inspect as sa_inspect
 
-    _mark_clock_feature_used("sync_groups")
+    from .experiment import _schedule_clock_feature_used
+
+    session = sa_inspect(target).session if target is not None else db.session
+    _schedule_clock_feature_used("sync_groups", session=session)
     # check_barriers() also finishes deferred group dissolutions.
-    _mark_clock_feature_used("barriers")
+    _schedule_clock_feature_used("barriers", session=session)

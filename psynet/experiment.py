@@ -370,6 +370,7 @@ _CLOCK_IDLE_THRESHOLD_SECONDS = 300.0
 _CLOCK_IDLE_POLL_INTERVAL_SECONDS = 30.0
 _CLOCK_FEATURE_REDIS_PREFIX = "psynet:clock_feature:"
 _CLOCK_FEATURE_NEGATIVE_TTL_SECONDS = 60
+_CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS = 30.0
 _REDIS_READ_ERROR = object()
 _PARTICIPANT_ACTIVITY_EXACT_PATHS = frozenset(
     {
@@ -378,7 +379,6 @@ _PARTICIPANT_ACTIVITY_EXACT_PATHS = frozenset(
         "/start",
         "/timeline",
         "/response",
-        "/presence",
         "/error-page",
         "/terminate_participant",
     }
@@ -397,6 +397,8 @@ _PARTICIPANT_ACTIVITY_PATH_PREFIXES = (
 _last_participant_activity_write_monotonic = None
 _clock_poller_last_run = {}
 _clock_feature_enabled = set()
+_clock_feature_published = {}
+_barriers_had_pending_work = False
 
 
 def _is_participant_activity_path(path):
@@ -421,12 +423,12 @@ def _record_participant_activity(force=False):
     ):
         return
     # Reserve the throttle window before yielding to Redis I/O so concurrent
-    # requests in the same worker do not issue redundant SET calls.
+    # requests do not issue redundant SET calls and Redis outages remain
+    # rate-limited instead of retrying on every request.
     _last_participant_activity_write_monotonic = now_monotonic
     try:
         db.redis_conn.set(_PARTICIPANT_ACTIVITY_REDIS_KEY, str(time.time()))
     except Exception:
-        _last_participant_activity_write_monotonic = previous_write
         logger.warning(
             "Could not record participant activity timestamp in Redis.",
             exc_info=True,
@@ -489,9 +491,22 @@ def _should_run_clock_poller(name):
     return True
 
 
-def _mark_clock_feature_used(feature_name):
-    """Record in Redis that *feature_name* has been used at runtime."""
-    _clock_feature_enabled.add(feature_name)
+def _mark_clock_feature_used(feature_name, force=False):
+    """Record in Redis that *feature_name* has been used at runtime.
+
+    Successful publishes are coalesced per process for
+    ``_CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS`` to avoid redundant Redis
+    writes on every request while still recovering after Redis key eviction.
+    Failed writes are not cached so subsequent calls retry immediately.
+    """
+    now_monotonic = time.monotonic()
+    last_published = _clock_feature_published.get(feature_name)
+    if (
+        not force
+        and last_published is not None
+        and (now_monotonic - last_published) < _CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS
+    ):
+        return
     try:
         db.redis_conn.set(f"{_CLOCK_FEATURE_REDIS_PREFIX}{feature_name}", "1")
     except Exception:
@@ -500,6 +515,51 @@ def _mark_clock_feature_used(feature_name):
             feature_name,
             exc_info=True,
         )
+        return
+    _clock_feature_published[feature_name] = now_monotonic
+    _clock_feature_enabled.add(feature_name)
+
+
+def _schedule_clock_feature_used(feature_name, session=None):
+    """Mark *feature_name* used in Redis after *session* commits (or immediately if outside a transaction).
+
+    Deferring until ``after_commit`` avoids performing Redis I/O while holding
+    PostgreSQL row locks and prevents rolled-back transactions from flipping
+    clock feature flags.
+    """
+    if session is None:
+        _mark_clock_feature_used(feature_name)
+        return
+
+    # Resolve ScopedSession proxies to the underlying Session instance before
+    # inspecting transaction state or attaching session-scoped listeners.
+    target_session = session() if callable(session) else session
+    if not target_session.in_transaction():
+        _mark_clock_feature_used(feature_name)
+        return
+
+    from sqlalchemy import event as sa_event
+
+    pending = target_session.info.setdefault("_pending_clock_features", set())
+    pending.add(feature_name)
+    if target_session.info.get("_clock_feature_hook_registered"):
+        return
+    target_session.info["_clock_feature_hook_registered"] = True
+
+    def _on_commit(sess):
+        features = sess.info.pop("_pending_clock_features", set())
+        sess.info.pop("_clock_feature_hook_registered", None)
+        sa_event.remove(sess, "after_rollback", _on_rollback)
+        for name in features:
+            _mark_clock_feature_used(name)
+
+    def _on_rollback(sess):
+        sess.info.pop("_pending_clock_features", None)
+        sess.info.pop("_clock_feature_hook_registered", None)
+        sa_event.remove(sess, "after_commit", _on_commit)
+
+    sa_event.listen(target_session, "after_commit", _on_commit, once=True)
+    sa_event.listen(target_session, "after_rollback", _on_rollback, once=True)
 
 
 def _has_used_clock_feature(feature_name, static_present, db_probe):
@@ -526,7 +586,7 @@ def _has_used_clock_feature(feature_name, static_present, db_probe):
 
     # Key missing (first clock tick, negative TTL expired, or Redis reset): probe once.
     if db_probe():
-        _mark_clock_feature_used(feature_name)
+        _mark_clock_feature_used(feature_name, force=True)
         return True
     try:
         db.redis_conn.set(key, "0", ex=_CLOCK_FEATURE_NEGATIVE_TTL_SECONDS, nx=True)
@@ -540,12 +600,23 @@ def _has_used_clock_feature(feature_name, static_present, db_probe):
 
 
 def _has_active_barrier_work():
-    """Return True if any waiting barrier visit or active/dissolving SyncGroup exists."""
-    from .sync import SyncGroup, _waiting_barrier_instance_ids
+    """Return True if any working barrier waiter or active/dissolving SyncGroup exists."""
+    from .sync import ParticipantLinkBarrier, SyncGroup
 
-    if _waiting_barrier_instance_ids():
-        return True
     with transaction(commit=False):
+        has_waiter = (
+            db.session.query(ParticipantLinkBarrier.id)
+            .join(Participant, Participant.id == ParticipantLinkBarrier.participant_id)
+            .filter(
+                ~ParticipantLinkBarrier.released,
+                ~Participant.failed,
+                Participant.status == "working",
+            )
+            .first()
+            is not None
+        )
+        if has_waiter:
+            return True
         return (
             db.session.query(SyncGroup.id)
             .filter(SyncGroup.active.is_(True) | SyncGroup.dissolving.is_(True))
@@ -584,10 +655,12 @@ def _has_active_recording_uploads():
 
 def _reset_clock_poller_state():
     """Clear in-process clock poller and activity-throttle state (used in tests)."""
-    global _last_participant_activity_write_monotonic
+    global _last_participant_activity_write_monotonic, _barriers_had_pending_work
     _last_participant_activity_write_monotonic = None
+    _barriers_had_pending_work = False
     _clock_poller_last_run.clear()
     _clock_feature_enabled.clear()
+    _clock_feature_published.clear()
 
 
 def _should_poll_grow_networks(exp):
@@ -2785,16 +2858,19 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @log_time_taken
     @staticmethod
     def _check_barriers():
+        global _barriers_had_pending_work
         if not is_experiment_launched():
             return
         exp = get_experiment()
         if not _should_poll_barriers(exp):
             return
-        if not _should_run_clock_poller("check_barriers"):
+        if not _barriers_had_pending_work and not _should_run_clock_poller(
+            "check_barriers"
+        ):
             return
         from .sync import check_barriers
 
-        check_barriers()
+        _barriers_had_pending_work = bool(check_barriers())
 
     @scheduled_task("interval", seconds=2.5, max_instances=1)
     @log_time_taken
@@ -3186,6 +3262,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         instances are present in the timeline. Handlers are keyed by channel
         name, so each Elt only receives messages from its own channel.
         """
+        if participant is not None:
+            _record_participant_activity()
         for handler in self._websocket_message_handlers.get(channel_name, []):
             if handler.__self__.requires_checked_connection:
                 logger.warning(
@@ -3255,7 +3333,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         token, dot, name = scope.partition(".")
         if dot and not re.fullmatch(r"[A-Za-z0-9.]{1,64}", name):
             return False
-        return hmac.compare_digest(token.encode(), participant.websocket_scope.encode())
+        accepted = hmac.compare_digest(
+            token.encode(), participant.websocket_scope.encode()
+        )
+        if accepted:
+            _record_participant_activity()
+        return accepted
 
     def handle_websocket_message(
         self,
@@ -8241,15 +8324,17 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @experiment_route("/timeline/waiting_status", methods=["GET"])
     @classmethod
-    @with_transaction
     def get_waiting_status(cls):
         """Tell a waiting page whether its barrier has released the participant."""
         from .sync import waiting_status_payload
 
-        return waiting_status_payload(
-            request.args.get("uniqueId"),
-            request.args.get("barrierId"),
-        )
+        with transaction():
+            payload = waiting_status_payload(
+                request.args.get("uniqueId"),
+                request.args.get("barrierId"),
+            )
+        _mark_clock_feature_used("barriers")
+        return payload
 
     @experiment_route("/live_game/players", methods=["GET"])
     @classmethod

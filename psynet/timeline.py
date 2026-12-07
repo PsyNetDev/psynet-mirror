@@ -3956,10 +3956,11 @@ def estimate_duration(logic):
 def _is_growable_trial_maker(trial_maker):
     """Return True if *trial_maker* is a chain trial maker whose networks can grow."""
     from .trial.chain import ChainTrialMaker
+    from .trial.static import StaticNetwork
 
-    return isinstance(trial_maker, ChainTrialMaker) and getattr(
-        trial_maker.network_class, "nodes_can_spawn", True
-    )
+    if not isinstance(trial_maker, ChainTrialMaker):
+        return False
+    return not issubclass(trial_maker.network_class, StaticNetwork)
 
 
 def _page_trial(page, participant):
