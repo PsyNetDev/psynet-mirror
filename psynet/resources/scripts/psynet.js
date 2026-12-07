@@ -4084,8 +4084,9 @@
         );
         let blob = data instanceof Blob ? data : new Blob([data]);
         player.preload = "auto";
+        let cleanup;
         let ready = new Promise((resolve, reject) => {
-          let cleanup = () => {
+          cleanup = () => {
             player.removeEventListener("loadeddata", onReady);
             player.removeEventListener("canplay", onReady);
             player.removeEventListener("canplaythrough", onReady);
@@ -4114,7 +4115,9 @@
         player.src = psynet.media.registerObjectUrl(URL.createObjectURL(blob));
         player.classList.remove("loader");
         player.load();
-        if (player.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+        if (player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+          cleanup();
+        } else {
           await ready;
         }
       }

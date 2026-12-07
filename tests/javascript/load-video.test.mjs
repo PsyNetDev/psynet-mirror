@@ -122,3 +122,22 @@ it("rejects on video error instead of hanging", async () => {
     /Failed to load video 'slider-video': MEDIA_ERR_DECODE/
   );
 });
+
+it("cleans up listeners when video is already ready after load()", async () => {
+  let remainingListeners;
+  const player = makeFakePlayer((el, listeners) => {
+    el.readyState = 2;
+    remainingListeners = listeners;
+  });
+  const { loadVideo } = makeVideoLoader(player);
+
+  const ok = await loadVideo(new Uint8Array([1, 2, 3]).buffer, {
+    stimulusId: "slider-video",
+    mediaType: "video",
+    fileId: "slider-video",
+    loadGeneration: 1,
+  });
+
+  assert.equal(ok, true);
+  assert.equal(remainingListeners.size, 0);
+});
