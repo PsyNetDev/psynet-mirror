@@ -371,6 +371,7 @@ _CLOCK_IDLE_POLL_INTERVAL_SECONDS = 30.0
 _CLOCK_FEATURE_REDIS_PREFIX = "psynet:clock_feature:"
 _CLOCK_FEATURE_NEGATIVE_TTL_SECONDS = 60
 _CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS = 30.0
+_CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS = 10.0
 _REDIS_READ_ERROR = object()
 _PARTICIPANT_ACTIVITY_EXACT_PATHS = frozenset(
     {
@@ -399,6 +400,7 @@ _clock_poller_last_run = {}
 _clock_feature_enabled = set()
 _clock_feature_published = {}
 _barriers_had_pending_work = False
+_running_live_games_cache = None  # (checked_monotonic, has_running)
 
 
 def _is_participant_activity_path(path):
@@ -456,6 +458,41 @@ def _get_last_participant_activity():
         return _REDIS_READ_ERROR
 
 
+def _has_running_live_games():
+    """Return True if any LiveGame RealtimeSession is currently running.
+
+    Live-game WebSocket frames bypass ``Experiment.handle_websocket_message``
+    and run inside Dallinger's timed realtime runner, so we avoid Redis I/O
+    on every game frame and instead keep clock pollers active while any live
+    game session is running.
+    """
+    global _running_live_games_cache
+    from .live_game import live_game_classes
+
+    if not live_game_classes():
+        return False
+
+    now = time.monotonic()
+    if (
+        _running_live_games_cache is not None
+        and (now - _running_live_games_cache[0])
+        < _CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS
+    ):
+        return _running_live_games_cache[1]
+
+    from dallinger.models import RealtimeSession
+
+    with transaction(commit=False):
+        has_running = (
+            db.session.query(RealtimeSession.id)
+            .filter(RealtimeSession.status == "running")
+            .first()
+            is not None
+        )
+    _running_live_games_cache = (now, has_running)
+    return has_running
+
+
 def _is_clock_idle():
     """Return True when the experiment has had no participant traffic past the idle threshold."""
     last_activity = _get_last_participant_activity()
@@ -474,7 +511,9 @@ def _is_clock_idle():
                 exc_info=True,
             )
         return False
-    return (time.time() - last_activity) >= _CLOCK_IDLE_THRESHOLD_SECONDS
+    if (time.time() - last_activity) < _CLOCK_IDLE_THRESHOLD_SECONDS:
+        return False
+    return not _has_running_live_games()
 
 
 def _should_run_clock_poller(name):
@@ -524,8 +563,9 @@ def _schedule_clock_feature_used(feature_name, session=None):
     """Mark *feature_name* used in Redis after *session* commits (or immediately if outside a transaction).
 
     Deferring until ``after_commit`` avoids performing Redis I/O while holding
-    PostgreSQL row locks and prevents rolled-back transactions from flipping
-    clock feature flags.
+    PostgreSQL row locks and prevents rolled-back top-level transactions from
+    flipping clock feature flags (SAVEPOINT rollbacks within a committed outer
+    transaction may still publish, which only causes harmless over-polling).
     """
     if session is None:
         _mark_clock_feature_used(feature_name)
@@ -655,9 +695,13 @@ def _has_active_recording_uploads():
 
 def _reset_clock_poller_state():
     """Clear in-process clock poller and activity-throttle state (used in tests)."""
-    global _last_participant_activity_write_monotonic, _barriers_had_pending_work
+    global \
+        _last_participant_activity_write_monotonic, \
+        _barriers_had_pending_work, \
+        _running_live_games_cache
     _last_participant_activity_write_monotonic = None
     _barriers_had_pending_work = False
+    _running_live_games_cache = None
     _clock_poller_last_run.clear()
     _clock_feature_enabled.clear()
     _clock_feature_published.clear()

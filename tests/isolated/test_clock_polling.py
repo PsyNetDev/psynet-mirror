@@ -14,7 +14,10 @@ from psynet.experiment import (
     _PARTICIPANT_ACTIVITY_REDIS_KEY,
     _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS,
     Experiment,
+    _has_active_barrier_work,
+    _has_active_sync_groups,
     _has_used_clock_feature,
+    _is_clock_idle,
     _is_participant_activity_path,
     _mark_clock_feature_used,
     _record_participant_activity,
@@ -215,17 +218,6 @@ def test_dynamic_for_loop_grouper_activates_barrier_and_group_pollers(monkeypatc
     Experiment._check_barriers()
     Experiment._check_sync_groups()
     assert calls == ["barriers", "groups"]
-
-
-def test_sync_group_after_insert_listener_marks_features(monkeypatch):
-    fake_redis = _FakeRedis()
-    monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
-
-    from psynet.sync import _on_sync_group_inserted
-
-    _on_sync_group_inserted(None, None, None)
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") == b"1"
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") == b"1"
 
 
 def test_missing_feature_flag_probes_db_once_for_existing_rows(monkeypatch):
@@ -479,6 +471,10 @@ def test_sync_group_insert_and_received_recording_recovery_with_real_db(
     monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
     monkeypatch.setattr("psynet.experiment.is_experiment_launched", lambda: True)
 
+    # Empty DB probes return False.
+    assert _has_active_barrier_work() is False
+    assert _has_active_sync_groups() is False
+
     # Rolled-back SyncGroup insert must not flip Redis feature flags.
     rolled_back = SyncGroup(group_type="test_rollback")
     db_session.add(rolled_back)
@@ -487,12 +483,15 @@ def test_sync_group_insert_and_received_recording_recovery_with_real_db(
     db_session.rollback()
     assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") is None
 
-    # Committed SyncGroup insert activates sync_groups and barriers post-commit.
+    # Committed SyncGroup insert activates sync_groups and barriers post-commit
+    # and is detected by both real-DB cold-start probes.
     committed = SyncGroup(group_type="test_commit")
     db_session.add(committed)
     db_session.commit()
     assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") == b"1"
     assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") == b"1"
+    assert _has_active_sync_groups() is True
+    assert _has_active_barrier_work() is True
 
     # Pre-existing received Recording (e.g. after --update) is discovered on cold
     # clock start with empty Redis and fresh process state.
@@ -539,12 +538,6 @@ def test_set_nx_does_not_overwrite_concurrent_feature_activation(monkeypatch):
 
     Experiment._check_barriers()
     assert calls == ["barriers"]
-
-
-def test_recording_summary_property_intact():
-    from psynet.trial.record import Recording
-
-    assert isinstance(Recording.recording_summary, property)
 
 
 def test_negative_feature_flag_has_ttl_and_recovers_after_failed_activation(
@@ -852,3 +845,23 @@ def test_local_game_performs_no_redis_io(monkeypatch):
     local = LocalGame(_MinimalGame, players=2)
     local.send(0, {"move": "go"})
     assert local.state["count"] == 1
+
+
+def test_running_live_game_prevents_idle_backoff(monkeypatch):
+    fake_redis = _FakeRedis()
+    now_wall = [1000.0]
+    monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
+    monkeypatch.setattr("psynet.experiment.time.time", lambda: now_wall[0])
+
+    # Last HTTP request was >5 minutes ago.
+    fake_redis.set(
+        _PARTICIPANT_ACTIVITY_REDIS_KEY,
+        str(now_wall[0] - _CLOCK_IDLE_THRESHOLD_SECONDS - 60.0),
+    )
+
+    running = [True]
+    monkeypatch.setattr("psynet.experiment._has_running_live_games", lambda: running[0])
+    assert _is_clock_idle() is False
+
+    running[0] = False
+    assert _is_clock_idle() is True

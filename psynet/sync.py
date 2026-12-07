@@ -7990,11 +7990,9 @@ def _close_sync_group(group):
 
 @sa_event.listens_for(SyncGroup, "after_insert", propagate=True)
 def _on_sync_group_inserted(mapper, connection, target):
-    from sqlalchemy import inspect as sa_inspect
-
     from .experiment import _schedule_clock_feature_used
 
-    session = sa_inspect(target).session if target is not None else db.session
+    session = sa_inspect(target).session
     _schedule_clock_feature_used("sync_groups", session=session)
     # check_barriers() also finishes deferred group dissolutions.
     _schedule_clock_feature_used("barriers", session=session)
