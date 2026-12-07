@@ -7348,6 +7348,9 @@ def waiting_status_payload(unique_id, barrier_id):
             "release_in_ms": None,
         }
     link = participant.active_barriers[barrier_id]
+    from .experiment import _schedule_clock_feature_used
+
+    _schedule_clock_feature_used("barriers", session=db.session)
     release_in_ms = None
     barrier = _reconstructed_arrival_barrier(link, {})
     if barrier is not None:

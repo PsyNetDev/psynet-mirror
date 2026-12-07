@@ -6,6 +6,7 @@ import pytest
 from dallinger.experiment import EXPERIMENT_TASK_REGISTRATIONS
 
 from psynet.experiment import (
+    _CLOCK_FEATURE_ACTIVE_NEGATIVE_TTL_SECONDS,
     _CLOCK_FEATURE_NEGATIVE_TTL_SECONDS,
     _CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS,
     _CLOCK_FEATURE_REDIS_PREFIX,
@@ -16,12 +17,14 @@ from psynet.experiment import (
     Experiment,
     _has_active_barrier_work,
     _has_active_sync_groups,
+    _has_running_live_games,
     _has_used_clock_feature,
     _is_clock_idle,
     _is_participant_activity_path,
     _mark_clock_feature_used,
     _record_participant_activity,
     _reset_clock_poller_state,
+    _schedule_clock_feature_used,
     _should_run_clock_poller,
 )
 from psynet.page import InfoPage
@@ -29,11 +32,15 @@ from psynet.pytest_psynet import path_to_test_experiment
 from psynet.sync import Barrier, SimpleGrouper
 from psynet.timeline import Timeline, for_loop
 from psynet.trial.chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
-from psynet.trial.static import StaticNode, StaticTrial, StaticTrialMaker
+from psynet.trial.static import StaticNetwork, StaticNode, StaticTrial, StaticTrialMaker
 
 
 class _DynamicSpawnChainNetwork(ChainNetwork):
     nodes_can_spawn = False
+
+
+class _GrowableStaticSubclassNetwork(StaticNetwork):
+    nodes_can_spawn = True
 
 
 @pytest.fixture(autouse=True)
@@ -557,9 +564,22 @@ def test_negative_feature_flag_has_ttl_and_recovers_after_failed_activation(
     calls = []
     monkeypatch.setattr("psynet.sync.check_barriers", lambda: calls.append("barriers"))
 
-    # Clock caches "0" with a bounded TTL when no work exists yet.
+    # Clock caches "0" with a short active TTL when active (so a missed
+    # Redis notification still recovers within seconds), and 60 s when idle.
     Experiment._check_barriers()
     key = f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers"
+    assert fake_redis.get(key) == b"0"
+    assert fake_redis.ttls[key] == _CLOCK_FEATURE_ACTIVE_NEGATIVE_TTL_SECONDS
+    assert calls == []
+
+    # When idle, negative cache uses the longer 60 s TTL.
+    fake_redis.store.pop(key)
+    fake_redis.set(
+        _PARTICIPANT_ACTIVITY_REDIS_KEY,
+        str(1000.0 - _CLOCK_IDLE_THRESHOLD_SECONDS - 10.0),
+    )
+    monkeypatch.setattr("psynet.experiment.time.time", lambda: 1000.0)
+    Experiment._check_barriers()
     assert fake_redis.get(key) == b"0"
     assert fake_redis.ttls[key] == _CLOCK_FEATURE_NEGATIVE_TTL_SECONDS
     assert calls == []
@@ -567,7 +587,7 @@ def test_negative_feature_flag_has_ttl_and_recovers_after_failed_activation(
     # Simulate work arriving while Redis SET "1" fails (leaving "0" in Redis).
     work_present[0] = True
     # Once the bounded negative TTL expires, the next tick re-probes Postgres
-    # and activates polling without another arrival.
+    # and activates polling without another arrival (even if previously idle).
     fake_redis.store.pop(key)
     Experiment._check_barriers()
     assert calls == ["barriers"]
@@ -637,27 +657,61 @@ def test_chat_receive_message_counts_only_participant_originated_frames(monkeypa
 
 
 def test_custom_chain_network_defaulting_nodes_can_spawn_false_is_growable():
-    class DynamicSpawnTrialMaker(ChainTrialMaker):
-        network_class = _DynamicSpawnChainNetwork
-
-    timeline = Timeline(
-        DynamicSpawnTrialMaker(
-            id_="dynamic_spawn",
-            trial_class=_DummyChainTrial,
-            node_class=ChainNode,
-            chain_type="across",
-            expected_trials_per_participant=1,
-            max_nodes_per_chain=2,
-            chains_per_experiment=1,
-            trials_per_node=1,
-            chain_order="random",
-            check_performance_at_end=False,
-            check_performance_every_trial=False,
-            recruit_mode="n_participants",
-            target_n_participants=1,
-        )
+    tm1 = ChainTrialMaker(
+        id_="dynamic_spawn",
+        trial_class=_DummyChainTrial,
+        node_class=ChainNode,
+        network_class=_DynamicSpawnChainNetwork,
+        chain_type="across",
+        expected_trials_per_participant=1,
+        max_nodes_per_chain=2,
+        chains_per_experiment=1,
+        trials_per_node=1,
+        chain_order="random",
+        check_performance_at_end=False,
+        check_performance_every_trial=False,
+        recruit_mode="n_participants",
+        target_n_participants=1,
     )
-    assert timeline.has_growable_trial_makers is True
+    assert tm1.network_class is _DynamicSpawnChainNetwork
+    assert Timeline(tm1).has_growable_trial_makers is True
+
+    tm2 = ChainTrialMaker(
+        id_="growable_static_subclass",
+        trial_class=_DummyChainTrial,
+        node_class=ChainNode,
+        network_class=_GrowableStaticSubclassNetwork,
+        chain_type="across",
+        expected_trials_per_participant=1,
+        max_nodes_per_chain=2,
+        chains_per_experiment=1,
+        trials_per_node=1,
+        chain_order="random",
+        check_performance_at_end=False,
+        check_performance_every_trial=False,
+        recruit_mode="n_participants",
+        target_n_participants=1,
+    )
+    assert tm2.network_class is _GrowableStaticSubclassNetwork
+    assert Timeline(tm2).has_growable_trial_makers is True
+
+
+def test_chat_send_relay_records_only_participant_originated_frames(monkeypatch):
+    import json
+
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
+
+    exp = _make_experiment(Timeline(InfoPage("hello", time_estimate=1)))
+    monkeypatch.setattr("dallinger.experiment.Experiment.send", lambda self, raw: None)
+
+    # Server broadcast without sender/participant_id does not record activity.
+    exp.send("chat:" + json.dumps({"type": "server_ping", "immediate": True}))
+    assert _PARTICIPANT_ACTIVITY_REDIS_KEY not in fake_redis.store
+
+    # Immediate participant-originated /chat frame records activity.
+    exp.send("chat:" + json.dumps({"sender": 7, "message": "hi", "immediate": True}))
+    assert _PARTICIPANT_ACTIVITY_REDIS_KEY in fake_redis.store
 
 
 def test_activity_write_stays_rate_limited_during_redis_outage(monkeypatch):
@@ -697,7 +751,8 @@ def test_feature_publish_coalesces_on_success_and_retries_on_failure(monkeypatch
 
     class _FlakyRedis:
         def set(self, key, value, ex=None, nx=False):
-            attempts[0] += 1
+            if key.startswith(_CLOCK_FEATURE_REDIS_PREFIX):
+                attempts[0] += 1
             if fail[0]:
                 raise ConnectionError("redis down")
             store[key] = value
@@ -830,24 +885,24 @@ def test_local_game_performs_no_redis_io(monkeypatch):
         def view(self, state, player):
             return state
 
+    redis_calls = []
     monkeypatch.setattr(
         "psynet.experiment.db.redis_conn",
         SimpleNamespace(
-            set=lambda *a, **kw: (_ for _ in ()).throw(
-                AssertionError("LocalGame must not touch Redis")
-            ),
-            get=lambda *a, **kw: (_ for _ in ()).throw(
-                AssertionError("LocalGame must not touch Redis")
-            ),
+            set=lambda *a, **kw: redis_calls.append(("set", a, kw)),
+            get=lambda *a, **kw: redis_calls.append(("get", a, kw)),
         ),
     )
 
     local = LocalGame(_MinimalGame, players=2)
     local.send(0, {"move": "go"})
     assert local.state["count"] == 1
+    assert redis_calls == []
 
 
-def test_running_live_game_prevents_idle_backoff(monkeypatch):
+def test_running_live_game_prevents_idle_backoff_including_listed_realtime_games(
+    monkeypatch,
+):
     fake_redis = _FakeRedis()
     now_wall = [1000.0]
     monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
@@ -859,9 +914,69 @@ def test_running_live_game_prevents_idle_backoff(monkeypatch):
         str(now_wall[0] - _CLOCK_IDLE_THRESHOLD_SECONDS - 60.0),
     )
 
+    # Experiment with a listed Dallinger RealtimeGame but no PsyNet LiveGame.
+    exp = _make_experiment(Timeline(InfoPage("hello", time_estimate=1)))
+    exp.realtime_games = [object()]
+    monkeypatch.setattr("psynet.experiment.get_experiment", lambda: exp)
+    monkeypatch.setattr("psynet.live_game.live_game_classes", lambda: [])
+    monkeypatch.setattr("psynet.experiment.transaction", lambda *a, **kw: nullcontext())
+
     running = [True]
-    monkeypatch.setattr("psynet.experiment._has_running_live_games", lambda: running[0])
+
+    class _FakeQuery:
+        def filter(self, *a, **kw):
+            return self
+
+        def first(self):
+            return (1,) if running[0] else None
+
+    monkeypatch.setattr(
+        "psynet.experiment.db.session",
+        SimpleNamespace(query=lambda *a, **kw: _FakeQuery()),
+    )
+
+    assert _has_running_live_games() is True
     assert _is_clock_idle() is False
 
+    _reset_clock_poller_state()
     running[0] = False
+    assert _has_running_live_games() is False
     assert _is_clock_idle() is True
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+def test_savepoint_and_waiting_status_feature_publishing(
+    in_experiment_directory, db_session, monkeypatch
+):
+    from psynet.sync import waiting_status_payload
+
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr("psynet.experiment.db.redis_conn", fake_redis)
+
+    # Missing participant on /timeline/waiting_status must not enable barriers.
+    payload = waiting_status_payload("nonexistent-unique-id", "b1")
+    assert payload["released"] is False
+    db_session.commit()
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") is None
+
+    # Savepoint rollback preserves an outer queued feature; releasing a
+    # savepoint does not publish until the outer transaction commits.
+    db_session.begin()
+    _schedule_clock_feature_used("sync_groups", session=db_session)
+    with db_session.begin_nested() as sp:
+        _schedule_clock_feature_used("barriers", session=db_session)
+        sp.rollback()
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") is None
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") is None
+
+    with db_session.begin_nested():
+        _schedule_clock_feature_used("recordings", session=db_session)
+    # Savepoint released, outer transaction still open: nothing published yet.
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}recordings") is None
+    db_session.commit()
+
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") == b"1"
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}recordings") == b"1"
+    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") is None

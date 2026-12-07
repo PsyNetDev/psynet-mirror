@@ -106,6 +106,7 @@ from .db import (
     _check_external_call_allowed,
     _commit_external_call_state,
     _in_read_only_render,
+    _SessionQueue,
     _set_transaction_lock_timeout,
     blocking_psycopg,
     forbid_commits,
@@ -369,6 +370,7 @@ _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS = 10.0
 _CLOCK_IDLE_THRESHOLD_SECONDS = 300.0
 _CLOCK_IDLE_POLL_INTERVAL_SECONDS = 30.0
 _CLOCK_FEATURE_REDIS_PREFIX = "psynet:clock_feature:"
+_CLOCK_FEATURE_ACTIVE_NEGATIVE_TTL_SECONDS = 2
 _CLOCK_FEATURE_NEGATIVE_TTL_SECONDS = 60
 _CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS = 30.0
 _CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS = 10.0
@@ -459,17 +461,22 @@ def _get_last_participant_activity():
 
 
 def _has_running_live_games():
-    """Return True if any LiveGame RealtimeSession is currently running.
+    """Return True if any LiveGame or listed RealtimeGame session is currently running.
 
     Live-game WebSocket frames bypass ``Experiment.handle_websocket_message``
     and run inside Dallinger's timed realtime runner, so we avoid Redis I/O
-    on every game frame and instead keep clock pollers active while any live
-    game session is running.
+    on every game frame and instead keep clock pollers active while any
+    real-time game session is running.
     """
     global _running_live_games_cache
     from .live_game import live_game_classes
 
-    if not live_game_classes():
+    try:
+        exp = get_experiment()
+        games = getattr(exp, "realtime_games", None) or live_game_classes()
+    except Exception:
+        games = live_game_classes()
+    if not games:
         return False
 
     now = time.monotonic()
@@ -536,70 +543,66 @@ def _mark_clock_feature_used(feature_name, force=False):
     Successful publishes are coalesced per process for
     ``_CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS`` to avoid redundant Redis
     writes on every request while still recovering after Redis key eviction.
-    Failed writes are not cached so subsequent calls retry immediately.
+    In-flight publishes are reserved before Redis I/O to coalesce concurrent
+    bursts; failed writes restore the previous state so subsequent calls retry.
     """
     now_monotonic = time.monotonic()
-    last_published = _clock_feature_published.get(feature_name)
+    previous_published = _clock_feature_published.get(feature_name)
     if (
         not force
-        and last_published is not None
-        and (now_monotonic - last_published) < _CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS
+        and previous_published is not None
+        and (now_monotonic - previous_published)
+        < _CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS
     ):
         return
+    _clock_feature_published[feature_name] = now_monotonic
     try:
         db.redis_conn.set(f"{_CLOCK_FEATURE_REDIS_PREFIX}{feature_name}", "1")
     except Exception:
+        if previous_published is None:
+            _clock_feature_published.pop(feature_name, None)
+        else:
+            _clock_feature_published[feature_name] = previous_published
         logger.warning(
             "Could not mark clock feature %r as used in Redis.",
             feature_name,
             exc_info=True,
         )
         return
-    _clock_feature_published[feature_name] = now_monotonic
     _clock_feature_enabled.add(feature_name)
+    if feature_name == "barriers":
+        # Wake an already-idle clock so a newly arrived barrier waiter is
+        # evaluated on the next 0.5 s tick even without extra HTTP traffic.
+        _record_participant_activity(force=True)
+
+
+def _publish_clock_features(features):
+    for name in features:
+        _mark_clock_feature_used(name)
+
+
+_clock_feature_queue = _SessionQueue(
+    "clock_features", set, on_commit=_publish_clock_features
+)
 
 
 def _schedule_clock_feature_used(feature_name, session=None):
-    """Mark *feature_name* used in Redis after *session* commits (or immediately if outside a transaction).
+    """Mark *feature_name* used in Redis after the outer transaction commits.
 
-    Deferring until ``after_commit`` avoids performing Redis I/O while holding
-    PostgreSQL row locks and prevents rolled-back top-level transactions from
-    flipping clock feature flags (SAVEPOINT rollbacks within a committed outer
-    transaction may still publish, which only causes harmless over-polling).
+    Uses ``_SessionQueue`` on ``db.session`` so savepoint rollbacks, root
+    rollbacks, and session closes are handled consistently without performing
+    Redis I/O while PostgreSQL locks are held. Falls back to immediate
+    publishing when called outside a ``db.session`` transaction.
     """
     if session is None:
         _mark_clock_feature_used(feature_name)
         return
 
-    # Resolve ScopedSession proxies to the underlying Session instance before
-    # inspecting transaction state or attaching session-scoped listeners.
     target_session = session() if callable(session) else session
-    if not target_session.in_transaction():
-        _mark_clock_feature_used(feature_name)
+    if target_session is db.session() and target_session.in_transaction():
+        _clock_feature_queue.get().add(feature_name)
         return
-
-    from sqlalchemy import event as sa_event
-
-    pending = target_session.info.setdefault("_pending_clock_features", set())
-    pending.add(feature_name)
-    if target_session.info.get("_clock_feature_hook_registered"):
-        return
-    target_session.info["_clock_feature_hook_registered"] = True
-
-    def _on_commit(sess):
-        features = sess.info.pop("_pending_clock_features", set())
-        sess.info.pop("_clock_feature_hook_registered", None)
-        sa_event.remove(sess, "after_rollback", _on_rollback)
-        for name in features:
-            _mark_clock_feature_used(name)
-
-    def _on_rollback(sess):
-        sess.info.pop("_pending_clock_features", None)
-        sess.info.pop("_clock_feature_hook_registered", None)
-        sa_event.remove(sess, "after_commit", _on_commit)
-
-    sa_event.listen(target_session, "after_commit", _on_commit, once=True)
-    sa_event.listen(target_session, "after_rollback", _on_rollback, once=True)
+    _mark_clock_feature_used(feature_name)
 
 
 def _has_used_clock_feature(feature_name, static_present, db_probe):
@@ -628,8 +631,13 @@ def _has_used_clock_feature(feature_name, static_present, db_probe):
     if db_probe():
         _mark_clock_feature_used(feature_name, force=True)
         return True
+    negative_ttl = (
+        _CLOCK_FEATURE_NEGATIVE_TTL_SECONDS
+        if _is_clock_idle()
+        else _CLOCK_FEATURE_ACTIVE_NEGATIVE_TTL_SECONDS
+    )
     try:
-        db.redis_conn.set(key, "0", ex=_CLOCK_FEATURE_NEGATIVE_TTL_SECONDS, nx=True)
+        db.redis_conn.set(key, "0", ex=negative_ttl, nx=True)
     except Exception:
         logger.warning(
             "Could not initialize clock feature flag %r in Redis.",
@@ -2906,10 +2914,14 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         if not is_experiment_launched():
             return
         exp = get_experiment()
+        was_enabled = "barriers" in _clock_feature_enabled
         if not _should_poll_barriers(exp):
             return
-        if not _barriers_had_pending_work and not _should_run_clock_poller(
-            "check_barriers"
+        newly_activated = not was_enabled and "barriers" in _clock_feature_enabled
+        if (
+            not _barriers_had_pending_work
+            and not newly_activated
+            and not _should_run_clock_poller("check_barriers")
         ):
             return
         from .sync import check_barriers
@@ -3295,6 +3307,25 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 self._websocket_message_handlers.setdefault(elt.channel, []).append(
                     elt.handle_message
                 )
+
+    def send(self, raw_message):
+        """Relay ``/chat`` WebSocket frames and record participant activity."""
+        if isinstance(raw_message, str) and ":" in raw_message:
+            _, message_string = raw_message.split(":", 1)
+            try:
+                payload = json.loads(message_string)
+            except Exception:
+                payload = None
+            if isinstance(payload, dict) and (
+                payload.get("sender")
+                or payload.get("participant_id")
+                or (
+                    isinstance(payload.get("client"), dict)
+                    and payload["client"].get("participant_id")
+                )
+            ):
+                _record_participant_activity()
+        return super().send(raw_message)
 
     def receive_message(
         self, message, channel_name=None, participant=None, node=None, receive_time=None
@@ -8368,17 +8399,15 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @experiment_route("/timeline/waiting_status", methods=["GET"])
     @classmethod
+    @with_transaction
     def get_waiting_status(cls):
         """Tell a waiting page whether its barrier has released the participant."""
         from .sync import waiting_status_payload
 
-        with transaction():
-            payload = waiting_status_payload(
-                request.args.get("uniqueId"),
-                request.args.get("barrierId"),
-            )
-        _mark_clock_feature_used("barriers")
-        return payload
+        return waiting_status_payload(
+            request.args.get("uniqueId"),
+            request.args.get("barrierId"),
+        )
 
     @experiment_route("/live_game/players", methods=["GET"])
     @classmethod

@@ -3958,9 +3958,10 @@ def _is_growable_trial_maker(trial_maker):
     from .trial.chain import ChainTrialMaker
     from .trial.static import StaticNetwork
 
-    if not isinstance(trial_maker, ChainTrialMaker):
-        return False
-    return not issubclass(trial_maker.network_class, StaticNetwork)
+    return (
+        isinstance(trial_maker, ChainTrialMaker)
+        and trial_maker.network_class is not StaticNetwork
+    )
 
 
 def _page_trial(page, participant):
