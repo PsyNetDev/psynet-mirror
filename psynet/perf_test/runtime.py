@@ -896,6 +896,9 @@ class PerformanceTester:
             **bot_stats,
             **bot_duration_stats(bot_state.bot_durations, outcomes),
         )
+        result.n_rq_workers, result.n_rq_job_slots, result.n_cpu_workers = (
+            count_rq_workers()
+        )
         steady_from = None
         completed_at = bot_state.first_completed_at
         if completed_at is not None:
@@ -909,9 +912,17 @@ class PerformanceTester:
                     ended_at,
                     steady_from,
                 )
-                result.worker_load = worker_load(
-                    initial_state["max_async_job_id"], ended_at, steady_from, outcomes
+                load_args = (
+                    initial_state["max_async_job_id"],
+                    ended_at,
+                    steady_from,
+                    outcomes,
                 )
+                if result.n_cpu_workers:
+                    result.worker_load = worker_load(*load_args, cpu_heavy=False)
+                    result.cpu_worker_load = worker_load(*load_args, cpu_heavy=True)
+                else:
+                    result.worker_load = worker_load(*load_args)
         result.live_games = live_game_stats(
             initial_state["live_games"],
             live_games,
@@ -923,7 +934,6 @@ class PerformanceTester:
             },
         )
         result.non_bot_participants = count_non_bot_participants()
-        result.n_rq_workers, result.n_rq_job_slots = count_rq_workers()
         result.configured_worker_processes = configured_worker_processes()
         result.server_cores = os.cpu_count()
         # Release the locks the counts took before the next test starts.

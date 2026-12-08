@@ -2080,6 +2080,8 @@ def _read_running_deployment_info(server, app):
         raise_=False,
     )
     text = output or ""
+    if "{" not in text:
+        raise ValueError("its web container returned no deployment record")
     return deployment_info.loads(text[text.find("{") : text.rfind("}") + 1])
 
 
@@ -6149,6 +6151,13 @@ def _remote_failure_summary(status, recent_lines):
 @_test_options["serial"]
 @_test_options["stagger"]
 @_test_options["time_factor"]
+@click.option(
+    "--allow-live",
+    is_flag=True,
+    help="Run the bots even against an app deployed with `psynet deploy ssh`, "
+    "or one whose deployment mode can't be read. They join its live data and "
+    "can take recruitment places.",
+)
 @click.pass_context
 def test__docker_ssh(
     ctx,
@@ -6159,10 +6168,12 @@ def test__docker_ssh(
     serial=None,
     stagger=None,
     time_factor=None,
+    allow_live=False,
 ):
     """
     Runs experiment tests on the remote server.
     Assumes that the app has already been launched on the remote server using ``psynet debug ssh``.
+    An app deployed with ``psynet deploy ssh`` is refused unless ``--allow-live`` is given.
 
     Running this command will not reset the database to a vanilla state, but will instead just use the state
     that exists already. This may cause strange results if the tests are run multiple times.
@@ -6186,7 +6197,36 @@ def test__docker_ssh(
     if time_factor:
         cmd += f" --time-factor {time_factor}"
 
+    if not allow_live:
+        _refuse_testing_a_live_ssh_app(server, app)
     run_remote_experiment_command(_ssh_executor(server), app, cmd)
+
+
+def _refuse_testing_a_live_ssh_app(server, app):
+    """Refuse to run bots against an app that isn't known to be a debug deployment.
+
+    Bot participants of a live app join its data and can take recruitment places.
+    Only the mode that ``psynet debug ssh`` records passes, so a missing or
+    unrecognized mode is refused too.
+    """
+    try:
+        mode = _read_running_deployment_info(server, app)["mode"]
+    except Exception as err:
+        raise click.ClickException(
+            f"Could not read how {app} on {server} was deployed ({err!r}). Check "
+            "that it is running, or pass --allow-live to run the bots anyway."
+        ) from err
+    if mode == "live":
+        raise click.ClickException(
+            f"{app} was deployed with `psynet deploy ssh`, so the bots would join "
+            "its live data and could take recruitment places. Pass --allow-live "
+            "to run them anyway."
+        )
+    if mode != "sandbox":
+        raise click.ClickException(
+            f"Could not tell how {app} on {server} was deployed (its deployment "
+            f"mode is {mode!r}). Pass --allow-live to run the bots anyway."
+        )
 
 
 def _validate_performance_n_bots(ctx, param, value):

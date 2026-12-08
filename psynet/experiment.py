@@ -2149,7 +2149,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     def _report_async_job_cpu_time(self):
         """Log the CPU and wall time of the async jobs that ran.
 
-        Rows are grouped by where the jobs ran, label and priority.
+        Rows are grouped by where the jobs ran, label, priority and ``cpu_heavy``
+        declaration.
         """
         from .async_job import _format_cpu_time_summary
 
@@ -2678,6 +2679,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "check_dallinger_version": False,
             "clock_on": True,
             "color_mode": "light",
+            # Recording analyses run there; see WorkerAsyncJob's cpu_heavy.
+            "cpu_processes_per_worker": 1,
             "currency": "$",
             "default_translator": "chat_gpt",
             "disable_browser_autotranslate": True,

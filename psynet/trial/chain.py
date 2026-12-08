@@ -1673,6 +1673,8 @@ class ChainTrialMaker(NetworkTrialMaker):
             "balance_across_chains", balance_across_chains, "chain_order"
         )
 
+        if node_class is not None:
+            node_class._check_async_on_deploy_cpu_heavy()
         self.node_class = node_class
         assert isinstance(expected_trials_per_participant, (int, float, str))
         if isinstance(expected_trials_per_participant, str):
@@ -1866,6 +1868,7 @@ class ChainTrialMaker(NetworkTrialMaker):
                     f"{self.node_class.__name__} (or subclasses). "
                     f"Got {type(node).__name__} at index {index}."
                 )
+            type(node)._check_async_on_deploy_cpu_heavy()
 
     def _selection_hook_overrides(self):
         return [
