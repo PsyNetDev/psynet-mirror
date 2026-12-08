@@ -137,8 +137,9 @@ class TestMicrosocietyLive:
             member.status = "working"
             society.add_participant(member)
         db_session.commit()
+        assert "no tips" in str(demo.tips_page(newcomer).content)
         # As the timeline does: the founder leaves the society, then tips.
         society.remove_participant(founder, reason="finished")
         founder.var.tip = "Spot C is good."
 
-        assert "Spot C is good." in str(demo.history_page(newcomer).content)
+        assert "Spot C is good." in str(demo.tips_page(newcomer).content)
