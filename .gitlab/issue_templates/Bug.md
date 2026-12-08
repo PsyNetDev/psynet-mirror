@@ -8,7 +8,8 @@
 ## Environment
 - PsyNet version:
 - Python / OS / browser:
-- Recruiter / deployment mode (local / SSH / Heroku):
+- Deployment mode (local / SSH / Heroku):
+- Recruiter (e.g. Prolific, Cint, lab-recruiter, hotair):
 
 ## Logs or screenshots
 <!-- Paste relevant traceback, console output, or screenshot. -->

@@ -303,75 +303,53 @@ a Known limitations item), open a GitLab issue for it, one issue per item,
 with a Problem and an Idea section, and link the issue from the merge request
 description. Draft the issue and ask the user before creating it, unless they
 have already approved. Create it with `glab issue create` or the GitLab API
-(`GITLAB_TOKEN`), passing `--label "type::<...>,area::<...>"` (plus
-`recruiter::*` or flags such as `needs-discussion`, `dallinger`, `performance`,
-`breaking`, or `security` when applicable) — never leave new issues unlabeled or
-default to `type::maintenance` for features or docs.
+(`GITLAB_TOKEN`), passing labels as described in "GitLab issue triage"
+below, for example `--label "type::bug,area::deploy"`.
 
 ## GitLab issue triage
 
-PsyNet uses a 32-label GitLab taxonomy (31 active labels + closed-only
-`obsolete`) managed alongside the [PsyNet Triage app](https://psynetdev.gitlab.io/triage/)
-(source: [`PsyNetDev/triage`](https://gitlab.com/PsyNetDev/triage)) and the
-GitLab [Triage & Priority board](https://gitlab.com/PsyNetDev/PsyNet/-/boards/11840617).
+Issues and merge requests use scoped labels. A weekly Cursor Automation
+labels newly opened issues and publishes a report to the
+[PsyNet Triage app](https://psynetdev.gitlab.io/triage/); maintainers adjust
+priorities there and on the
+[Triage & Priority board](https://gitlab.com/PsyNetDev/PsyNet/-/boards/11840617).
+The automation's prompt, `TRIAGE_PROMPT.md` in
+[`PsyNetDev/triage`](https://gitlab.com/PsyNetDev/triage), is the full
+reference for the taxonomy.
 
-**Workflow:**
+When you open an issue, apply one `type::*` and one primary `area::*` label.
+Leave `priority::*` and the weight to triage unless the issue is clearly
+urgent.
 
-- Human-filed issues use `.gitlab/issue_templates/Bug.md` or
-  `.gitlab/issue_templates/Feature.md`, which pre-apply `type::bug` /
-  `type::feature`. Agent-filed issues must apply `type::*` and `area::*`.
-- Scheduled weekly auto-triage (`PsyNetDev/triage`) automatically classifies
-  new and unlabeled issues/MRs (`type::*`, `priority::*`, `area::*`, weight,
-  and applicable flags) and opens a weekly digest issue; it never auto-closes
-  issues.
-- Apply `needs-discussion` whenever an issue needs human input or a team
-  decision; maintainers review `needs-discussion` items and adjust priorities
-  or weights in the triage app or Triage & Priority board.
-- **Post-merge review:** For routine changes, authors merge once CI and
-  automated checks (such as `/branch-review`) are green; maintainers spot-check
-  merged MRs in the triage web app and apply `reviewed`. High-risk changes can
-  still use pre-merge review.
-- Do not add workflow-state labels (use GitLab's native Work Item Status,
-  assignees, linked MRs, and `Draft:` / Reviewer instead) and do not use
-  milestones in regular triage.
+- `type::bug`, `type::feature`, `type::maintenance`, `type::docs`. Edits only
+  to prose, docs or skills are `type::docs`; tests or tooling that check or
+  generate docs are `type::maintenance`. A performance regression is
+  `type::bug` plus `performance`; proactive tuning is `type::maintenance`
+  plus `performance`.
+- `area::core`, `area::trials-timeline`, `area::deploy`, `area::cli`,
+  `area::frontend-media`, `area::multiplayer`, `area::recruiters`,
+  `area::dev-tooling`, `area::export`, `area::dashboard`, `area::testing-ci`,
+  `area::demos`, `area::agent-skills`, `area::translation`. Changes only under
+  `demos/` are `area::demos`, but a framework bug exposed by a demo takes the
+  framework's area. Pytest, Playwright, bots, `performance-test` and CI are
+  `area::testing-ci`; `psynet/dev/`, pre-commit, packaging and release
+  automation are `area::dev-tooling`; `psynet/export/` and `psynet/audit/`
+  are `area::export`. Docs issues that span the whole project may omit the
+  area.
+- Optionally one of `recruiter::prolific`, `recruiter::lucid` (Cint) or
+  `recruiter::lab-recruiter`, for issues specific to that recruiter.
+- Flags as they apply: `needs-discussion` (needs a human or team decision),
+  `dallinger` (needs work in `Dallinger/Dallinger`), `security`, `breaking`
+  (targets the next major release and needs a `breaking` changelog fragment),
+  `performance`, `release` (release merge
+  requests and release tasks).
 
-**32-label taxonomy:**
-
-- **`type::*`** (4, scoped — required on every open issue except meta/digest
-  issues): `type::bug`, `type::feature`, `type::maintenance`, `type::docs`.
-  *Tie-breakers:* prose/README/docs/skill-only edits → `type::docs`; tests or
-  tooling that enforce/generate docs → `type::maintenance`; performance errors
-  or regressions → `type::bug` + `performance`; proactive scaling or tuning →
-  `type::maintenance` + `performance`.
-- **`priority::*`** (3, scoped — set during weekly auto-triage and adjusted by
-  maintainers as needed): `priority::high`, `priority::medium`, `priority::low`.
-  Routine follow-ups can omit `priority::*` until auto-triaged unless clearly
-  urgent.
-- **`area::*`** (14, scoped — set the one primary subsystem; pure cross-cutting
-  `type::docs` issues may omit it): `area::core`, `area::trials-timeline`,
-  `area::deploy`, `area::cli`, `area::frontend-media`, `area::multiplayer`,
-  `area::recruiters`, `area::dev-tooling`, `area::export`, `area::dashboard`,
-  `area::testing-ci`, `area::demos`, `area::agent-skills`, `area::translation`.
-  *Seam tie-breakers:* `demos/`-only changes → `area::demos` (a framework bug
-  exposed by a demo takes the framework area); `pytest`, Playwright, `Bot`,
-  `performance-test`, or CI → `area::testing-ci`; `psynet/dev/*`, pre-commit,
-  packaging, or release automation → `area::dev-tooling`; `psynet/export/` or
-  `psynet/audit/` → `area::export`.
-- **`recruiter::*`** (3, scoped — optional, only for issues specific to one
-  recruiter): `recruiter::prolific`, `recruiter::lucid`,
-  `recruiter::lab-recruiter`. Pair with `area::recruiters` or the relevant
-  primary subsystem.
-- **Flags** (8, unscoped, multi-assignable): `needs-discussion` (routes open
-  questions or issues needing human input to the weekly review), `dallinger`
-  (requires upstream `Dallinger/Dallinger` work), `security`, `breaking`
-  (targets next major release and needs a `breaking` changelog fragment),
-  `performance`, `release` (release MRs and release-engineering tasks),
-  `reviewed` (marks merged MRs spot-checked by maintainers during post-merge
-  review), and `obsolete` *(closed-only — never applied to open issues)*.
-
-For merge requests, labels are lightweight and optional: apply `type::*` and
-`area::*` (plus `breaking`, `dallinger`, `security`, or `release` when
-applicable); maintainers add `reviewed` after post-merge spot-checks.
+On merge requests, labels are optional; use the same `type::*`, `area::*` and
+flags. Routine changes may merge once CI and `/branch-review` are green;
+maintainers then spot-check them and add `reviewed`. High-risk changes still
+get a review before merging. Do not add workflow-state labels or milestones:
+GitLab's work item status, assignees, linked merge requests and `Draft:`
+cover that. `obsolete` is only for closed issues.
 
 ## CLI development
 
