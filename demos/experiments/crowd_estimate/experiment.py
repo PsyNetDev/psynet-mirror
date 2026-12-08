@@ -95,7 +95,6 @@ def get_timeline():
         Module(
             "game",
             for_loop(
-                label="questions",
                 iterate_over=range(len(QUESTIONS)),
                 logic=lambda question: EstimateTrial.cue(
                     {"question": question}, round=question
