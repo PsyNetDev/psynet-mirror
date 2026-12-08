@@ -166,6 +166,7 @@ from sqlalchemy import (
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import (
     Session,
     backref,
@@ -228,6 +229,7 @@ from psynet.utils import (
     get_config,
     get_logger,
     get_translator,
+    is_test_or_debug_run,
     warn_from_caller,
 )
 
@@ -821,7 +823,7 @@ class _BarrierHoldPage(_TimelineHoldPage):
             release_time = (
                 None
                 if participant is None
-                else self.barrier.expected_release_time(participant)
+                else _expected_release_time(self.barrier, participant)
             )
         remaining_ms = (
             None if release_time is None else round((release_time - time.time()) * 1000)
@@ -3886,7 +3888,13 @@ class SimpleGrouper(Grouper):
             participant
         ):
             return None
-        return self._short_start_time(self.get_waiting_participants(participant))
+        # Listing the waiters refreshes ``participant.active_barriers``, so a
+        # release committed by another request since the check above leaves
+        # the participant out of the list.
+        waiting_participants = self.get_waiting_participants(participant)
+        if participant not in waiting_participants:
+            return None
+        return self._short_start_time(waiting_participants)
 
     def _refresh_countdowns(self, waiting_participants, released):
         """Send those still waiting the new short start time, and its message, when it changes.
@@ -6874,10 +6882,36 @@ def waiting_status_payload(unique_id, barrier_id):
     release_in_ms = None
     barrier = _reconstructed_arrival_barrier(link, {})
     if barrier is not None:
-        release_time = barrier.expected_release_time(participant)
+        release_time = _expected_release_time(barrier, participant)
         if release_time is not None:
             release_in_ms = max(0, round((release_time - time.time()) * 1000))
     return {"released": False, "ends_page": False, "release_in_ms": release_in_ms}
+
+
+def _expected_release_time(barrier, participant):
+    """Return the barrier's release estimate, or ``None`` if it cannot be computed.
+
+    The estimate only feeds waiting messages and countdowns, so in sandbox
+    and live deployments a failure shows an unknown countdown instead of
+    failing the participant. Tests and debug runs re-raise it so the bug is
+    seen. Errors that leave the transaction unusable always propagate:
+    database errors, and any error raised during an automatic flush.
+    """
+    try:
+        return barrier.expected_release_time(participant)
+    except SQLAlchemyError:
+        raise
+    except Exception:
+        if not db.session.is_active or is_test_or_debug_run():
+            raise
+        logger.warning(
+            "Could not estimate when barrier '%s' releases participant %s; "
+            "showing an unknown countdown.",
+            barrier.id,
+            participant.id,
+            exc_info=True,
+        )
+        return None
 
 
 def _reconstructed_arrival_barrier(link, reconstructed):
