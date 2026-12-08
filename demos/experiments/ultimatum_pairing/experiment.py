@@ -106,12 +106,10 @@ def get_timeline():
         Module(
             "game",
             while_loop(
-                "rounds",
                 keep_playing,
                 join(
                     pairing,
                     switch(
-                        "round",
                         round_status,
                         {
                             "paired": OfferTrial.cue({"endowment": ENDOWMENT}),
@@ -128,7 +126,6 @@ def get_timeline():
         CodeBlock(save_game_over_reason),
         leave_group(COHORT),
         switch(
-            "game_over",
             lambda participant: participant.var.game_over_reason,
             {
                 "played_all_rounds": [],

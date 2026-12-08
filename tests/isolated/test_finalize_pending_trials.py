@@ -88,7 +88,6 @@ def test_while_loop_budget_is_fixed_and_a_cleared_condition_exits_normally(
 
     timeline = Timeline(
         while_loop(
-            "bounded_wait",
             lambda: pending,
             WaitPage(wait_time=1),
             expected_repetitions=0,
@@ -131,7 +130,6 @@ def test_a_timed_out_while_loop_finishes_its_pass(db_session, participant, monke
     monkeypatch.setattr(timeline_module, "datetime", SimpleNamespace(now=lambda: now))
     timeline = Timeline(
         while_loop(
-            "kicked",
             lambda: True,
             [InfoPage("First", time_estimate=1), InfoPage("Second", time_estimate=1)],
             expected_repetitions=1,
@@ -170,7 +168,6 @@ def test_while_loop_timer_restarts_after_extend_while_clears(
     extending = True
     timeline = Timeline(
         while_loop(
-            "extended_wait",
             lambda: True,
             WaitPage(wait_time=1),
             expected_repetitions=0,
@@ -195,6 +192,165 @@ def test_while_loop_timer_restarts_after_extend_while_clears(
     extending = False
     assert advance(5)
     assert not advance(6)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_while_loop_in_for_loop_times_each_iteration(
+    db_session, participant, monkeypatch
+):
+    """Loop state survives the page maker rebuilding the loop on each request."""
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+
+    import psynet.timeline as timeline_module
+    from psynet.page import InfoPage, WaitPage
+    from psynet.timeline import Timeline, for_loop, while_loop
+
+    now = datetime.now()
+    monkeypatch.setattr(timeline_module, "datetime", SimpleNamespace(now=lambda: now))
+    timeouts = []
+    timeline = Timeline(
+        for_loop(
+            iterate_over=[1, 2],
+            logic=lambda x: while_loop(
+                lambda: True,
+                WaitPage(wait_time=1),
+                expected_repetitions=0,
+                max_loop_time=10,
+                fail_on_timeout=False,
+                on_timeout=lambda: timeouts.append(x),
+            ),
+            time_estimate_per_iteration=1,
+        ),
+        InfoPage("Continue", time_estimate=0),
+    )
+    exp = get_experiment()
+    monkeypatch.setattr(exp, "timeline", timeline)
+    participant.elt_id = ["main", -1]
+
+    def advance(seconds):
+        nonlocal now
+        now += timedelta(seconds=seconds)
+        timeline.advance_page(exp, participant)
+        return isinstance(timeline.get_current_elt(exp, participant), WaitPage)
+
+    assert advance(0)
+    assert advance(5)
+    assert advance(6) and timeouts == [1]
+    assert advance(5)
+    assert not advance(6)
+    assert timeouts == [1, 2]
+    assert timeline.get_current_elt(exp, participant).content == "Continue"
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_loops_inside_a_while_loop_keep_their_state(
+    db_session, participant, monkeypatch
+):
+    """A while loop places copies of its logic in the timeline; nested loops still find their state."""
+    from psynet.page import InfoPage
+    from psynet.timeline import CodeBlock, Timeline, for_loop, join, while_loop
+
+    rounds = []
+    timeline = Timeline(
+        while_loop(
+            lambda: len(rounds) < 2,
+            join(
+                CodeBlock(lambda: rounds.append(1)),
+                for_loop(
+                    iterate_over=["a", "b"],
+                    logic=lambda letter: InfoPage(letter, time_estimate=1),
+                    time_estimate_per_iteration=1,
+                ),
+            ),
+            expected_repetitions=2,
+        ),
+        InfoPage("Continue", time_estimate=0),
+    )
+    exp = get_experiment()
+    monkeypatch.setattr(exp, "timeline", timeline)
+    participant.elt_id = ["main", -1]
+
+    contents = []
+    for _ in range(5):
+        timeline.advance_page(exp, participant)
+        contents.append(timeline.get_current_elt(exp, participant).content)
+    assert contents == ["a", "b", "a", "b", "Continue"]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_a_loop_reused_in_two_page_makers_keys_each_by_its_own_place(
+    db_session, participant, monkeypatch
+):
+    """Every request uses a fresh timeline, as after a restart or on another worker."""
+    from psynet.page import InfoPage
+    from psynet.timeline import (
+        CodeBlock,
+        PageMaker,
+        Timeline,
+        for_loop,
+        join,
+        while_loop,
+    )
+
+    def build_timeline():
+        letters = for_loop(
+            iterate_over=["a", "b"],
+            logic=lambda letter: InfoPage(letter, time_estimate=1),
+            time_estimate_per_iteration=1,
+        )
+
+        def once(name):
+            return PageMaker(
+                lambda participant: while_loop(
+                    lambda: participant.var.get(name, True),
+                    join(letters, CodeBlock(lambda: participant.var.set(name, False))),
+                    expected_repetitions=1,
+                ),
+                time_estimate=2,
+            )
+
+        return Timeline(once("first"), once("second"), InfoPage("end", time_estimate=0))
+
+    exp = get_experiment()
+    participant.elt_id = ["main", -1]
+    contents = []
+    for _ in range(5):
+        monkeypatch.setattr(exp, "timeline", build_timeline())
+        exp.timeline.advance_page(exp, participant)
+        contents.append(exp.timeline.get_current_elt(exp, participant).content)
+    assert contents == ["a", "b", "a", "b", "end"]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_a_page_maker_does_not_keep_the_loops_it_makes(db_session, participant):
+    import gc
+    import weakref
+
+    from psynet.page import InfoPage
+    from psynet.timeline import PageMaker, Timeline, while_loop
+
+    page = InfoPage("wait", time_estimate=1)
+    maker = PageMaker(
+        lambda: while_loop(lambda: True, page, expected_repetitions=1),
+        time_estimate=1,
+    )
+    Timeline(maker)
+    made = weakref.WeakSet(maker.resolve(get_experiment(), participant, maker.id))
+    gc.collect()
+    assert not made
 
 
 @pytest.mark.parametrize(

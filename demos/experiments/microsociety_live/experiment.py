@@ -364,7 +364,7 @@ def get_timeline():
             max_wait_time=GROUPING_WAIT,
             waiting_message="Waiting for a society to join…",
         ),
-        conditional("newcomer", lake_is_open, PageMaker(tips_page, time_estimate=20)),
+        conditional(lake_is_open, PageMaker(tips_page, time_estimate=20)),
         PlayLiveGame(
             group_type="society",
             game_class=Fishing,
@@ -381,7 +381,6 @@ def get_timeline():
         ),
         leave_group("society"),
         switch(
-            "leaving",
             why_left,
             {
                 RETIRED: leave_a_tip(

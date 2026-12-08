@@ -114,7 +114,6 @@ def get_timeline():
         Module(
             "fishing",
             while_loop(
-                "rounds",
                 lambda participant: life_stage(participant) == "playing",
                 join(
                     GroupBarrier(
@@ -128,13 +127,12 @@ def get_timeline():
                         newcomer_page=PageMaker(history_page, time_estimate=20),
                     ),
                     # The barrier may have turned a newcomer away.
-                    conditional("in_society", in_society, FishingTrial.cue()),
+                    conditional(in_society, FishingTrial.cue()),
                 ),
                 expected_repetitions=MAX_ROUNDS,
             ),
         ),
         switch(
-            "leaving",
             life_stage,
             {
                 "retired": leave_a_tip(
