@@ -83,7 +83,6 @@ def get_timeline():
         Module(
             "story",
             for_loop(
-                label="turns",
                 iterate_over=range(N_TURNS),
                 logic=lambda turn: StoryTurn.cue(turn_definition, round=turn),
                 time_estimate_per_iteration=StoryTurn.time_estimate,

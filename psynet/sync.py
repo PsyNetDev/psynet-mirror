@@ -1265,22 +1265,18 @@ class Barrier(EltCollection):
                 logic=join(
                     CodeBlock(self._start_waiting_pass),
                     conditional(
-                        "waiting_pass_runs_logic",
                         lambda participant: (
                             not self._arrival_releases_at_once(participant)
                         ),
                         logic_if_true=self.waiting_logic,
-                        log_chosen_branch=False,
                     ),
                     conditional(
-                        "waiting_pass_showed_no_page",
                         self._waiting_pass_showed_no_page,
                         logic_if_true=PageMaker(
                             _EmptyWaitingPassPage,
                             time_estimate=_EMPTY_WAITING_PASS_SECONDS,
                         ),
                         time_estimate=0,
-                        log_chosen_branch=False,
                     ),
                 ),
                 expected_repetitions=self._waiting_logic_repetitions,
@@ -1296,11 +1292,9 @@ class Barrier(EltCollection):
             waiting_elts,
             leave,
             conditional(
-                "participant_failed",
                 condition=lambda participant: participant.failed,
                 logic_if_true=UnsuccessfulEndPage(),
                 time_estimate=0,
-                log_chosen_branch=False,
             ),
         )
         for elt in elts:
@@ -2381,21 +2375,17 @@ class GroupBarrier(Barrier):
 
     def resolve(self):
         logic = conditional(
-            f"barrier:{self.id}:in_group",
             condition=self._waits_here,
             logic_if_true=super().resolve(),
             logic_if_false=CodeBlock(_forget_time_out),
-            log_chosen_branch=False,
         )
         if self.newcomer_page is None:
             return logic
         return join(
             logic,
             conditional(
-                f"barrier:{self.id}:newcomer_page",
                 condition=self._just_admitted,
                 logic_if_true=self.newcomer_page,
-                log_chosen_branch=False,
             ),
         )
 
@@ -3670,7 +3660,6 @@ class SimpleGrouper(Grouper):
         return join(
             CodeBlock(self._join_on_arrival),
             conditional(
-                "joined_an_existing_group",
                 condition=lambda participant: (
                     self.group_type in participant.active_sync_groups
                 ),
