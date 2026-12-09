@@ -205,6 +205,12 @@ in the root of the package. This creates a ``locales`` directory in the
 package's source directory with translations for the locales you list, or
 for all locales PsyNet supports if you list none.
 
+Include the package's ``.po`` catalogs in its wheel. ``get_translator()``
+reads Python translations from those catalogs in memory, so the package
+can be installed in a read-only location. Use ``get_translator(locale="de")``
+to select a locale explicitly. An explicit locale of ``"en"`` uses the
+English source text.
+
 .. seealso::
 
    The :doc:`/skills/prepare-for-translation` skill describes how to prepare

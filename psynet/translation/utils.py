@@ -324,10 +324,16 @@ def get_po_path(locale, locales_dir, namespace):
     return os.path.join(locales_dir, locale, "LC_MESSAGES", namespace + ".po")
 
 
-def compile_mo(po_path):
-    """Compile a po file to a mo file and remove fuzzy entries so the translation is recognized properly."""
+def load_po_for_compilation(po_path):
+    """Load a catalog with fuzzy translations enabled."""
     po = load_po(po_path)
-    mo_path = po_path.replace(".po", ".mo")
     for entry in po:
-        entry.flags = []  # Make sure fuzzy entries are excluded, this will lead to the translation not being recognized
+        entry.flags = []
+    return po
+
+
+def compile_mo(po_path):
+    """Write an MO file next to the source PO file."""
+    po = load_po_for_compilation(po_path)
+    mo_path = po_path.replace(".po", ".mo")
     po.save_as_mofile(mo_path)

@@ -17,7 +17,8 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from functools import reduce, wraps
+from functools import lru_cache, reduce, wraps
+from io import BytesIO
 from os.path import exists
 from os.path import join as join_path
 from pathlib import Path
@@ -56,7 +57,7 @@ from psynet.light_utils import (  # noqa: F401 – re-exported for backwards com
     md5_directory,
     strip_url_credentials,
 )
-from psynet.translation.utils import load_po
+from psynet.translation.utils import load_po, load_po_for_compilation
 
 package_root = os.path.dirname(os.path.abspath(__file__))
 
@@ -952,10 +953,14 @@ def _tolerate_missing_translation(namespace):
     return is_test_or_debug_run()
 
 
-def check_translation_is_available(message, context, locale, namespace):
+def check_translation_is_available(
+    message, context, locale, namespace, *, catalog_keys=None
+):
     from .experiment import get_experiment
 
-    is_available = (context, message) in REGISTERED_TRANSLATIONS[namespace][locale]
+    if catalog_keys is None:
+        catalog_keys = REGISTERED_TRANSLATIONS[namespace][locale]
+    is_available = (context, message) in catalog_keys
 
     if not is_available:
         error_message = (
@@ -987,6 +992,14 @@ def check_translation_is_available(message, context, locale, namespace):
                 "the untranslated text."
             )
             raise TranslationNotFoundError(error_message)
+
+
+@lru_cache(maxsize=64)
+def _load_package_translation(po_path, _modified_ns):
+    """Read a package catalog and cache it until its modification time changes."""
+    po = load_po_for_compilation(str(po_path))
+    catalog_keys = frozenset((entry.msgctxt or None, entry.msgid) for entry in po)
+    return gettext.GNUTranslations(BytesIO(po.to_binary())), catalog_keys
 
 
 def get_translator(
@@ -1031,6 +1044,7 @@ def get_translator(
         a message argument. If False, the translator will be a function that just takes a message argument.
     locale : str, optional
         The locale to use for translations. If not provided, the locale will be taken from the experiment config.
+        An explicit ``"en"`` returns the source text without loading a catalog.
     namespace : str, optional
         The namespace to use for translations. If not provided, the namespace will be inferred from the context
         in which the function was called. The experiment directory has a namespace of "experiment", and the package
@@ -1064,51 +1078,43 @@ def get_translator(
         if locales_dir is None:
             locales_dir = get_locales_dir(namespace)
 
-        compile_mo_file_if_necessary(locales_dir, locale, namespace)
-
-        translator = gettext.translation(namespace, locales_dir, [locale])
-
-        if namespace not in REGISTERED_TRANSLATIONS:
-            REGISTERED_TRANSLATIONS[namespace] = {}
-
-        if locale not in REGISTERED_TRANSLATIONS[namespace]:
-            po_path = join_path(locales_dir, locale, "LC_MESSAGES", f"{namespace}.po")
-            po = load_po(po_path)
-            keys = []
-            for entry in po:
-                msgctxt = None if entry.msgctxt == "" else entry.msgctxt
-                keys.append((msgctxt, entry.msgid))
-            REGISTERED_TRANSLATIONS[namespace][locale] = keys
+        po_path = Path(locales_dir, locale, "LC_MESSAGES", f"{namespace}.po")
+        if namespace == "experiment":
+            compile_mo_file_if_necessary(locales_dir, locale, namespace)
+            translator = gettext.translation(namespace, locales_dir, [locale])
+            registered = REGISTERED_TRANSLATIONS.setdefault(namespace, {})
+            if locale not in registered:
+                registered[locale] = {
+                    (entry.msgctxt or None, entry.msgid)
+                    for entry in load_po(str(po_path))
+                }
+            catalog_keys = registered[locale]
+        else:
+            po_path = po_path.resolve()
+            translator, catalog_keys = _load_package_translation(
+                po_path, po_path.stat().st_mtime_ns
+            )
 
         def _(message):
-            context = None
-            check_translation_is_available(message, context, locale, namespace)
+            check_translation_is_available(
+                message, None, locale, namespace, catalog_keys=catalog_keys
+            )
             return translator.gettext(message)
 
         def _p(context, message):
-            check_translation_is_available(message, context, locale, namespace)
+            check_translation_is_available(
+                message, context, locale, namespace, catalog_keys=catalog_keys
+            )
             return translator.pgettext(context, message)
 
         return _, _p
 
-    if not in_deployment_package():
-        if locale is None:
-            # We cannot load translations when we're not in the deployment package and the locale cannot be identified
-            # automatically. Because we cannot import the experiment directory yet (to access config variables etc).
-            # So in this case, we don't translate.
-            _, _p = null_translator, null_translator_with_context
-        else:
-            # Provide translation when locale is specified
-            _, _p = _get_translators(locales_dir, locale, namespace)
+    if locale is None and in_deployment_package():
+        locale = get_locale()
+    if locale in (None, "en"):
+        _, _p = null_translator, null_translator_with_context
     else:
-        if locale is None:
-            locale = get_locale()
-
-        if locale == "en":
-            # Skill translation if English
-            _, _p = null_translator, null_translator_with_context
-        else:
-            _, _p = _get_translators(locales_dir, locale, namespace)
+        _, _p = _get_translators(locales_dir, locale, namespace)
 
     _.namespace = namespace
     _p.namespace = namespace
