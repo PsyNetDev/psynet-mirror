@@ -454,7 +454,11 @@ def _record_participant_activity(force=False):
 
 
 def _has_running_live_games():
-    """Return True if any LiveGame or listed RealtimeGame session is currently running."""
+    """Return True if any LiveGame or listed RealtimeGame session is currently running.
+
+    Live-game frames bypass ``Experiment.handle_websocket_message``, so instead
+    of Redis I/O per frame the clock stays active while a session is running.
+    """
     global _running_live_games_cache
     from .live_game import live_game_classes
 
@@ -553,6 +557,7 @@ def _mark_clock_feature_used(feature_name, force=False):
         return
     _clock_feature_enabled.add(feature_name)
     if feature_name == "barriers":
+        # Wake an idle clock so a new barrier waiter is checked on the next tick.
         _record_participant_activity(force=True)
 
 
@@ -573,6 +578,9 @@ def _schedule_clock_feature_used(feature_name, session=None):
         _clock_feature_queue.get().add(feature_name)
     elif not target.in_transaction():
         _mark_clock_feature_used(feature_name)
+    # Otherwise an independent session is mid-transaction: it cannot use
+    # _SessionQueue, so skip Redis I/O while it holds locks and let the clock's
+    # DB probe find the committed row.
 
 
 def _has_used_clock_feature(feature_name, static_present, db_probe):
@@ -608,6 +616,7 @@ def _has_used_clock_feature(feature_name, static_present, db_probe):
     )
     neg_val = f"0:{time.time()}"
     if raw is not None and raw.startswith("0:"):
+        # Refresh the expired negative entry without overwriting a concurrent "1".
         if _clock_redis_get(key, label) == "1":
             _clock_feature_enabled.add(feature_name)
             return True
