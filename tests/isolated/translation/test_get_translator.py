@@ -75,7 +75,11 @@ def test_package_catalog_is_loaded_without_writing_to_its_directory(
     assert not path.with_suffix(".mo").exists()
 
 
-def test_package_translators_use_their_own_catalog_and_see_edits(tmp_path, caplog):
+def test_package_translators_use_their_own_catalog_and_see_edits(
+    tmp_path, caplog, monkeypatch
+):
+    # Missing package entries raise instead of warning on release-* CI jobs.
+    monkeypatch.delenv("CI_COMMIT_REF_NAME", raising=False)
     namespace = "translation_example"
     first_dir = tmp_path / "first"
     second_dir = tmp_path / "second"

@@ -327,7 +327,7 @@ def get_po_path(locale, locales_dir, namespace):
 
 
 def load_po_for_compilation(po_path):
-    """Load a catalog with fuzzy translations enabled."""
+    """Load a catalog with all entry flags cleared, so fuzzy entries are compiled."""
     po = load_po(po_path)
     for entry in po:
         entry.flags = []

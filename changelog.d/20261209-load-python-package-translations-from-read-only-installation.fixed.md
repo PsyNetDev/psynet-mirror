@@ -1,1 +1,1 @@
-Translated experiments now work when PsyNet or a reusable package is installed in a read-only location: package translations are loaded from their `.po` catalogs in memory instead of being compiled into the installation.
+Translated experiments now work when PsyNet or a reusable package is installed in a read-only location: package translations are loaded from their `.po` catalogs in memory instead of being compiled into the installation. `get_translator(locale="en")` now always returns the untranslated text.
