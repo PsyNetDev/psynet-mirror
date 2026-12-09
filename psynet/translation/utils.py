@@ -1,9 +1,11 @@
+import gettext
 import os
 import re
 import shlex
 import sys
 import tempfile
 import time
+from io import BytesIO
 from typing import OrderedDict
 
 import pexpect
@@ -330,6 +332,18 @@ def load_po_for_compilation(po_path):
     for entry in po:
         entry.flags = []
     return po
+
+
+def load_gnu_translations(po_path):
+    """Compile a PO file in memory.
+
+    Returns
+    -------
+    tuple
+        The ``gettext.GNUTranslations`` catalog and the parsed ``polib.POFile``.
+    """
+    po = load_po_for_compilation(po_path)
+    return gettext.GNUTranslations(BytesIO(po.to_binary())), po
 
 
 def compile_mo(po_path):

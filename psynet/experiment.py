@@ -1303,24 +1303,30 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             raise FileNotFoundError(f"Could not find pot file at {pot_path}")
         return load_po(pot_path)
 
-    def compile_translations_if_necessary(self, locales_dir, namespace):
-        """Compiles translations if necessary."""
-        if self.translation_checks_needed():
-            for locale in self.supported_locales:
-                if locale == "en":
-                    continue
-                po_path = os.path.join(
-                    locales_dir, locale, "LC_MESSAGES", namespace + ".po"
-                )
-                assert os.path.exists(po_path), f"Could not find po file at {po_path}"
-                compile_mo(po_path)
-        else:
+    def _required_po_paths(self, locales_dir, namespace):
+        """Return the PO files for the supported non-English locales, checking that they exist."""
+        if not self.translation_checks_needed():
             assert self.supported_locales == ["en"], (
                 "No translations are needed, so the supported locales should be ['en']"
             )
+            return []
+        po_paths = [
+            os.path.join(locales_dir, locale, "LC_MESSAGES", namespace + ".po")
+            for locale in self.supported_locales
+            if locale != "en"
+        ]
+        for po_path in po_paths:
+            assert os.path.exists(po_path), f"Could not find po file at {po_path}"
+        return po_paths
 
-    def compile_psynet_translations_if_necessary(self):
-        self.compile_translations_if_necessary(
+    def compile_translations_if_necessary(self, locales_dir, namespace):
+        """Compiles translations if necessary."""
+        for po_path in self._required_po_paths(locales_dir, namespace):
+            compile_mo(po_path)
+
+    def check_psynet_translations_available(self):
+        """Check that PsyNet has a catalog for each supported locale, without writing to the installation."""
+        self._required_po_paths(
             join_path(abspath(dirname(__file__)), "locales"), "psynet"
         )
 
@@ -1357,7 +1363,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @with_transaction
     def on_launch(self):
-        self.compile_psynet_translations_if_necessary()
+        self.check_psynet_translations_available()
         redis_vars.set("creation_time", datetime.now())
         redis_vars.set("launch_started", True)
 

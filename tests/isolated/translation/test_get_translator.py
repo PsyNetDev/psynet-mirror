@@ -92,6 +92,8 @@ def test_package_translators_use_their_own_catalog_and_see_edits(tmp_path, caplo
     assert first("Hello") == "Bonjour"
     assert second("Good evening") == "Bonsoir"
     assert "Could not find a translation" not in caplog.text
+    assert first("Good evening") == "Good evening"
+    assert "Could not find a translation for message 'Good evening'" in caplog.text
 
     original = first_catalog.stat()
     _write_catalog(first_dir, namespace, "Bonjour à tous")

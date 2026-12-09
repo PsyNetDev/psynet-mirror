@@ -1,1 +1,1 @@
-Reusable packages can load Python translations from read-only installations.
+Translated experiments now work when PsyNet or a reusable package is installed in a read-only location: package translations are loaded from their `.po` catalogs in memory instead of being compiled into the installation.

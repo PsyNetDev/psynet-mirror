@@ -18,7 +18,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache, reduce, wraps
-from io import BytesIO
 from os.path import exists
 from os.path import join as join_path
 from pathlib import Path
@@ -57,7 +56,7 @@ from psynet.light_utils import (  # noqa: F401 – re-exported for backwards com
     md5_directory,
     strip_url_credentials,
 )
-from psynet.translation.utils import load_po, load_po_for_compilation
+from psynet.translation.utils import load_gnu_translations, load_po
 
 package_root = os.path.dirname(os.path.abspath(__file__))
 
@@ -995,11 +994,11 @@ def check_translation_is_available(
 
 
 @lru_cache(maxsize=64)
-def _load_package_translation(po_path, _modified_ns):
-    """Read a package catalog and cache it until its modification time changes."""
-    po = load_po_for_compilation(str(po_path))
+def _load_package_translation(po_path, _modified_ns, _size):
+    """Read a package catalog and cache it until its modification time or size changes."""
+    translator, po = load_gnu_translations(str(po_path))
     catalog_keys = frozenset((entry.msgctxt or None, entry.msgid) for entry in po)
-    return gettext.GNUTranslations(BytesIO(po.to_binary())), catalog_keys
+    return translator, catalog_keys
 
 
 def get_translator(
@@ -1091,8 +1090,9 @@ def get_translator(
             catalog_keys = registered[locale]
         else:
             po_path = po_path.resolve()
+            stat = po_path.stat()
             translator, catalog_keys = _load_package_translation(
-                po_path, po_path.stat().st_mtime_ns
+                po_path, stat.st_mtime_ns, stat.st_size
             )
 
         def _(message):

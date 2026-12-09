@@ -14,7 +14,13 @@ from ..utils import (
     is_a_package,
     logger,
 )
-from .utils import compile_mo, create_pot, get_po_path, load_po, po_to_dict
+from .utils import (
+    create_pot,
+    get_po_path,
+    load_gnu_translations,
+    load_po,
+    po_to_dict,
+)
 
 JINJA_PATTERN = "%\\((.+?)\\)s"
 F_STRING_PATTERN = "{(.+?)}"
@@ -240,8 +246,6 @@ def assert_no_runtime_errors(
 
 
 def _check_translations(pot_entries, translations, locales_dir, namespace):
-    import gettext
-
     language_dict = get_language_dict("en")
 
     for locale, po in translations.items():
@@ -263,9 +267,9 @@ def _check_translations(pot_entries, translations, locales_dir, namespace):
         except AssertionError as e:
             print(f"⚠️  Warning: {e}")
 
-        po_path = get_po_path(locale, locales_dir, namespace)
-        compile_mo(po_path)
-        translator = gettext.translation(namespace, locales_dir, [locale])
+        translator, _ = load_gnu_translations(
+            get_po_path(locale, locales_dir, namespace)
+        )
 
         for key, po_entry in po_entries.items():
             msgid, msgctxt = key
@@ -282,7 +286,6 @@ def _check_translations(pot_entries, translations, locales_dir, namespace):
                 msgctxt,
                 variable_placeholders,
             )
-        os.remove(po_path.replace(".po", ".mo"))
 
 
 def check_translations(
