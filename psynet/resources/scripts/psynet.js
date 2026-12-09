@@ -4098,6 +4098,11 @@
           };
           let onError = () => {
             cleanup();
+            // A page swap revokes the object URL of a video still loading.
+            if (!psynet.media.isCurrentLoadGeneration(args.loadGeneration)) {
+              resolve();
+              return;
+            }
             reject(
               new Error(
                 "Failed to load video '" +

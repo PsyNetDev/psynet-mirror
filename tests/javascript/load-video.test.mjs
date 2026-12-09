@@ -13,7 +13,7 @@ const CREATE_VIDEO = SOURCE.match(
   /createMediaFromBuffer\.video = async function[\s\S]*?\n    \};/
 )[0];
 
-function makeVideoLoader(player) {
+function makeVideoLoader(player, isCurrentLoadGeneration = () => true) {
   const createMediaFromBuffer = {};
   const createdBlobs = [];
   const psynet = {
@@ -21,7 +21,7 @@ function makeVideoLoader(player) {
     media: {
       data: { video: { "slider-video": {} } },
       downloadProgress: { set() {} },
-      isCurrentLoadGeneration: () => true,
+      isCurrentLoadGeneration,
       registerObjectUrl: (url) => url,
     },
   };
@@ -121,6 +121,26 @@ it("rejects on video error instead of hanging", async () => {
     }),
     /Failed to load video 'slider-video': MEDIA_ERR_DECODE/
   );
+});
+
+it("ignores errors from a load the participant has already left", async () => {
+  let current = true;
+  const player = makeFakePlayer((el) => {
+    queueMicrotask(() => {
+      current = false;
+      el.emit("error");
+    });
+  });
+  const { loadVideo } = makeVideoLoader(player, () => current);
+
+  const ok = await loadVideo(new Uint8Array([1, 2, 3]).buffer, {
+    stimulusId: "slider-video",
+    mediaType: "video",
+    fileId: "slider-video",
+    loadGeneration: 1,
+  });
+
+  assert.equal(ok, false);
 });
 
 it("cleans up listeners when video is already ready after load()", async () => {
