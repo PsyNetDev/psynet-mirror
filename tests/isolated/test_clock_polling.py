@@ -231,7 +231,6 @@ def test_dynamic_feature_flags_negative_ttls_and_racy_set_nx(fake_redis, monkeyp
     monkeypatch.setattr("psynet.experiment.is_experiment_launched", lambda: True)
     tl = Timeline(
         for_loop(
-            label="loop",
             iterate_over=lambda: [1],
             logic=lambda x: SimpleGrouper("dyn_g", initial_group_size=2),
             time_estimate_per_iteration=1,
