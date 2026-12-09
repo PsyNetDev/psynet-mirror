@@ -106,7 +106,6 @@ from .db import (
     _check_external_call_allowed,
     _commit_external_call_state,
     _in_read_only_render,
-    _SessionQueue,
     _set_transaction_lock_timeout,
     blocking_psycopg,
     forbid_commits,
@@ -367,13 +366,11 @@ def is_experiment_launched():
 
 _PARTICIPANT_ACTIVITY_REDIS_KEY = "psynet:last_participant_activity"
 _FAST_FINALIZE_REDIS_KEY = "psynet:fast_finalize"
-_CLOCK_FEATURE_REDIS_PREFIX = "psynet:clock_feature:"
 _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS = 10.0
 _CLOCK_IDLE_THRESHOLD_SECONDS = 300.0
 _CLOCK_IDLE_POLL_INTERVAL_SECONDS = 30.0
 _CLOCK_FEATURE_PROBE_INTERVAL_SECONDS = 2.0
 _CLOCK_FEATURE_IDLE_PROBE_INTERVAL_SECONDS = 60.0
-_CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS = 30.0
 _CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS = 10.0
 _FINALIZE_BACKSTOP_INTERVAL_SECONDS = 5.0
 _FAST_FINALIZE_WINDOW_SECONDS = 30
@@ -529,70 +526,22 @@ def _open_fast_finalize_window():
     )
 
 
-def _mark_clock_feature_used(feature_name):
-    """Publish to Redis that *feature_name* is in use, at most every 30 s per process."""
-    action = f"publish:{feature_name}"
-    if not _clock_throttle(action, _CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS):
-        return
-    if not _clock_redis_set(
-        f"{_CLOCK_FEATURE_REDIS_PREFIX}{feature_name}",
-        "1",
-        f"clock feature {feature_name!r}",
-    ):
-        _clock_last.pop(action, None)
-        return
-    _clock_feature_enabled.add(feature_name)
-    if feature_name == "barriers":
-        # Wake an idle clock so a new barrier waiter is checked on the next tick.
-        _record_participant_activity(force=True)
-
-
-_clock_feature_queue = _SessionQueue(
-    "clock_features",
-    set,
-    on_commit=lambda features: [_mark_clock_feature_used(name) for name in features],
-)
-
-
-def _schedule_clock_feature_used(feature_name, session=None):
-    """Mark *feature_name* used in Redis after the outer transaction commits."""
-    if session is None:
-        _mark_clock_feature_used(feature_name)
-        return
-    target = session() if callable(session) else session
-    if target is db.session() and target.in_transaction():
-        _clock_feature_queue.get().add(feature_name)
-    elif not target.in_transaction():
-        _mark_clock_feature_used(feature_name)
-    # Otherwise an independent session is mid-transaction: it cannot use
-    # _SessionQueue, so skip Redis I/O while it holds locks and let the clock's
-    # DB probe find the committed row.
-
-
 def _has_used_clock_feature(feature_name, static_present, db_probe):
     """Return True if *feature_name* is declared in the timeline or has been used at runtime.
 
-    Web workers publish use to Redis. A database probe, at most every 2 s
-    (60 s while idle), catches use they could not publish: cold starts,
-    ``--update`` upgrades, Redis resets and independent sessions. Only the
-    clock process reads this, so the negative result is cached in memory.
+    Runtime use (for example a grouper inside a ``for_loop``) is found by
+    *db_probe*, run at most every 2 s (60 s while idle). Once found, the
+    feature stays enabled for the life of the clock process.
     """
     if static_present or feature_name in _clock_feature_enabled:
         return True
-    raw = _clock_redis_get(
-        f"{_CLOCK_FEATURE_REDIS_PREFIX}{feature_name}",
-        f"clock feature {feature_name!r}",
+    interval = (
+        _CLOCK_FEATURE_IDLE_PROBE_INTERVAL_SECONDS
+        if _is_clock_idle()
+        else _CLOCK_FEATURE_PROBE_INTERVAL_SECONDS
     )
-    if raw is _REDIS_READ_ERROR:
-        return True
-    if raw != "1":
-        interval = (
-            _CLOCK_FEATURE_IDLE_PROBE_INTERVAL_SECONDS
-            if _is_clock_idle()
-            else _CLOCK_FEATURE_PROBE_INTERVAL_SECONDS
-        )
-        if not _clock_throttle(f"probe:{feature_name}", interval) or not db_probe():
-            return False
+    if not _clock_throttle(f"probe:{feature_name}", interval) or not db_probe():
+        return False
     _clock_feature_enabled.add(feature_name)
     return True
 

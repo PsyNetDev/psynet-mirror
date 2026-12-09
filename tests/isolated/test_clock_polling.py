@@ -1,8 +1,5 @@
 import json
-from contextlib import contextmanager, nullcontext
-from datetime import timedelta
-from io import BytesIO
-from pathlib import Path
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -11,8 +8,6 @@ from dallinger.experiment import EXPERIMENT_TASK_REGISTRATIONS
 from psynet.experiment import (
     _CLOCK_FEATURE_IDLE_PROBE_INTERVAL_SECONDS,
     _CLOCK_FEATURE_PROBE_INTERVAL_SECONDS,
-    _CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS,
-    _CLOCK_FEATURE_REDIS_PREFIX,
     _CLOCK_IDLE_POLL_INTERVAL_SECONDS,
     _CLOCK_IDLE_THRESHOLD_SECONDS,
     _CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS,
@@ -23,13 +18,10 @@ from psynet.experiment import (
     Experiment,
     _has_active_barrier_work,
     _has_active_sync_groups,
-    _has_used_clock_feature,
     _is_clock_idle,
     _is_participant_activity_path,
-    _mark_clock_feature_used,
     _record_participant_activity,
     _reset_clock_poller_state,
-    _schedule_clock_feature_used,
     _should_run_clock_poller,
 )
 from psynet.page import InfoPage
@@ -286,12 +278,11 @@ def test_dynamic_feature_activation_and_probe_cadence(fake_redis, clock, monkeyp
     Experiment._check_barriers()
     assert sweeps == [1]
 
-    # A flag published by a web worker enables a feature without probing.
-    _reset_clock_poller_state()
-    fake_redis.store[f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers"] = b"1"
-    probes.clear()
-    assert _has_used_clock_feature("barriers", False, lambda: probes.append(1))
-    assert probes == []
+    # Once found, the feature stays enabled without further probes.
+    work_present[0] = False
+    clock.advance(_CLOCK_FEATURE_IDLE_PROBE_INTERVAL_SECONDS)
+    Experiment._check_barriers()
+    assert len(probes) == 4
 
 
 @pytest.mark.parametrize(
@@ -396,26 +387,9 @@ def test_idle_backoff_upgrade_seed_barrier_cadence_and_fail_open(
     Experiment._check_barriers()
     assert len(sweeps) == 3
 
-    # Redis read errors fail open for both the idle gate and the feature gate.
+    # A Redis read error fails open.
     fake_redis.down = True
     assert _should_run_clock_poller("poller") is True
-    assert _has_used_clock_feature("recordings", False, lambda: False) is True
-
-
-def test_feature_publish_is_coalesced_and_retried_after_failure(fake_redis, clock):
-    key = f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups"
-    fake_redis.down = True
-    _mark_clock_feature_used("sync_groups")
-    fake_redis.down = False
-    _mark_clock_feature_used("sync_groups")
-    assert fake_redis.set_calls == 2 and fake_redis.get(key) == b"1"
-
-    clock.advance(1.0)
-    _mark_clock_feature_used("sync_groups")
-    assert fake_redis.set_calls == 2
-    clock.advance(_CLOCK_FEATURE_PUBLISH_INTERVAL_SECONDS)
-    _mark_clock_feature_used("sync_groups")
-    assert fake_redis.set_calls == 3
 
 
 def test_running_realtime_game_keeps_clock_active(fake_redis, clock, monkeypatch):
@@ -443,148 +417,29 @@ def test_running_realtime_game_keeps_clock_active(fake_redis, clock, monkeypatch
     assert _is_clock_idle() is True
 
 
-def test_media_upload_keeps_committed_file_if_redis_interrupted(tmp_path, monkeypatch):
-    from psynet import media_upload
-
-    receipt_dir = tmp_path / "uploads"
-    receipt_dir.mkdir()
-    monkeypatch.setattr(media_upload, "_upload_directory", lambda: receipt_dir)
-    deadline = media_upload._utcnow() + timedelta(seconds=60)
-    recording = SimpleNamespace(
-        id=42,
-        upload_status="pending",
-        upload_token_hash=None,
-        upload_max_bytes=1024,
-        upload_context={
-            "processing_timeout": 60,
-            "idle_timeout": 60,
-            "lifetime_deadline": deadline.isoformat(),
-        },
-        upload_lease_deadline=deadline,
-        input_path=None,
-        upload_received_at=None,
-        upload_processing_deadline=None,
-    )
-
-    class _FakeSession:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        @contextmanager
-        def begin(self):
-            yield
-
-        def get(self, model, pk):
-            return recording
-
-        def query(self, model):
-            return SimpleNamespace(
-                filter_by=lambda **kw: SimpleNamespace(
-                    with_for_update=lambda: SimpleNamespace(
-                        one_or_none=lambda: recording
-                    )
-                )
-            )
-
-    class _SimulatedGreenletExit(BaseException):
-        pass
-
-    monkeypatch.setattr(media_upload, "Session", lambda engine: _FakeSession())
-    monkeypatch.setattr(media_upload, "_authorize", lambda rec, tok: None)
-    monkeypatch.setattr(media_upload, "_check_receivable", lambda rec: True)
-    monkeypatch.setattr(
-        "psynet.experiment._mark_clock_feature_used",
-        lambda feature: (_ for _ in ()).throw(_SimulatedGreenletExit()),
-    )
-
-    payload = b"\x1a\x45\xdf\xa3audio-bytes"
-    with pytest.raises(_SimulatedGreenletExit):
-        media_upload._receive_recording_body(
-            42, "tok", BytesIO(payload), directory=receipt_dir
-        )
-    assert recording.upload_status == "received"
-    assert (receipt_dir / Path(recording.input_path).name).read_bytes() == payload
-
-
 @pytest.mark.parametrize(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
-def test_real_db_probes_post_commit_savepoints_and_recovery(
+def test_real_db_probes_find_runtime_feature_use(
     in_experiment_directory, db_session, fake_redis, monkeypatch
 ):
-    from psynet.participant import Participant
-    from psynet.sync import BarrierInstance, SyncGroup, waiting_status_payload
+    from psynet.sync import SyncGroup
     from psynet.trial.record import Recording
 
     monkeypatch.setattr("psynet.experiment.is_experiment_launched", lambda: True)
-    monkeypatch.setattr("psynet.sync._claim_barrier_instance", lambda *a, **kw: None)
-
-    # Empty DB probes return False; missing waiting_status participant does not flip barriers.
     assert _has_active_barrier_work() is False
     assert _has_active_sync_groups() is False
-    assert waiting_status_payload("missing-id", "b1")["released"] is False
-    db_session.commit()
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") is None
-
-    # Savepoint rollback preserves outer feature; savepoint release waits for outer commit.
-    db_session.begin()
-    _schedule_clock_feature_used("sync_groups", session=db_session)
-    with db_session.begin_nested() as sp:
-        _schedule_clock_feature_used("barriers", session=db_session)
-        sp.rollback()
-    with db_session.begin_nested():
-        _schedule_clock_feature_used("recordings", session=db_session)
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}recordings") is None
-    db_session.commit()
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") == b"1"
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}recordings") == b"1"
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") is None
-
-    # Rolled-back SyncGroup does not flip flags; committed SyncGroup flips flags and probes True.
-    fake_redis.store.clear()
-    _reset_clock_poller_state()
-    db_session.add(SyncGroup(group_type="rb"))
-    db_session.flush()
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") is None
-    db_session.rollback()
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") is None
 
     db_session.add(SyncGroup(group_type="ok"))
     db_session.commit()
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}sync_groups") == b"1"
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") == b"1"
     assert _has_active_sync_groups() is True
     assert _has_active_barrier_work() is True
 
-    # BarrierInstance.for_arrival publishes post-commit.
-    fake_redis.store.clear()
-    _reset_clock_poller_state()
-    exp = _make_experiment(Timeline(InfoPage("hello", time_estimate=1)))
-    participant = Participant(
-        worker_id="w1",
-        assignment_id="a1",
-        hit_id="h1",
-        recruiter_id="hotair",
-        mode="debug",
-        experiment=exp,
-    )
-    db_session.add(participant)
-    db_session.flush()
-    assert BarrierInstance.for_arrival(Barrier("dyn_b", lambda: False), participant)
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") is None
-    db_session.commit()
-    assert fake_redis.get(f"{_CLOCK_FEATURE_REDIS_PREFIX}barriers") == b"1"
-
-    # Pre-existing received Recording is discovered on cold clock start.
+    # A received Recording left from before a clock restart is picked up.
     rec = Recording(local_key="recovery", input_path="")
     rec.upload_status = "received"
     db_session.add(rec)
     db_session.commit()
-    fake_redis.store.clear()
-    _reset_clock_poller_state()
     calls = []
     monkeypatch.setattr(
         "psynet.media_upload._expire_recordings", lambda: calls.append("expire")

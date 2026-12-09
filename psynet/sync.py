@@ -165,7 +165,6 @@ from sqlalchemy import (
     select,
     text,
 )
-from sqlalchemy import event as sa_event
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -6699,12 +6698,6 @@ class BarrierInstance(SQLBase, SQLMixin):
     @classmethod
     def for_arrival(cls, barrier, participant):
         """Return the stable instance that should receive this participant."""
-        from .experiment import _schedule_clock_feature_used
-
-        # Schedule post-commit notification because the insert below uses core
-        # pg_insert (bypassing ORM after_insert events) and reactivation reuses
-        # an existing row.
-        _schedule_clock_feature_used("barriers", session=db.session)
         # Group links may have been created immediately before this barrier.
         # Flush so association-backed ``active_sync_groups`` resolves the group.
         db.session.flush()
@@ -7345,9 +7338,6 @@ def waiting_status_payload(unique_id, barrier_id):
             "release_in_ms": None,
         }
     link = participant.active_barriers[barrier_id]
-    from .experiment import _schedule_clock_feature_used
-
-    _schedule_clock_feature_used("barriers", session=db.session)
     release_in_ms = None
     barrier = _reconstructed_arrival_barrier(link, {})
     if barrier is not None:
@@ -8013,13 +8003,3 @@ class GroupCloser(GroupBarrier):
 
 def _close_sync_group(group):
     group.close()
-
-
-@sa_event.listens_for(SyncGroup, "after_insert", propagate=True)
-def _on_sync_group_inserted(mapper, connection, target):
-    from .experiment import _schedule_clock_feature_used
-
-    session = sa_inspect(target).session
-    _schedule_clock_feature_used("sync_groups", session=session)
-    # check_barriers() also finishes deferred group dissolutions.
-    _schedule_clock_feature_used("barriers", session=session)
