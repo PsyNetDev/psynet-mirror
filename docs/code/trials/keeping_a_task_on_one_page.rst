@@ -39,7 +39,8 @@ The trial's page
 Write ``show_trial`` as usual, returning a :class:`~psynet.page.JSPage`.
 Give every trial's page the same HTML, and put the data that changes from
 trial to trial in the page's ``contents``. In the demo, the HTML holds the
-two patches, and ``contents`` holds their shades of grey:
+two patches, their labels and a trial counter, and ``contents`` holds the
+patches' shades of grey and the trial number:
 
 .. literalinclude:: ../../../demos/features/staircase_on_one_page/experiment.py
    :pyobject: ContrastTrial.show_trial
@@ -72,8 +73,14 @@ functions:
 .. literalinclude:: ../../../demos/features/staircase_on_one_page/static/contrast.js
    :language: javascript
 
-Answering hides the patches and clears ``response``, so that further key
-presses are ignored until ``update`` shows the next pair.
+Answering hides the patches, puts the chosen side's label in bold and
+clears ``response``, so that further key presses are ignored until
+``update`` shows the next pair. The next pair can arrive almost at once, so
+``update`` waits until the screen has been blank for at least 200 ms, which
+makes each answer visibly end its trial. It then shows the trial number,
+which comes in ``contents`` with the pair, since the page's HTML stays the
+same from trial to trial. ``update`` checks ``signal.aborted`` after
+waiting, as described below.
 
 The module keeps running from trial to trial. PsyNet calls ``activate`` once,
 when the first trial appears; ``update`` for each trial, including the
@@ -113,7 +120,10 @@ raises in an ``update`` that has been superseded is ignored.
 
 The next trial's ``update`` can follow an answer at once, so play any
 feedback on the answer before answering. Pass the time of the input as
-``at``, so that the feedback doesn't count towards ``time_taken``:
+``at``, so that the feedback doesn't count towards ``time_taken``. (The demo
+instead marks the answer at once and makes the next ``update`` wait before
+showing its pair; that wait doesn't count either, because ``startClock``
+comes after it.)
 
 .. code-block:: javascript
 

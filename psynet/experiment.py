@@ -99,7 +99,7 @@ from .capacity import (
     refuse_new_participant_if_full,
     usable_participant_limit,
 )
-from .command_line import export_launch_data
+from .command_line import DEFAULT_DEVELOP_PARENT, export_launch_data
 from .data import SQLBase, SQLMixin, ingest_zip, register_table
 from .db import (
     _call_after_commit,
@@ -3063,6 +3063,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             # Recording analyses run there; see WorkerAsyncJob's cpu_heavy.
             "cpu_processes_per_worker": 1,
             "currency": "$",
+            # Not Dallinger's /tmp/dallinger_develop: Flask's reloader watches
+            # every .py file in the development folder's parent.
+            "dallinger_develop_directory": f"{DEFAULT_DEVELOP_PARENT}/dallinger_develop",
             "default_translator": "chat_gpt",
             "disable_browser_autotranslate": True,
             "disable_when_duration_exceeded": False,

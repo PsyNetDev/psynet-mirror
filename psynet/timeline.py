@@ -11,6 +11,7 @@ import hmac
 import inspect
 import json
 import logging
+import os
 import random
 import re
 import time
@@ -19,7 +20,7 @@ from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta
-from functools import cached_property
+from functools import cached_property, wraps
 from importlib import resources
 from statistics import median
 from types import FunctionType
@@ -4191,14 +4192,12 @@ def join(*args, stop_if: Optional[Callable] = None):
         return join(
             *(
                 conditional(
-                    "stop_if",
                     lambda participant, experiment: (
                         not call_function_with_context(
                             stop_if, participant=participant, experiment=experiment
                         )
                     ),
                     arg,
-                    log_chosen_branch=False,
                 )
                 for arg in args
                 if arg is not None
@@ -4234,11 +4233,6 @@ def join(*args, stop_if: Optional[Callable] = None):
 
 class StartWhile(NullElt):
     def __init__(self, label):
-        # targets = {
-        #     True: self,
-        #     False: end_while
-        # }
-        # super().__init__(condition, targets)
         super().__init__()
         self.label = label
 
@@ -4249,32 +4243,123 @@ class EndWhile(NullElt):
         self.label = label
 
 
-def _while_loop_state_key(label, key):
-    """Return the bug-compatible participant-var key for while-loop state."""
-    # Keep the duplicated suffix so in-progress participants and existing
-    # experiment code continue to resolve the same stored keys.
-    prefix = f"__{label}__{key}"
-    return f"{prefix}__{key}"
+def _while_loop_state_key(loop_key, key):
+    """Return the participant-var key under which a while loop stores ``key``."""
+    return f"__{loop_key}__{key}"
 
 
-def _get_while_loop_start_time(participant, label):
+def _get_while_loop_start_time(participant, loop_key):
     """Return the authoritative server start time for a while loop."""
     value = participant.var.get(
-        _while_loop_state_key(label, "loop_start_time"), default=None
+        _while_loop_state_key(loop_key, "loop_start_time"), default=None
     )
     return None if value is None else unserialise_datetime(value)
 
 
-def _while_loop_timed_out(participant, label, max_loop_time, now=None):
+def _while_loop_timed_out(participant, loop_key, max_loop_time, now=None):
     """Return whether a while loop has reached its maximum duration."""
     if max_loop_time is None:
         return False
     if now is None:
         now = datetime.now()
-    started_at = _get_while_loop_start_time(participant, label)
+    started_at = _get_while_loop_start_time(participant, loop_key)
     return (
         started_at is not None and (now - started_at).total_seconds() >= max_loop_time
     )
+
+
+def _elt_key(elt, prefix):
+    """Return a participant-state key for ``elt`` based on its timeline position.
+
+    Elements get positional ids when the timeline is built, and elements made by
+    a page maker get its id plus their index, so the key stays the same each
+    time the page maker rebuilds them. A loop's callbacks find ``elt`` through
+    an attribute of the element running them, not through a closure, because
+    an enclosing ``while_loop`` runs copies of its elements and
+    :func:`_copy_elts` points each copy's attributes at the other copies.
+    """
+    if elt.id is None:
+        raise RuntimeError(
+            f"{elt} has no timeline position yet, so its {prefix} state has no key. "
+            "Was it left out of the timeline?"
+        )
+    return prefix + json.dumps(elt.id, separators=(",", ":"))
+
+
+def _accepts_deprecated_labels(ignore=(), removed_positional=None):
+    """Let a timeline construct accept deprecated label arguments, warning the caller.
+
+    A string first argument, the old positional label, is passed on as
+    ``label=``. Keyword arguments named in ``ignore`` (possibly including
+    ``label``) are dropped. ``removed_positional`` maps an argument name to
+    its old position after the label. The argument at that position is
+    dropped if the call passed a positional label, or if it is a ``bool``,
+    which the old call passed there before its label was deleted. Each call
+    gives one warning naming everything it dropped, because Dallinger shows
+    only one warning per line.
+    """
+
+    def decorator(func):
+        name = func.__name__
+
+        def warn(message):
+            warnings.warn(
+                f"{message} This will stop working in a future PsyNet version.",
+                FutureWarning,
+                stacklevel=3,
+            )
+
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            dropped = []
+            positional_label = bool(args) and isinstance(args[0], str)
+            if positional_label:
+                if "label" in kwargs:
+                    raise TypeError(f"{name}() got two labels.")
+                if "label" in ignore:
+                    dropped.append(f"a label (positional argument 1, {args[0]!r})")
+                else:
+                    kwargs["label"] = args[0]
+                    warn(
+                        f"{name}() no longer takes a label (positional argument 1, "
+                        f"{args[0]!r}); delete it, or pass it as {name}(..., label=...)."
+                    )
+                args = args[1:]
+            for arg, position in (removed_positional or {}).items():
+                if len(args) > position and (
+                    positional_label or isinstance(args[position], bool)
+                ):
+                    number = position + 1 + positional_label
+                    dropped.append(
+                        f"{arg} (positional argument {number}, {args[position]!r})"
+                    )
+                    args = args[:position] + args[position + 1 :]
+            for arg in ignore:
+                if arg in kwargs:
+                    del kwargs[arg]
+                    dropped.append(f"{arg}=")
+            if dropped:
+                pronoun = {1: "it", 2: "both"}.get(len(dropped), "them")
+                warn(
+                    f"{name}() no longer takes {' or '.join(dropped)}; "
+                    f"delete {pronoun}."
+                )
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
+
+
+def _default_while_loop_label(condition):
+    """Name a while loop after its condition, e.g. ``ready`` or ``lambda@experiment.py:42``."""
+    name = getattr(condition, "__name__", None)
+    if name and name != "<lambda>":
+        return name
+    code = getattr(condition, "__code__", None)
+    if code is None:
+        return "while_loop"
+    return f"lambda@{os.path.basename(code.co_filename)}:{code.co_firstlineno}"
 
 
 _released_pass_barrier_id = ContextVar("psynet_released_pass_barrier_id", default=None)
@@ -4306,8 +4391,8 @@ def _in_released_pass(participant):
     )
 
 
+@_accepts_deprecated_labels()
 def while_loop(
-    label: str,
     condition: Callable,
     logic,
     expected_repetitions: int,
@@ -4316,6 +4401,7 @@ def while_loop(
     fail_on_timeout=True,
     on_timeout: Optional[Callable] = None,
     extend_while: Optional[Callable] = None,
+    label: Optional[str] = None,
     _ends_in_released_pass=True,
 ):
     """
@@ -4328,9 +4414,6 @@ def while_loop(
 
     Parameters
     ----------
-
-    label:
-        Internal label to assign to the construct.
 
     condition:
         A function with up to two arguments named ``participant`` and ``experiment``,
@@ -4375,55 +4458,69 @@ def while_loop(
         returns ``True``, the loop does not time out on that pass and the
         ``max_loop_time`` clock restarts from zero.
 
+    label:
+        Name of the loop in logs and in the ``while_loop:<label>`` failure tag
+        given on timeout. Defaults to the name of ``condition``, or for a
+        lambda its file and line, e.g. ``lambda@experiment.py:42``.
+
     Returns
     -------
 
     list
         A list of elts that can be embedded in a timeline using :func:`psynet.timeline.join`.
     """
+    if label is None:
+        label = _default_while_loop_label(condition)
+
     start_while = StartWhile(label)
     end_while = EndWhile(label)
 
     logic = multiply_expected_repetitions(_copy_elts(join(logic)), expected_repetitions)
 
-    def condition_wrapped(participant, experiment):
+    def condition_wrapped(participant, experiment, self):
         if _ends_in_released_pass and _in_released_pass(participant):
             return False
         result = call_function_with_context(
-            condition, participant=participant, experiment=experiment
+            condition, participant=participant, experiment=experiment, _elt=self
         )
         logger.debug(f"Evaluating while_loop ({label}) condition: result = {result}")
         return result
 
-    def start_loop(participant, experiment):
+    def loop_key(elt):
+        return _elt_key(elt._while_loop_start, "while_loop")
+
+    def state_key(elt, key):
+        return _while_loop_state_key(loop_key(elt), key)
+
+    def start_loop(participant, experiment, self):
         """Snapshot the loop's start and runtime budget once per entry."""
         participant.var.set(
-            _while_loop_state_key(label, "loop_start_time"), serialise(datetime.now())
+            state_key(self, "loop_start_time"), serialise(datetime.now())
         )
         if callable(max_loop_time):
             participant.var.set(
-                _while_loop_state_key(label, "loop_max_time"),
+                state_key(self, "loop_max_time"),
                 call_function_with_context(
                     max_loop_time, participant=participant, experiment=experiment
                 ),
             )
 
-    def max_loop_time_condition(participant, experiment):
+    def max_loop_time_condition(participant, experiment, self):
         """Check elapsed time against the budget saved on entry."""
         if extend_while is not None and call_function_with_context(
             extend_while, participant=participant, experiment=experiment
         ):
             participant.var.set(
-                _while_loop_state_key(label, "loop_start_time"),
+                state_key(self, "loop_start_time"),
                 serialise(datetime.now()),
             )
             return False
         limit = (
-            participant.var.get(_while_loop_state_key(label, "loop_max_time"))
+            participant.var.get(state_key(self, "loop_max_time"))
             if callable(max_loop_time)
             else max_loop_time
         )
-        return _while_loop_timed_out(participant, label, limit)
+        return _while_loop_timed_out(participant, loop_key(self), limit)
 
     from .page import UnsuccessfulEndPage
 
@@ -4451,37 +4548,30 @@ def while_loop(
 
     # A resolved condition exits before checking timeouts. For example, returning
     # to an inactive browser tab must not time out work that has already finished.
-    conditional_logic = join(
-        conditional(
-            "max_loop_time_condition",
-            lambda participant, experiment: call_function_with_context(
-                max_loop_time_condition,
-                participant=participant,
-                experiment=experiment,
-            ),
-            after_timeout_logic,
-            # The while loop includes its own progress bounds, so we don't need to bound progress
-            # within this inner component.
-            bound_progress=False,
-            log_chosen_branch=False,
-            time_estimate=0.0,
-        ),
-        logic,
-        GoTo(start_while),
+    timeout_check = conditional(
+        max_loop_time_condition,
+        after_timeout_logic,
+        # The while loop includes its own progress bounds, so we don't need to bound progress
+        # within this inner component.
+        bound_progress=False,
+        time_estimate=0.0,
     )
+    start_loop_elt = CodeBlock(start_loop)
+    for elt in [start_loop_elt, *timeout_check]:
+        elt._while_loop_start = start_while
+
+    conditional_logic = join(timeout_check, logic, GoTo(start_while))
 
     elts = join(
-        CodeBlock(start_loop),
+        start_loop_elt,
         start_while,
         conditional(
-            label,
             condition_wrapped,
             conditional_logic,
             # The while loop includes its own progress bounds, so we don't need to bound progress here.
             # Moreover, this conditional contains a GoTo, which will cause the progress bound logic
             # to fail if enabled here.
             bound_progress=False,
-            log_chosen_branch=False,
             time_estimate=time_estimate,
         ),
         end_while,
@@ -4501,13 +4591,14 @@ def check_branches(branches):
     return branches
 
 
+@_accepts_deprecated_labels(
+    ignore=("label", "log_chosen_branch"), removed_positional={"log_chosen_branch": 4}
+)
 def switch(
-    label: str,
     function: Callable,
     branches: dict,
     fix_time_credit: bool = False,
     bound_progress: bool = True,
-    log_chosen_branch: bool = True,
     time_estimate: float = None,
 ):
     """
@@ -4516,9 +4607,6 @@ def switch(
 
     Parameters
     ----------
-
-    label:
-        Internal label to assign to the construct.
 
     function:
         A function with up to two arguments named ``participant`` and ``experiment``,
@@ -4539,9 +4627,6 @@ def switch(
         exits the conditional construct, the progress estimate will be the same as if the participant
         had taken the branch with the maximum time credit. Defaults to ``True``.
 
-    log_chosen_branch:
-        Whether to keep a log of which participants took each branch; defaults to ``True``.
-
     time_estimate:
         An optional time estimate to use for the switch construct. If not provided, the time estimate
         will be estimated by computing time estimates for all branches and taking the maximum.
@@ -4556,7 +4641,7 @@ def switch(
 
     all_branch_starts = dict()
     all_elts = []
-    end_switch = EndSwitch(label)
+    end_switch = EndSwitch()
 
     for branch_name, branch_elts in branches.items():
         branch_start = StartSwitchBranch(branch_name)
@@ -4566,11 +4651,9 @@ def switch(
         all_elts = all_elts + [branch_start] + branch_elts + [branch_end]
 
     start_switch = StartSwitch(
-        label,
         function,
         branch_start_elts=all_branch_starts,
         end_switch=end_switch,
-        log_chosen_branch=log_chosen_branch,
     )
     combined_elts = [start_switch] + all_elts + [end_switch]
 
@@ -4592,34 +4675,14 @@ def switch(
 
 
 class StartSwitch(ReactiveGoTo):
-    def __init__(
-        self, label, function, branch_start_elts, end_switch, log_chosen_branch=True
-    ):
-        if log_chosen_branch:
-
-            def function_2(experiment, participant):
-                val = call_function_with_context(
-                    function,
-                    experiment=experiment,
-                    participant=participant,
-                )
-                log_entry = [label, val]
-                participant.append_branch_log(log_entry)
-                return val
-
-            super().__init__(function_2, targets=branch_start_elts)
-        else:
-            super().__init__(function, targets=branch_start_elts)
-        self.label = label
+    def __init__(self, function, branch_start_elts, end_switch):
+        super().__init__(function, targets=branch_start_elts)
         self.branch_start_elts = branch_start_elts
         self.end_switch = end_switch
-        self.log_chosen_branch = log_chosen_branch
 
 
 class EndSwitch(NullElt):
-    def __init__(self, label):
-        super().__init__()
-        self.label = label
+    pass
 
 
 class StartSwitchBranch(NullElt):
@@ -4634,14 +4697,15 @@ class EndSwitchBranch(GoTo):
         self.name = name
 
 
+@_accepts_deprecated_labels(
+    ignore=("label", "log_chosen_branch"), removed_positional={"log_chosen_branch": 5}
+)
 def conditional(
-    label: str,
     condition: Callable,
     logic_if_true,
     logic_if_false=None,
     fix_time_credit: bool = False,
     bound_progress: bool = True,
-    log_chosen_branch: bool = True,
     time_estimate: float = None,
 ):
     """
@@ -4649,9 +4713,6 @@ def conditional(
 
     Parameters
     ----------
-
-    label:
-        Internal label to assign to the construct.
 
     condition:
         A function with up to two arguments named ``participant`` and ``experiment``,
@@ -4675,9 +4736,6 @@ def conditional(
         exits the conditional construct, the progress estimate will be the same as if the participant
         had taken the branch with the maximum time credit. Defaults to ``True``.
 
-    log_chosen_branch:
-        Whether to keep a log of which participants took each branch; defaults to ``True``.
-
     time_estimate:
         An optional time estimate to use for the conditional construct. If not provided, the time estimate
         will be estimated by computing time estimates for the two branches and taking the maximum.
@@ -4689,7 +4747,6 @@ def conditional(
         A list of elts that can be embedded in a timeline using :func:`psynet.timeline.join`.
     """
     return switch(
-        label,
         function=condition,
         branches={
             True: logic_if_true,
@@ -4697,23 +4754,8 @@ def conditional(
         },
         fix_time_credit=fix_time_credit,
         bound_progress=bound_progress,
-        log_chosen_branch=log_chosen_branch,
         time_estimate=time_estimate,
     )
-
-
-class ConditionalElt(Elt):
-    def __init__(self, label: str):
-        super().__init__()
-        self.label = label
-
-
-class StartConditional(ConditionalElt):
-    pass
-
-
-class EndConditional(ConditionalElt):
-    pass
 
 
 def with_fixed_progress(elts: List[Elt], time_credit: float):
@@ -5320,42 +5362,55 @@ class RecruitmentCriterion(NullElt):
         self.function = function
 
 
-FOR_LOOP_STACK_DEPTH = -1
-
-
+@_accepts_deprecated_labels(ignore=("label",))
 def for_loop(
     *,
-    label: str,
     iterate_over: Union[Sequence, Callable[..., Sequence]],
     logic: Union["TimelineLogic", Callable[..., "TimelineLogic"]],
     time_estimate_per_iteration: Optional[float] = None,
     expected_repetitions=None,
     stop_if: Optional[Callable] = None,
 ):
-    """Run ``logic`` once for each item of ``iterate_over``.
+    """
+    Repeats a unit of timeline logic once for each item in a list.
+
+    Nested for loops each keep their own state, so they need no labels.
 
     Parameters
     ----------
-    label
-        Label of the loop, unique among loops nested in each other.
-    iterate_over
-        The items, or a function taking ``participant`` and/or ``experiment``
-        that returns them when the participant reaches the loop.
-    logic
-        Timeline logic for one iteration, or a function taking the item
-        (and optionally ``participant`` and ``experiment``) that returns it.
-    time_estimate_per_iteration
-        Seconds one iteration is expected to take. Required if ``logic`` is
-        a function.
-    expected_repetitions
-        Expected number of iterations, used for time estimates. Inferred from
-        ``iterate_over`` when it is a sequence or a function without arguments.
-    stop_if
-        Optional function taking ``participant`` and/or ``experiment``,
-        checked before each iteration. Once it returns ``True`` the loop
-        ends, after the iteration in progress has finished. For example,
-        ``stop_if=left_team`` ends a game's rounds once the participant has
-        left their team.
+
+    iterate_over:
+        The items to loop over, or a function with up to two arguments named
+        ``participant`` and ``experiment`` that returns them. The function is
+        called once, when the participant enters the loop.
+
+    logic:
+        The timeline logic for each iteration, or a function that takes the
+        current item as its first argument (plus optionally ``participant``
+        and ``experiment``) and returns that logic. The function cannot create
+        modules or trial makers.
+
+    time_estimate_per_iteration:
+        Expected duration of one iteration in seconds. Required if ``logic``
+        is a function; otherwise estimated from ``logic``.
+
+    expected_repetitions:
+        Expected number of iterations, used for progress and time estimates.
+        Inferred from ``iterate_over`` if omitted; required if ``iterate_over``
+        is a function that takes arguments.
+
+    stop_if:
+        Optional function with up to two arguments named ``participant`` and
+        ``experiment``, checked before each iteration. Once it returns ``True``
+        the loop ends, after the iteration in progress has finished. For
+        example, ``stop_if=left_team`` ends a game's rounds once the
+        participant has left their team.
+
+    Returns
+    -------
+
+    list
+        A list of elts that can be embedded in a timeline using :func:`psynet.timeline.join`.
     """
     if time_estimate_per_iteration is None:
         if callable(logic):
@@ -5376,9 +5431,11 @@ def for_loop(
                 )
             return len(iterate_over())
 
-    def setup(experiment, participant):
+    def state_key(elt):
+        return _elt_key(elt._for_loop_setup, "for_loop")
+
+    def setup(experiment, participant, self):
         nonlocal iterate_over
-        nonlocal label
         if callable(iterate_over):
             lst = call_function_with_context(
                 iterate_over,
@@ -5387,30 +5444,17 @@ def for_loop(
             )
         else:
             lst = iterate_over
-        state = {"lst": lst, "index": 0}
-        # participant.for_loops.append(state)
-        if label in participant.for_loops:
-            raise ValueError(
-                f"Duplicated for_loop label detected: {label}. "
-                "This suggests that you have tried to nest two for loops with the same label, "
-                "which is not permitted. Please disambiguate the labels."
-            )
-        participant.for_loops[label] = state
+        participant.for_loops[state_key(self)] = {"lst": lst, "index": 0}
         flag_modified(participant, "for_loops")
 
-    def wrapup(experiment, participant):
-        nonlocal label
-        del participant.for_loops[label]
+    def wrapup(experiment, participant, self):
+        del participant.for_loops[state_key(self)]
         flag_modified(participant, "for_loops")
 
-    def content(experiment, participant):
-        # global FOR_LOOP_STACK_DEPTH
-        # FOR_LOOP_STACK_DEPTH += 1
-        # state = participant.for_loops[FOR_LOOP_STACK_DEPTH]
+    def content(experiment, participant, self):
         if not callable(logic):
             return logic
-        nonlocal label
-        state = participant.for_loops[label]
+        state = participant.for_loops[state_key(self)]
         lst = state["lst"]
         index = state["index"]
         input = lst[index]
@@ -5421,28 +5465,26 @@ def for_loop(
             participant=participant,
         )
 
-    def should_stay_in_loop(participant, experiment):
-        nonlocal label
-        # state = participant.for_loops[-1]
-        state = participant.for_loops[label]
+    def should_stay_in_loop(participant, experiment, _elt):
+        state = participant.for_loops[state_key(_elt)]
         if state["index"] >= len(state["lst"]):
             return False
         return stop_if is None or not call_function_with_context(
             stop_if, participant=participant, experiment=experiment
         )
 
-    def increment_counter(participant):
-        # state = participant.for_loops[-1]
-        nonlocal label
-        state = participant.for_loops[label]
+    def increment_counter(participant, self):
+        state = participant.for_loops[state_key(self)]
         state["index"] += 1
         flag_modified(participant, "for_loops")
 
-    return join(
-        CodeBlock(setup),
+    setup_elt = CodeBlock(setup)
+
+    elts = join(
+        setup_elt,
         while_loop(
-            "for_loop",
             should_stay_in_loop,
+            label="for_loop",
             logic=join(
                 PageMaker(content, time_estimate_per_iteration),
                 CodeBlock(increment_counter),
@@ -5457,11 +5499,14 @@ def for_loop(
         ),
         CodeBlock(wrapup),
     )
+    for elt in elts:
+        elt._for_loop_setup = setup_elt
+    return elts
 
 
+@_accepts_deprecated_labels(ignore=("label",))
 def sequence(
     *,
-    label: str,
     function: Callable,
     logic: list,
 ):
@@ -5472,9 +5517,6 @@ def sequence(
 
     Parameters
     ----------
-
-    label:
-        Internal label to assign to the construct.
 
     function:
         A function with up to two arguments named ``participant`` and ``experiment``,
@@ -5523,16 +5565,13 @@ def sequence(
         participant.sequences.pop()
         flag_modified(participant, "sequences")
 
-    label = f"sequence_{label}"
-
     return join(
         CodeBlock(initialize_sequence),
         while_loop(
-            label=label,
+            label="sequence",
             condition=sequence_is_not_finished,
             logic=join(
                 switch(
-                    label=label,
                     function=get_current_position,
                     branches={i: logic[i] for i in range(sequence_length)},
                 ),
@@ -5546,7 +5585,8 @@ def sequence(
     )
 
 
-def randomize(*, label, logic):
+@_accepts_deprecated_labels(ignore=("label",))
+def randomize(*, logic):
     """
     Randomizes the order of a series of logical units.
     This could be used, for example, to randomize the order of a series of questionnaires.
@@ -5555,9 +5595,6 @@ def randomize(*, label, logic):
     Parameters
     ----------
 
-    label:
-        Internal label to assign to the construct.
-
     logic:
         A list to be randomized.
         Each element should be a unit of timeline logic, for example a trial maker
@@ -5565,7 +5602,6 @@ def randomize(*, label, logic):
     """
     n = len(logic)
     return sequence(
-        label=label,
         function=lambda participant: random.sample(range(n), k=n),
         logic=logic,
     )
