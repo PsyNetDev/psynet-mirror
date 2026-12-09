@@ -771,6 +771,9 @@ def _recheck_trial_finalization(trial_id):
             trial_id,
             exc_info=True,
         )
+        from .experiment import _open_fast_finalize_window
+
+        _open_fast_finalize_window()
 
 
 def _process_recording(recording_id):
