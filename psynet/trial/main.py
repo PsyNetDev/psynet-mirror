@@ -1583,7 +1583,6 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
                 Module(
                     "game",
                     for_loop(
-                        label="rounds",
                         iterate_over=range(3),
                         logic=lambda i: PickTrial.cue(
                             {"numbers": [1, 2, 3, 4, 5], "round": i}, round=i
@@ -1947,11 +1946,6 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     def _construct_feedback_logic(cls, trial_maker):
         from ..media_upload import _recording_wait_timeout
 
-        if trial_maker:
-            label = trial_maker.with_namespace("feedback")
-        else:
-            label = f"{cls.__name__}__feedback"
-
         feedback_pages = PageMaker(
             lambda experiment, participant: participant.current_trial.show_feedback(
                 experiment=experiment, participant=participant
@@ -1962,7 +1956,6 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         feedback_pages._after_trial = True
 
         return conditional(
-            label=label,
             condition=lambda experiment, participant: (
                 not participant.current_trial._recording_failed
                 and participant.current_trial.failed_reason != INTERRUPTED_BY_RELEASE
@@ -1982,17 +1975,14 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
                     check_interval=1.0,
                 ),
                 conditional(
-                    label=f"{label}__still_valid",
                     condition=lambda participant: (
                         not participant.current_trial._recording_failed
                     ),
                     logic_if_true=feedback_pages,
                     fix_time_credit=False,
-                    log_chosen_branch=False,
                 ),
             ),
             fix_time_credit=False,
-            log_chosen_branch=False,
         )
 
     @property
@@ -2557,13 +2547,10 @@ class TrialMaker(Module):
             self._setup_core,
             self._setup_extra,
             conditional(
-                "not_left_before_any_trial",
                 lambda participant: not self._left_before_any_trial(participant),
                 join(self.introduction, self._trial_loop()),
-                log_chosen_branch=False,
             ),
             conditional(
-                "not_left_before_any_trial_wrapup",
                 lambda participant: not self._left_before_any_trial(participant),
                 join(
                     self._wrapup_core,
@@ -2573,7 +2560,6 @@ class TrialMaker(Module):
                         else None
                     ),
                 ),
-                log_chosen_branch=False,
             ),
         )
 
@@ -3336,14 +3322,12 @@ class TrialMaker(Module):
             return results["passed"]
 
         logic = switch(
-            "performance_check",
             function=eval_checks,
             branches={
                 True: [] if type == "trial" else self._get_end_feedback_passed_logic(),
                 False: self.check_fail_logic(),
             },
             fix_time_credit=False,
-            log_chosen_branch=False,
         )
 
         if type == "end" and self.end_performance_check_waits:
@@ -3507,7 +3491,6 @@ class TrialMaker(Module):
             CodeBlock(lambda participant: participant.select_module(self.id)),
             self._wait_for_trial(),
             conditional(
-                "is_trial_available",
                 # A release can end the wait for a trial while the status is "wait".
                 condition=lambda participant: participant.trial_status == "available",
                 logic_if_true=self.trial_class.trial_logic(trial_maker=self),
@@ -3515,7 +3498,6 @@ class TrialMaker(Module):
                     lambda: logger.debug("No trial found, skipping")
                 ),
                 fix_time_credit=False,
-                log_chosen_branch=False,
             ),
         )
 
@@ -3523,7 +3505,6 @@ class TrialMaker(Module):
         return join(
             self._wait_for_trial(),
             while_loop(
-                self.with_namespace("trial_loop"),
                 condition=lambda participant: participant.trial_status != "exit",
                 logic=join(
                     self.trial_class.trial_logic(trial_maker=self),
@@ -3536,6 +3517,7 @@ class TrialMaker(Module):
                 ),
                 expected_repetitions=self.expected_trials_per_participant,
                 fix_time_credit=False,
+                label=self.with_namespace("trial_loop"),
             ),
             # The show_after_trial pages don't move the progress bar, as
             # PsyNet can't tell how often they appear.
@@ -3558,7 +3540,6 @@ class TrialMaker(Module):
         return join(
             try_to_prepare_trial(),
             while_loop(
-                "Waiting for trial",
                 lambda participant: participant.trial_status == "wait",
                 logic=join(
                     # Keep an explicit page wait so each iteration reruns
@@ -3575,6 +3556,7 @@ class TrialMaker(Module):
                     participant.id
                 ),
                 fix_time_credit=False,
+                label="Waiting for trial",
             ),
         )
 

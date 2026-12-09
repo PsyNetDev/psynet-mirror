@@ -329,7 +329,6 @@ class Exp(psynet.experiment.Experiment):
         Module(
             "games",
             for_loop(
-                label="games",
                 iterate_over=range(len(GAMES)),
                 # The pair stays together, so the loop value is the round,
                 # and both players' trials get the round's definition.

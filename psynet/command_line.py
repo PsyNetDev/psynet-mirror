@@ -2,7 +2,6 @@ import collections
 import datetime
 import difflib
 import functools
-import glob
 import hashlib
 import importlib
 import itertools
@@ -1406,6 +1405,50 @@ def _develop_path(config):
         raise click.ClickException(" ".join(str(err).split())) from err
 
 
+#: Parent of PsyNet's default development folder. Flask puts a development
+#: folder's parent on ``sys.path``, and its reloader then watches every
+#: ``.py`` file under it, so this folder should hold that folder only.
+DEFAULT_DEVELOP_PARENT = "/tmp/psynet_develop"
+
+
+def _ensure_default_develop_parent(path):
+    """Create the parent of the default development folder so any user can use it.
+
+    Like ``/tmp``, it is world-writable with the sticky bit set, so whichever
+    user runs the default debug server can create the development folder in
+    it, and users can't remove each other's folders. Otherwise the first user
+    to create it would own it with mode ``0755`` and other users couldn't
+    start a debug server.
+
+    Raises
+    ------
+    click.ClickException
+        If ``path`` isn't a directory (for example a symlink, which a
+        ``chmod`` would follow) or another user owns it without letting
+        others write to it.
+    """
+    import stat
+
+    try:
+        os.mkdir(path)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise click.ClickException(
+            f"{path} is a symlink or not a directory. Remove it, or set "
+            "dallinger_develop_directory to a folder elsewhere."
+        )
+    if info.st_uid == os.getuid():
+        os.chmod(path, 0o1777)
+    elif not os.access(path, os.W_OK | os.X_OK):
+        raise click.ClickException(
+            f"Another user owns {path} and hasn't let others write to it. "
+            f"Ask them to run 'chmod 1777 {path}', or set "
+            "dallinger_develop_directory to a folder elsewhere."
+        )
+
+
 def run_pre_auto_reload_checks():
     config = get_config()
     if not config.ready:
@@ -1419,8 +1462,10 @@ def run_pre_auto_reload_checks():
             f'The dallinger_develop_directory setting "{develop_path}" contains '
             "a period, which Dallinger doesn't support. Set another folder in "
             "~/.dallingerconfig, for example "
-            "dallinger_develop_directory = /tmp/dallinger_develop"
+            "dallinger_develop_directory = /tmp/psynet_develop/dallinger_develop"
         )
+    if str(develop_path.parent) == DEFAULT_DEVELOP_PARENT:
+        _ensure_default_develop_parent(DEFAULT_DEVELOP_PARENT)
 
     if get_editable_psynet_source() is not None:
         root_dir = str(psynet_dir())
@@ -1613,28 +1658,21 @@ def _is_multiprocessing_helper(process):
 
 
 def _reloader_exclude_patterns():
-    """Return reloader exclusions for checkout demos, tests and docs and other debug servers.
+    """Return reloader exclusions for checkout demos, tests and docs.
 
     Flask's reloader watches every ``.py`` file under each non-system
     ``sys.path`` entry, and an editable install puts the whole PsyNet (or
     Dallinger) checkout there. Without these patterns, editing a test or
     scaffolding a demo restarts every debug server. The served experiment is
-    watched through Dallinger's development folder, so it is unaffected, but
-    other debug servers' development folders are excluded.
+    watched through Dallinger's development folder, so it is unaffected.
+    Other debug servers need no patterns: each development folder has a
+    parent of its own, and that parent is the ``sys.path`` entry Flask adds.
     """
     import dallinger
 
     import psynet
 
-    config = get_config()
-    if not config.ready:
-        config.load()
-    develop_path = _develop_path(config)
-    # The reloader may watch the resolved path, e.g. /private/tmp on macOS.
-    own_paths = list(dict.fromkeys([develop_path, develop_path.resolve()]))
     patterns = []
-    for path in own_paths:
-        patterns += _other_develop_folder_patterns(path)
     for package in (psynet, dallinger):
         root = Path(package.__file__).resolve().parent.parent
         if not (root / "pyproject.toml").exists():
@@ -1642,30 +1680,6 @@ def _reloader_exclude_patterns():
         for folder in ("demos", "tests", "docs"):
             if (root / folder).is_dir():
                 patterns.append(f"{root / folder}{os.sep}*")
-    return patterns
-
-
-def _other_develop_folder_patterns(develop_path):
-    """Return reloader exclusions for the other debug servers' development folders.
-
-    ``flask run`` puts the parent of the development folder (usually ``/tmp``)
-    on ``sys.path``, so without these patterns each debug server would also
-    watch, and restart for, the folders that other debug servers write next
-    to it. ``fnmatch`` has no negation, so the patterns match every
-    ``dallinger_develop*`` name that differs from this server's own folder
-    at some character, plus every longer name.
-    """
-    develop_path = Path(develop_path)
-    parent = glob.escape(str(develop_path.parent)) + os.sep
-    prefix = "dallinger_develop"
-    name = develop_path.name
-    if not name.startswith(prefix):
-        return [f"{parent}{prefix}*"]
-    patterns = [
-        f"{parent}{glob.escape(name[:i])}[!{name[i]}]*"
-        for i in range(len(prefix), len(name))
-    ]
-    patterns.append(f"{parent}{glob.escape(name)}[!{os.sep}]*")
     return patterns
 
 
@@ -1716,7 +1730,7 @@ def _debug_auto_reload(archive, no_browsers):
     # Lets `psynet services list` see the port in the Flask and worker processes.
     os.environ["base_port"] = str(port)
     # Replaced rather than extended: an inherited value can come from another
-    # debug server and exclude this one's development folder.
+    # server's environment and exclude files this server should watch.
     os.environ["FLASK_RUN_EXCLUDE_PATTERNS"] = os.pathsep.join(
         _reloader_exclude_patterns()
     )
@@ -2329,7 +2343,7 @@ def _check_ssh_deploy_credentials(server, ingress):
 def _forget_tables_defined_in_experiment_directory():
     # We need to instruct SQLAlchemy to forget tables defined in the experiment directory,
     # because otherwise SQLAlchemy will get confused and throw errors when we run subsequent commands
-    # that import the same experiment from other locations (e.g. /tmp/dallinger_develop).
+    # that import the same experiment from other locations (e.g. the development folder).
 
     from dallinger.db import Base
 
@@ -3075,18 +3089,6 @@ def run_pre_checks(
             # The message explains how to add a consent page.
             raise click.ClickException(str(e)) from e
     exp._check_background_recording_pages()
-
-    try:
-        with open("requirements.txt", "r") as f:
-            for line in f.readlines():
-                if "computational-audition-lab/psynet" in line.lower():
-                    _confirm_deployment(
-                        "It looks like you're using an old version of PsyNet in requirements.txt "
-                        "(computational-audition-lab/psynet); "
-                        "the up-to-date version is located at PsyNetDev/PsyNet. Are you sure you want to continue?"
-                    )
-    except FileNotFoundError:
-        raise click.ClickException(_missing_requirements_message())
 
     if heroku and docker:
         _confirm_deployment(

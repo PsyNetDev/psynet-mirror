@@ -116,3 +116,30 @@ PsyNet raises an error that explains the choice. Search for
 declaration. CPU workers need a Dallinger version with
 ``cpu_processes_per_worker``; the performance test counts them and sizes
 ``worker_processes`` for them too (see :doc:`/test/scalability`).
+
+Timeline constructs without labels
+----------------------------------
+
+**Timeline constructs no longer need labels.** The old forms keep working,
+with a warning that names the arguments to delete:
+
+- Delete the label that ``conditional`` and ``switch`` took as their first
+  argument, so that ``conditional("is_adult", lambda participant: ...,
+  logic)`` becomes ``conditional(lambda participant: ..., logic)``, and
+  delete ``label=`` from ``for_loop``, ``sequence`` and ``randomize``.
+- ``while_loop`` still accepts a label, as ``label=...``, which names its
+  ``while_loop:<label>`` failure tag on timeout. If an analysis reads that
+  tag, change ``while_loop("rounds", ...)`` to
+  ``while_loop(..., label="rounds")``; otherwise delete the label. Without
+  one, a lambda condition gives a tag such as
+  ``while_loop:lambda@experiment.py:42``, which changes when the file is
+  edited.
+- ``participant.branch_log`` is gone, and ``log_chosen_branch`` is ignored
+  with a warning; delete it, whether passed by keyword or by position. By
+  position it is the third ``True``/``False`` after the branches, so
+  ``conditional(condition, a, b, True, True, False, 7)`` becomes
+  ``conditional(condition, a, b, True, True, 7)``. If an analysis needs to
+  know which branch a participant took, store it with ``participant.var`` in
+  a ``CodeBlock``.
+
+See :doc:`/code/writing_a_timeline`.

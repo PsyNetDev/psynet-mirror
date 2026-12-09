@@ -377,7 +377,6 @@ has finished, carries on without a group instead of being failed:
 .. code-block:: python
 
     for_loop(
-        label="rounds",
         iterate_over=range(N_ROUNDS),
         logic=join(
             Regrouper(
@@ -390,7 +389,6 @@ has finished, carries on without a group instead of being failed:
                 max_wait_action="continue_without_group",
             ),
             conditional(
-                "in_room",
                 lambda participant: participant.in_sync_group("room"),
                 PickTrial.cue({"numbers": [1, 2, 3, 4, 5]}),
                 InfoPage("Nobody else was left to play this round with.", time_estimate=5),

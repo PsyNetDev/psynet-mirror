@@ -34,6 +34,19 @@ async function refuseAudioUntilAllowed(context) {
       childList: true,
       subtree: true,
     });
+    // enableAudio arms this, so that only its click lets audio through.
+    // Allowing audio before the click would let a context that starts by
+    // itself close the dialog first, and the click would then wait forever.
+    window.addEventListener(
+      "click",
+      (event) => {
+        if (window.__allowAudioOnClick && event.target.closest?.("#resume-button")) {
+          window.__allowAudioOnClick = false;
+          window.__allowAudio = true;
+        }
+      },
+      true
+    );
     if (!window.BaseAudioContext) {
       return;
     }
@@ -53,9 +66,9 @@ async function refuseAudioUntilAllowed(context) {
 
 async function enableAudio(page) {
   await page.evaluate(() => {
-    window.__allowAudio = true;
+    window.__allowAudioOnClick = true;
   });
-  await page.locator("#resume-button").click();
+  await page.locator("#resume-button").click({ timeout: STEP_TIMEOUT_MS });
   await waitForTimelinePageReady(page, STEP_TIMEOUT_MS);
   await expect(page.locator("#resume-modal")).toBeHidden();
   expect(await page.evaluate(() => window.psynet.media.audioContext.state)).toBe(
@@ -88,12 +101,11 @@ test(
       await expect(enableButton).toBeVisible({ timeout: STEP_TIMEOUT_MS });
 
       // A click the browser still refuses brings the dialog back. The click
-      // hides it at once, so wait for it to open again, or enableAudio could
-      // let audio start before PsyNet re-checks and the dialog never returns.
+      // hides it at once, so wait for it to open again before the next click.
       const promptShows = () =>
         experimentPage.evaluate(() => window.__audioPromptShows);
       const showsBefore = await promptShows();
-      await enableButton.click();
+      await enableButton.click({ timeout: STEP_TIMEOUT_MS });
       await expect
         .poll(promptShows, { timeout: STEP_TIMEOUT_MS })
         .toBeGreaterThan(showsBefore);
