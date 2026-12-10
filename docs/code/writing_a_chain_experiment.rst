@@ -199,10 +199,13 @@ chain per vertex of a directed graph, given as ``network_structure``:
 
 A vertex's node at generation (degree) ``g`` is built from its own node at
 ``g - 1`` and from the nodes at ``g - 1`` of the vertices with an edge into
-it, so ``node.definition`` lists the vertex's own content first and then its
-neighbours'. A vertex grows once all of these nodes have their trials.
+it. On a node or trial, ``own_content`` gives the vertex's own previous
+content and ``incoming_contents`` gives its neighbours' contents by vertex ID.
+A vertex grows once all of these nodes have their trials.
 Implement ``generate_class_seed(vertex)`` on the node class to give each
-vertex its starting content.
+vertex its starting content. For an undirected graph,
+:func:`~psynet.trial.graph.undirected_edges` turns vertex pairs into edges
+in both directions.
 
 To change the network during the experiment, override
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`. PsyNet
@@ -216,9 +219,11 @@ and applies the returned change to every node of that generation and later:
 - A removed vertex takes no trials from that generation. Its last trials
   still feed its neighbours, and its chain ends with a final node, like a
   chain that reaches ``max_nodes_per_chain``.
-- An added vertex starts at that generation, from ``generate_class_seed`` and
-  its incoming neighbours' previous nodes. Its own edges out apply from the
-  next generation.
+- An added vertex starts at that generation, from its incoming neighbours'
+  previous nodes. Its own starting content is the entry's ``"seed"`` if
+  given (for example ``{"vertex_id": 7, "seed": None}`` for a newcomer with
+  no content of its own), and otherwise comes from ``generate_class_seed``.
+  Its own edges out apply from the next generation.
 - Added and removed edges change how the generation's nodes are built.
 
 By default PsyNet plans a generation as soon as any vertex is ready to start
@@ -226,6 +231,9 @@ it, so ``plan_generation`` may run while other vertices are still finishing
 the previous one. If the change depends on the previous generation's answers,
 pass ``wait_for_previous_generation=True``: then no vertex starts a
 generation until every vertex has finished the one before.
+:meth:`~psynet.trial.graph.GraphChainTrialMaker.get_nodes` returns the nodes
+at a given generation by vertex ID, so ``self.get_nodes(generation - 1)``
+gives the previous generation's answers.
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.get_network_structure`
 returns the structure at a given generation, and the
 :class:`~psynet.trial.graph.GraphChainVertex`,

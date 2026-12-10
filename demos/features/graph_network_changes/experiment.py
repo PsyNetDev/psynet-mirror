@@ -12,20 +12,11 @@ from psynet.trial.graph import (
     GraphChainNode,
     GraphChainTrial,
     GraphChainTrialMaker,
+    undirected_edges,
 )
 from psynet.utils import get_logger
 
 logger = get_logger()
-
-
-def both_ways(*pairs):
-    """Return edges in both directions between each pair of vertices."""
-    return [
-        {"origin": origin, "target": target}
-        for a, b in pairs
-        for origin, target in [(a, b), (b, a)]
-    ]
-
 
 # A 2 x 2 grid:
 #
@@ -34,7 +25,7 @@ def both_ways(*pairs):
 #   2 - 3
 INITIAL_NETWORK = {
     "vertices": [0, 1, 2, 3],
-    "edges": both_ways((0, 1), (0, 2), (1, 3), (2, 3)),
+    "edges": undirected_edges([(0, 1), (0, 2), (1, 3), (2, 3)]),
 }
 
 # From generation 2 the grid gains a third row, and from generation 3 it loses
@@ -49,7 +40,7 @@ INITIAL_NETWORK = {
 CHANGES = {
     2: {
         "add_vertices": [4, 5],
-        "add_edges": both_ways((2, 4), (3, 5), (4, 5)),
+        "add_edges": undirected_edges([(2, 4), (3, 5), (4, 5)]),
     },
     3: {"remove_vertices": [0]},
 }
@@ -74,7 +65,7 @@ class AverageTrial(GraphChainTrial):
     time_estimate = 5
 
     def show_trial(self, experiment, participant):
-        numbers = [item["content"] for item in self.definition]
+        numbers = [self.own_content, *self.incoming_contents.values()]
         return ModularPage(
             "average",
             "Enter the average of these numbers, rounded to a whole number: "
@@ -136,8 +127,10 @@ class Exp(psynet.experiment.Experiment):
         # network gives it.
         nodes = AverageNode.query.filter_by(trial_maker_id="growing_grid").all()
         for node in nodes:
-            shown = [s["vertex_id"] for s in node.definition if not s["is_center"]]
-            assert shown == node.incoming_vertex_ids, (node.degree, node.vertex_id)
+            assert list(node.incoming_contents) == node.incoming_vertex_ids, (
+                node.degree,
+                node.vertex_id,
+            )
 
         sources = {
             (node.vertex_id, node.degree): node.incoming_vertex_ids for node in nodes

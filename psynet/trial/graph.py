@@ -68,6 +68,7 @@ class GraphChainVertex(SQLBase, SQLMixin):
     participant_group = Column(String, index=True)
     first_generation = Column(Integer, default=0)
     last_generation = Column(Integer)
+    seed = Column(PythonObject)
 
     __table_args__ = (
         UniqueConstraint(
@@ -132,6 +133,48 @@ class GraphChainGeneration(SQLBase, SQLMixin):
             name="unique_graph_chain_generation",
         ),
     )
+
+
+def undirected_edges(pairs) -> list:
+    """
+    Return edges in both directions between each pair of vertices.
+
+    Parameters
+    ----------
+    pairs :
+        Pairs of vertex IDs, such as ``[(0, 1), (1, 2)]``.
+
+    Returns
+    -------
+    list
+        Edges in the form that ``network_structure`` and
+        :meth:`GraphChainTrialMaker.plan_generation` take, for example
+        ``[{"origin": 0, "target": 1}, {"origin": 1, "target": 0}, ...]``.
+    """
+    return [
+        {"origin": origin, "target": target}
+        for a, b in pairs
+        for origin, target in [(a, b), (b, a)]
+    ]
+
+
+class _SeedBundleMixin:
+    """Read a graph chain definition, which lists the vertex's own content first and then its incoming vertices'."""
+
+    @property
+    def own_content(self):
+        """The content of this vertex's own previous node (or its starting content)."""
+        (item,) = [item for item in self.definition if item["is_center"]]
+        return item["content"]
+
+    @property
+    def incoming_contents(self) -> dict:
+        """The contents of the incoming vertices' previous nodes, by vertex ID."""
+        return {
+            item["vertex_id"]: item["content"]
+            for item in self.definition
+            if not item["is_center"]
+        }
 
 
 def _edge_applies_at(generation):
@@ -277,9 +320,12 @@ Index(
 )
 
 
-class GraphChainTrial(ChainTrial):
+class GraphChainTrial(_SeedBundleMixin, ChainTrial):
     """
     A Trial class for graph chains.
+
+    :attr:`own_content` and :attr:`incoming_contents` read the trial's
+    definition, which is its node's definition.
     """
 
     def make_definition(self, experiment, participant):
@@ -322,9 +368,13 @@ class GraphChainTrial(ChainTrial):
             self.trial_maker.call_grow_network(network, check_readiness=False)
 
 
-class GraphChainNode(ChainNode):
+class GraphChainNode(_SeedBundleMixin, ChainNode):
     """
     A Node class for graph chains.
+
+    The node's definition lists the vertex's own content first and then its
+    incoming vertices' contents; read them with :attr:`own_content` and
+    :attr:`incoming_contents`.
 
     Parameters (for now stating the new ones)
     -----------------------------------------
@@ -720,6 +770,36 @@ class GraphChainTrialMaker(ChainTrialMaker):
             "participant_groups": {v.vertex_id: v.participant_group for v in vertices},
         }
 
+    def get_nodes(self, generation: int) -> dict:
+        """
+        Return the vertices' nodes at ``generation``.
+
+        Inside :meth:`plan_generation`, ``get_nodes(generation - 1)`` gives
+        the previous generation's nodes, whose trials hold its answers.
+
+        Parameters
+        ----------
+        generation :
+            The generation (node degree).
+
+        Returns
+        -------
+        dict
+            The non-failed nodes at ``generation``, by vertex ID.
+        """
+        nodes = (
+            self.node_class.query.join(
+                GraphChainNetwork, self.node_class.network_id == GraphChainNetwork.id
+            )
+            .filter(
+                GraphChainNetwork.trial_maker_id == self.id,
+                self.node_class.degree == generation,
+                self.node_class.failed.is_(False),
+            )
+            .all()
+        )
+        return {node.vertex_id: node for node in nodes}
+
     def plan_generation(self, experiment, generation: int) -> Optional[dict]:
         """
         Optionally change the network structure from ``generation`` onwards.
@@ -740,8 +820,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
           ``generation``, and its chain ends, like any chain, with a final
           node at ``generation``.
         - An added vertex starts at ``generation``. Its first node is built
-          from ``generate_class_seed`` and from its incoming neighbours' nodes
-          at ``generation - 1``. It is created once those nodes are ready.
+          from its own starting content and from its incoming neighbours'
+          nodes at ``generation - 1``. It is created once those nodes are
+          ready.
           Edges out of an added vertex apply from ``generation + 1``, because
           it has no node at ``generation - 1``.
         - An added or removed edge changes how nodes at ``generation`` and
@@ -764,7 +845,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
         dict or None
             ``None`` to keep the structure, or a dict with any of these keys:
             ``"add_vertices"`` (vertex IDs, or dicts with ``"vertex_id"`` and
-            optionally ``"block"`` and ``"participant_group"``),
+            optionally ``"block"``, ``"participant_group"`` and ``"seed"``,
+            the vertex's starting content, which defaults to
+            ``generate_class_seed(vertex_id)``),
             ``"remove_vertices"`` (vertex IDs), and ``"add_edges"`` and
             ``"remove_edges"`` (dicts with ``"origin"`` and ``"target"``).
             Removing a vertex also removes its edges.
@@ -930,6 +1013,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 block=spec.get("block"),
                 participant_group=spec.get("participant_group"),
                 first_generation=generation,
+                seed=(
+                    spec["seed"]
+                    if "seed" in spec
+                    else self.node_class.generate_class_seed(vertex_id)
+                ),
             )
             db.session.add(vertex)
             vertices[vertex_id] = vertex
@@ -1025,7 +1113,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             generation = vertex.first_generation
             seed = self._seed_bundle(
                 vertex.vertex_id,
-                self.node_class.generate_class_seed(vertex.vertex_id),
+                vertex.seed,
                 _get_incoming_nodes(self.id, vertex.vertex_id, generation),
                 experiment,
                 participant=None,

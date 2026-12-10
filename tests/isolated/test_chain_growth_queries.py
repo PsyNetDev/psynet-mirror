@@ -1097,7 +1097,7 @@ def test_graph_plan_generation_adds_and_removes_vertices(db_session, participant
     trial_maker.changes = {
         1: {
             "remove_vertices": [2],
-            "add_vertices": [4],
+            "add_vertices": [{"vertex_id": 4, "seed": None}],
             "add_edges": [{"origin": 1, "target": 4}, {"origin": 4, "target": 3}],
         }
     }
@@ -1114,9 +1114,12 @@ def test_graph_plan_generation_adds_and_removes_vertices(db_session, participant
     # Vertex 2 ends with a final node; its last trials still feed vertex 3.
     assert networks[2].full and networks[2].head.degree == 1
     assert networks[3].head.incoming_vertex_ids == [1, 2]
-    # Vertex 4 starts at generation 1 from its neighbour's generation-0 node.
-    assert networks[4].head.degree == 1
-    assert [s["vertex_id"] for s in networks[4].head.definition] == [4, 1]
+    # Vertex 4 starts at generation 1 from its seed and its neighbour's
+    # generation-0 node.
+    start = trial_maker.get_nodes(1)[4]
+    assert start.own_content is None
+    assert list(start.incoming_contents) == [1]
+    assert set(trial_maker.get_nodes(1)) == {1, 2, 3, 4}
 
     finish_heads(trial_maker, participant, [1, 3, 4])
     poll_growth(trial_maker)

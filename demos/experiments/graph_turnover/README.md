@@ -14,7 +14,8 @@ randomly chosen lineages.
 The choice depends on the whole previous generation, so the trial maker sets
 `wait_for_previous_generation=True`. No lineage starts a generation until
 every lineage has finished the one before. Then `plan_generation` reads the
-answers and returns the change. The `GraphChainGeneration` table in the export
+answers with `get_nodes` and returns the change, giving the newcomer no
+starting estimate with `"seed": None`. The `GraphChainGeneration` table in the export
 records each generation's change.
 
 ## Usage

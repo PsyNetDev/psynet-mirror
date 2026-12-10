@@ -14,6 +14,7 @@ from psynet.trial.graph import (
     GraphChainNode,
     GraphChainTrial,
     GraphChainTrialMaker,
+    undirected_edges,
 )
 from psynet.utils import get_logger
 
@@ -25,33 +26,21 @@ logger = get_logger()
 TRADITION = 30
 # What the bots would answer on their own.
 BOT_BELIEF = 10
-# Newcomer lineages get vertex IDs from here upwards.
-FIRST_NEWCOMER = 100
+N_FOUNDERS = 4
 # Nodes at generations 0-3 take trials; generation 4 holds the final nodes.
 N_GENERATIONS = 4
 
-
-def both_ways(pairs):
-    """Return edges in both directions between each pair of vertices."""
-    return [
-        {"origin": origin, "target": target}
-        for a, b in pairs
-        for origin, target in [(a, b), (b, a)]
-    ]
-
-
-# Four founding lineages in a ring.
+# The founding lineages, in a ring.
 INITIAL_NETWORK = {
-    "vertices": [0, 1, 2, 3],
-    "edges": both_ways([(0, 1), (1, 2), (2, 3), (3, 0)]),
+    "vertices": list(range(N_FOUNDERS)),
+    "edges": undirected_edges([(0, 1), (1, 2), (2, 3), (3, 0)]),
 }
 
 
 class EstimateNode(GraphChainNode):
     @staticmethod
     def generate_class_seed(vertex=None):
-        # A newcomer lineage has no estimate of its own yet.
-        return TRADITION if vertex < FIRST_NEWCOMER else None
+        return TRADITION
 
 
 class EstimateTrial(GraphChainTrial):
@@ -59,7 +48,9 @@ class EstimateTrial(GraphChainTrial):
 
     def show_trial(self, experiment, participant):
         estimates = [
-            item["content"] for item in self.definition if item["content"] is not None
+            e
+            for e in [self.own_content, *self.incoming_contents.values()]
+            if e is not None
         ]
         return ModularPage(
             "estimate",
@@ -79,14 +70,8 @@ class EstimateTrial(GraphChainTrial):
         )
 
 
-def estimate_at(trial_maker, vertex_id, generation):
-    """Return the answer given at a vertex's node at a generation."""
-    network = trial_maker.network_class.query.filter_by(
-        trial_maker_id=trial_maker.id, vertex_id=vertex_id
-    ).one()
-    (node,) = [n for n in network.alive_nodes if n.degree == generation]
-    (trial,) = node.viable_trials
-    return trial.answer
+def newcomer_id(generation):
+    return N_FOUNDERS + generation - 1
 
 
 def most_deviant(estimates: dict):
@@ -100,9 +85,10 @@ class TurnoverTrialMaker(GraphChainTrialMaker):
         if generation >= N_GENERATIONS:
             return None
         members = self.get_network_structure(generation)["vertices"]
-        estimates = {v: estimate_at(self, v, generation - 1) for v in members}
+        nodes = self.get_nodes(generation - 1)
+        estimates = {v: nodes[v].viable_trials[0].answer for v in members}
         leaving = most_deviant(estimates)
-        newcomer = FIRST_NEWCOMER + generation
+        newcomer = newcomer_id(generation)
         teachers = random.sample([v for v in members if v != leaving], 2)
         logger.info(
             "Generation %i: lineage %i leaves (estimates %r); lineage %i "
@@ -115,8 +101,9 @@ class TurnoverTrialMaker(GraphChainTrialMaker):
         )
         return {
             "remove_vertices": [leaving],
-            "add_vertices": [newcomer],
-            "add_edges": both_ways([(t, newcomer) for t in teachers]),
+            # A newcomer has no estimate of its own yet.
+            "add_vertices": [{"vertex_id": newcomer, "seed": None}],
+            "add_edges": undirected_edges([(t, newcomer) for t in teachers]),
         }
 
 
@@ -149,7 +136,7 @@ class Exp(psynet.experiment.Experiment):
         InfoPage("You finished the experiment!", time_estimate=0),
     )
 
-    test_n_bots = 4 * N_GENERATIONS
+    test_n_bots = N_FOUNDERS * N_GENERATIONS
 
     def test_check_bots(self, bots: List[Bot]):
         super().test_check_bots(bots)
@@ -162,7 +149,7 @@ class Exp(psynet.experiment.Experiment):
                 trial.answer
             )
         assert sorted(estimates) == list(range(N_GENERATIONS))
-        assert all(len(e) == 4 for e in estimates.values())
+        assert all(len(e) == N_FOUNDERS for e in estimates.values())
 
         plans = GraphChainGeneration.query.filter_by(
             trial_maker_id="turnover"
@@ -175,16 +162,11 @@ class Exp(psynet.experiment.Experiment):
             # a newcomer took its place.
             previous = estimates[plan.generation - 1]
             assert plan.change["remove_vertices"] == [most_deviant(previous)]
-            newcomer = FIRST_NEWCOMER + plan.generation
+            newcomer = newcomer_id(plan.generation)
             assert set(estimates[plan.generation]) == (
                 set(previous) - {most_deviant(previous)} | {newcomer}
             )
             # The newcomer starts from its two teachers' estimates alone.
-            network = trial_maker.network_class.query.filter_by(
-                trial_maker_id="turnover", vertex_id=newcomer
-            ).one()
-            (start_node,) = [
-                n for n in network.alive_nodes if n.degree == plan.generation
-            ]
-            start = [s["vertex_id"] for s in start_node.definition]
-            assert len(start) == 3 and start[0] == newcomer
+            start_node = trial_maker.get_nodes(plan.generation)[newcomer]
+            assert start_node.own_content is None
+            assert len(start_node.incoming_contents) == 2

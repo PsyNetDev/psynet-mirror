@@ -12,7 +12,12 @@ from psynet.graphics import Circle, Frame, GraphicPrompt
 from psynet.modular_page import ModularPage
 from psynet.page import InfoPage
 from psynet.timeline import CodeBlock, Timeline
-from psynet.trial.graph import GraphChainNode, GraphChainTrial, GraphChainTrialMaker
+from psynet.trial.graph import (
+    GraphChainNode,
+    GraphChainTrial,
+    GraphChainTrialMaker,
+    undirected_edges,
+)
 from psynet.utils import get_logger
 
 logger = get_logger()
@@ -250,7 +255,7 @@ class CustomTrial(GraphChainTrial):
     time_estimate = 20
 
     def show_trial(self, experiment, participant):
-        options = [option["content"] for option in self.definition]
+        options = [self.own_content, *self.incoming_contents.values()]
 
         page_1 = NecklaceNAFCPage(
             label="choose",
@@ -346,7 +351,7 @@ class CustomTrialMaker(GraphChainTrialMaker):
 
     def generate_grid(self, size):
         vertices = []
-        edges = []
+        neighbours = []
         blocks = dict()
         groups = dict()
         for r in range(size):
@@ -356,44 +361,16 @@ class CustomTrialMaker(GraphChainTrialMaker):
                 blocks[v] = f"row_{r}"
                 groups[v] = f"col_{c}"
                 if r > 0:
-                    upper_neighbour = int(
-                        np.ravel_multi_index([r - 1, c], [size, size])
-                    )
-                    edges.append(
-                        {
-                            "origin": v,
-                            "target": upper_neighbour,
-                            "properties": {"type": "default"},
-                        }
-                    )
-                    edges.append(
-                        {
-                            "origin": upper_neighbour,
-                            "target": v,
-                            "properties": {"type": "default"},
-                        }
+                    neighbours.append(
+                        (v, int(np.ravel_multi_index([r - 1, c], [size, size])))
                     )
                 if c < size - 1:
-                    right_neighbour = int(
-                        np.ravel_multi_index([r, c + 1], [size, size])
-                    )
-                    edges.append(
-                        {
-                            "origin": v,
-                            "target": right_neighbour,
-                            "properties": {"type": "default"},
-                        }
-                    )
-                    edges.append(
-                        {
-                            "origin": right_neighbour,
-                            "target": v,
-                            "properties": {"type": "default"},
-                        }
+                    neighbours.append(
+                        (v, int(np.ravel_multi_index([r, c + 1], [size, size])))
                     )
         return {
             "vertices": vertices,
-            "edges": edges,
+            "edges": undirected_edges(neighbours),
             "blocks": blocks,
             "participant_groups": groups,
         }

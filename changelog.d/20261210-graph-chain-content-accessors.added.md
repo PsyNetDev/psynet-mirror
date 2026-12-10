@@ -1,0 +1,1 @@
+Added `own_content` and `incoming_contents` to graph chain nodes and trials, giving a vertex's own previous content and its neighbours' contents by vertex ID without unpacking `definition`, and `psynet.trial.graph.undirected_edges` for building undirected network structures from vertex pairs.
