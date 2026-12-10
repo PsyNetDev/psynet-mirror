@@ -182,6 +182,61 @@ difficulty changes direction. At the end, it scores each staircase as the mean
 parameter at its reversals and passes or fails the participant against
 ``min_passing_score`` and ``max_passing_score`` if you set them.
 
+.. _graph_chains:
+
+Graph chains
+~~~~~~~~~~~~
+
+A :class:`~psynet.trial.graph.GraphChainTrialMaker` runs one across-participant
+chain per vertex of a directed graph, given as ``network_structure``:
+
+.. code-block:: python
+
+    network_structure = {
+        "vertices": [0, 1, 2],
+        "edges": [{"origin": 0, "target": 2}, {"origin": 1, "target": 2}],
+    }
+
+A vertex's node at generation (degree) ``g`` is built from its own node at
+``g - 1`` and from the nodes at ``g - 1`` of the vertices with an edge into
+it, so ``node.definition`` lists the vertex's own content first and then its
+neighbours'. A vertex grows once all of these nodes have their trials.
+Implement ``generate_class_seed(vertex)`` on the node class to give each
+vertex its starting content.
+
+To change the network during the experiment, override
+:meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`. PsyNet
+calls it once per generation, before the generation's first node is created,
+and applies the returned change to every node of that generation and later:
+
+.. literalinclude:: ../../demos/features/graph_network_changes/experiment.py
+   :start-at: CHANGES = {
+   :end-at: 3: {"remove_vertices": [0]},
+
+- A removed vertex takes no trials from that generation. Its last trials
+  still feed its neighbours, and its chain ends with a final node, like a
+  chain that reaches ``max_nodes_per_chain``.
+- An added vertex starts at that generation, from ``generate_class_seed`` and
+  its incoming neighbours' previous nodes. Its own edges out apply from the
+  next generation.
+- Added and removed edges change how the generation's nodes are built.
+
+By default PsyNet plans a generation as soon as any vertex is ready to start
+it, so ``plan_generation`` may run while other vertices are still finishing
+the previous one. If the change depends on the previous generation's answers,
+pass ``wait_for_previous_generation=True``: then no vertex starts a
+generation until every vertex has finished the one before.
+:meth:`~psynet.trial.graph.GraphChainTrialMaker.get_network_structure`
+returns the structure at a given generation, and the
+:class:`~psynet.trial.graph.GraphChainVertex`,
+:class:`~psynet.trial.graph.GraphChainEdge` and
+:class:`~psynet.trial.graph.GraphChainGeneration` tables in the export record which generations each
+vertex and edge applied to, and what each plan changed.
+
+The ``features/graph_network_changes`` demo grows and shrinks a grid on a
+fixed schedule. The ``experiments/graph_turnover`` demo ends the most
+deviant lineage each generation and starts a newcomer.
+
 .. _gibbs_participant_groups:
 
 Writing a Gibbs Sampling with People experiment

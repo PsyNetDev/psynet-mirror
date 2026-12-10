@@ -1,0 +1,1 @@
+Changed `GraphChainNode.incoming_vertex_ids` and `outgoing_vertex_ids` to describe the edges that built the node and that its output feeds, now that a graph's edges can change between generations. `GraphChainTrialMaker` no longer copies `network_structure` into the experiment's variables; read the network from `get_network_structure` instead.

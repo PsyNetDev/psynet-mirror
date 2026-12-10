@@ -2447,12 +2447,14 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @staticmethod
     def _fail_grown_network(network):
-        """Mark a network's head (or degree-0 trials) failed after a grow error."""
-        if network.head is not None and network.head.degree > 0:
-            network.head.fail()
-        elif network.head is not None and network.head.degree == 0:
+        """Mark a network's head (or its start node's trials) failed after a grow error."""
+        if network.head is None:
+            return
+        if network.head.is_start_node:
             for trial in network.head.all_trials:
                 trial.fail()
+        else:
+            network.head.fail()
 
     @staticmethod
     def grow_networks():
@@ -2469,6 +2471,16 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         exp = get_experiment()
         for trial_maker in exp.timeline.trial_makers.values():
             if isinstance(trial_maker, ChainTrialMaker):
+                try:
+                    with db.session.begin_nested():
+                        with forbid_commits("ChainTrialMaker.prepare_to_grow"):
+                            trial_maker.prepare_to_grow(exp)
+                except Exception:
+                    logger.exception(
+                        "Trial maker %r could not prepare to grow its networks; "
+                        "retrying on the next poll.",
+                        trial_maker.id,
+                    )
                 networks.extend(trial_maker.get_networks_ready_to_grow())
 
         if len(networks) > 0:

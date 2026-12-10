@@ -1,24 +1,62 @@
+"""
+Graph chains: one chain per vertex of a directed graph.
+
+Each vertex of the graph owns one chain (a :class:`GraphChainNetwork`). A
+vertex's node at generation (degree) ``g`` is built from its own node at
+``g - 1`` and from the nodes at ``g - 1`` of the vertices with an edge into
+it, so a vertex can only grow once all of its incoming neighbours have
+finished the previous generation.
+
+The network structure lives in the :class:`GraphChainVertex` and
+:class:`GraphChainEdge` tables, so readiness to grow is one SQL query. The
+structure can change during the experiment: each vertex and edge records the
+generations it applies to, and :meth:`GraphChainTrialMaker.plan_generation`
+lets the experiment change the structure from a given generation onwards.
+Changes never apply to a generation that already has nodes, so every node of
+a generation is built with the same structure. When generations are planned,
+:class:`GraphChainGeneration` records each planned generation, and no node of
+a generation is created before it is planned. Planning happens only in the
+growth poller (:meth:`GraphChainTrialMaker.prepare_to_grow`), which is what
+keeps a plan from racing with growth in participant requests.
+"""
+
 from typing import Callable, Literal, Optional, Sequence, Type, Union
 
 from dallinger import db
-from sqlalchemy import Column, Index, Integer, String, UniqueConstraint, and_, select
+from sqlalchemy import (
+    Column,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    and_,
+    func,
+    or_,
+    select,
+)
 from sqlalchemy.orm import aliased
 
 from ..data import SQLBase, SQLMixin, register_table
 from ..field import PythonObject
 from ..sync import LateAction
-from ..utils import NoArgumentProvided
+from ..utils import NoArgumentProvided, get_logger, is_method_overridden
 from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
-from .main import with_trial_maker_namespace
+
+logger = get_logger()
 
 
 @register_table
 class GraphChainVertex(SQLBase, SQLMixin):
     """
-    Stores the static vertex metadata for a graph chain trial maker.
+    Stores the vertices of a graph chain trial maker.
 
     Graph topology is normalized into vertices and edges so graph readiness can
     be queried efficiently in SQL instead of relying on serialized Python lists.
+
+    A vertex has nodes from degree ``first_generation`` to
+    ``last_generation``. ``last_generation`` is ``None`` while the vertex runs
+    until ``max_nodes_per_chain``; a vertex removed at generation ``g`` ends,
+    like any chain, with a final node at ``g`` that takes no trials.
     """
 
     __tablename__ = "graph_chain_vertex"
@@ -28,6 +66,8 @@ class GraphChainVertex(SQLBase, SQLMixin):
     vertex_id = Column(Integer, index=True)
     block = Column(String, index=True)
     participant_group = Column(String, index=True)
+    first_generation = Column(Integer, default=0)
+    last_generation = Column(Integer)
 
     __table_args__ = (
         UniqueConstraint(
@@ -43,8 +83,10 @@ class GraphChainEdge(SQLBase, SQLMixin):
     """
     Stores directed dependencies between graph-chain vertices.
 
-    A target vertex can grow at a given degree only once each origin vertex for
-    its incoming edges has a ready head node at the same degree.
+    The target vertex's node at generation ``g`` is built from the origin
+    vertex's node at ``g - 1``, for every ``g`` from ``first_generation`` to
+    ``last_generation`` (``None`` means no end). The target can only grow to
+    ``g`` once the origin's node at ``g - 1`` is ready.
     """
 
     __tablename__ = "graph_chain_edge"
@@ -53,20 +95,88 @@ class GraphChainEdge(SQLBase, SQLMixin):
     trial_maker_id = Column(String, index=True)
     origin_vertex_id = Column(Integer, index=True)
     target_vertex_id = Column(Integer, index=True)
+    first_generation = Column(Integer, default=0)
+    last_generation = Column(Integer)
 
     __table_args__ = (
-        UniqueConstraint(
-            "trial_maker_id",
-            "origin_vertex_id",
-            "target_vertex_id",
-            name="unique_graph_chain_edge",
-        ),
         Index(
             "ix_graph_chain_edge_trial_target_origin",
             "trial_maker_id",
             "target_vertex_id",
             "origin_vertex_id",
         ),
+    )
+
+
+@register_table
+class GraphChainGeneration(SQLBase, SQLMixin):
+    """
+    Records each generation that a graph chain trial maker has planned.
+
+    Only used by trial makers that plan generations (see
+    :meth:`GraphChainTrialMaker.plan_generation`). ``change`` is the change to
+    the network structure that the plan made, if any.
+    """
+
+    __tablename__ = "graph_chain_generation"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    trial_maker_id = Column(String, index=True)
+    generation = Column(Integer)
+    change = Column(PythonObject)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "trial_maker_id",
+            "generation",
+            name="unique_graph_chain_generation",
+        ),
+    )
+
+
+def _edge_applies_at(generation):
+    """SQL condition for edges used to build nodes at ``generation``."""
+    return and_(
+        GraphChainEdge.first_generation <= generation,
+        or_(
+            GraphChainEdge.last_generation.is_(None),
+            GraphChainEdge.last_generation >= generation,
+        ),
+    )
+
+
+def _vertex_exists_at(generation):
+    """SQL condition for vertices that have a node at ``generation``."""
+    return and_(
+        GraphChainVertex.first_generation <= generation,
+        or_(
+            GraphChainVertex.last_generation.is_(None),
+            GraphChainVertex.last_generation >= generation,
+        ),
+    )
+
+
+def _get_incoming_nodes(trial_maker_id, target_vertex_id, generation):
+    """Return the nodes at ``generation - 1`` that feed the target's node at ``generation``."""
+    return (
+        db.session.query(GraphChainNode)
+        .join(GraphChainNetwork, GraphChainNode.network_id == GraphChainNetwork.id)
+        .join(
+            GraphChainEdge,
+            and_(
+                GraphChainEdge.trial_maker_id == GraphChainNetwork.trial_maker_id,
+                GraphChainEdge.origin_vertex_id == GraphChainNetwork.vertex_id,
+            ),
+        )
+        .filter(
+            GraphChainEdge.trial_maker_id == trial_maker_id,
+            GraphChainEdge.target_vertex_id == target_vertex_id,
+            _edge_applies_at(generation),
+            GraphChainNode.degree == generation - 1,
+            GraphChainNode.failed.is_(False),
+        )
+        .order_by(GraphChainNetwork.vertex_id)
+        .all()
     )
 
 
@@ -114,29 +224,50 @@ class GraphChainNetwork(ChainNetwork):
             id_within_participant=id_within_participant,
         )
 
-    @property
-    def incoming_vertex_ids(self):
+    def get_incoming_vertex_ids(self, generation):
+        """Return the vertices whose nodes at ``generation - 1`` feed this vertex's node at ``generation``."""
         return [
             edge.origin_vertex_id
-            for edge in GraphChainEdge.query.filter_by(
-                trial_maker_id=self.trial_maker_id,
-                target_vertex_id=self.vertex_id,
+            for edge in GraphChainEdge.query.filter(
+                GraphChainEdge.trial_maker_id == self.trial_maker_id,
+                GraphChainEdge.target_vertex_id == self.vertex_id,
+                _edge_applies_at(generation),
             )
             .order_by(GraphChainEdge.origin_vertex_id)
             .all()
         ]
 
-    @property
-    def outgoing_vertex_ids(self):
+    def get_outgoing_vertex_ids(self, generation):
+        """Return the vertices whose nodes at ``generation`` are fed by this vertex's node at ``generation - 1``."""
         return [
             edge.target_vertex_id
-            for edge in GraphChainEdge.query.filter_by(
-                trial_maker_id=self.trial_maker_id,
-                origin_vertex_id=self.vertex_id,
+            for edge in GraphChainEdge.query.filter(
+                GraphChainEdge.trial_maker_id == self.trial_maker_id,
+                GraphChainEdge.origin_vertex_id == self.vertex_id,
+                _edge_applies_at(generation),
             )
             .order_by(GraphChainEdge.target_vertex_id)
             .all()
         ]
+
+    @property
+    def incoming_vertex_ids(self):
+        """The vertices that fed this vertex's current head."""
+        return self.get_incoming_vertex_ids(self.degree)
+
+    @property
+    def outgoing_vertex_ids(self):
+        """The vertices whose next nodes this vertex's current head feeds."""
+        return self.get_outgoing_vertex_ids(self.degree + 1)
+
+    def end_at_generation(self, generation):
+        """Make the node at ``generation`` this chain's final node, which takes no trials."""
+        if generation >= self.target_n_nodes:
+            return
+        self.target_n_trials -= (
+            self.target_n_nodes - generation
+        ) * self.trials_per_node
+        self.target_n_nodes = generation
 
 
 Index(
@@ -303,42 +434,30 @@ class GraphChainNode(ChainNode):
 
     @property
     def incoming_vertex_ids(self):
+        """The vertices whose nodes at the previous generation fed this node."""
         if self.network is None:
             raise AttributeError(
                 "GraphChainNode.incoming_vertex_ids is now derived from "
                 "GraphChainEdge rows and is only available once the node has "
                 "been assigned to a network."
             )
-        return self.network.incoming_vertex_ids
+        return self.network.get_incoming_vertex_ids(self.degree)
 
     @property
     def outgoing_vertex_ids(self):
+        """The vertices whose nodes at the next generation this node feeds."""
         if self.network is None:
             raise AttributeError(
                 "GraphChainNode.outgoing_vertex_ids is now derived from "
                 "GraphChainEdge rows and is only available once the node has "
                 "been assigned to a network."
             )
-        return self.network.outgoing_vertex_ids
+        return self.network.get_outgoing_vertex_ids(self.degree + 1)
 
     def get_incoming_nodes(self):
-        return (
-            db.session.query(GraphChainNode)
-            .join(GraphChainNetwork, GraphChainNode.network_id == GraphChainNetwork.id)
-            .join(
-                GraphChainEdge,
-                and_(
-                    GraphChainEdge.trial_maker_id == GraphChainNetwork.trial_maker_id,
-                    GraphChainEdge.origin_vertex_id == GraphChainNetwork.vertex_id,
-                ),
-            )
-            .filter(
-                GraphChainEdge.trial_maker_id == self.network.trial_maker_id,
-                GraphChainEdge.target_vertex_id == self.network.vertex_id,
-                GraphChainNode.degree == self.degree,
-                GraphChainNode.failed.is_(False),
-            )
-            .all()
+        """Return the nodes at this node's degree that feed this vertex's next node."""
+        return _get_incoming_nodes(
+            self.network.trial_maker_id, self.network.vertex_id, self.degree + 1
         )
 
 
@@ -366,6 +485,16 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
         The "blocks" and "participant_groups" keys are optional and can be used to specify the blocks and participant groups for each vertex.
         E.g. {"vertices": [1,2], "edges": [{"origin": 1, "target": 2}], "blocks": {1: "block1", 2: "block2"], "participant_groups": {1: "group1", 2: "group2"}}
+
+        This is the structure at generation 0. To change it later, override
+        :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`.
+
+    wait_for_previous_generation
+        If ``True``, no vertex starts generation ``g`` until every vertex has
+        finished generation ``g - 1``, so that
+        :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`
+        sees the whole previous generation. Defaults to ``False``, where each
+        vertex grows as soon as its incoming neighbours are ready.
     """
 
     def __init__(
@@ -397,6 +526,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         propagate_failure: bool = True,
         n_repeat_trials: int = 0,
         wait_for_networks: bool = False,
+        wait_for_previous_generation: bool = False,
         allow_revisiting_networks_in_across_chains: bool = False,
         choose_participant_group: Optional[callable] = None,
         sync_group_type: Optional[str] = None,
@@ -412,6 +542,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             raise NotImplementedError  # UNCLEAR TO ME HOW TO UNITE THE ON-DEMAND CREATION OF WITHIN CHAINS AND THE PRE-DFINED GRAPH NETWORK STRUCTURE
         chains_per_experiment = len(network_structure["vertices"])
         self.network_structure = network_structure
+        self.wait_for_previous_generation = wait_for_previous_generation
         super().__init__(
             id_=id_,
             node_class=node_class,
@@ -454,14 +585,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
     def default_network_class(self):
         return GraphChainNetwork
 
-    def pre_deploy_routine(self, experiment):
-        if self.chain_type == "across":
-            experiment.var.set(
-                with_trial_maker_namespace(self.id, "network_structure"),
-                self.network_structure,
-            )
-        super().pre_deploy_routine(experiment)
-
     def create_networks_across(self, experiment):
         network_structure = self.network_structure
         vertices = network_structure["vertices"]
@@ -497,6 +620,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         start_node,
         participant=None,
         id_within_participant=None,
+        target_n_nodes=None,
     ):
         network = self.network_class(
             trial_maker_id=self.id,
@@ -504,7 +628,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
             experiment=experiment,
             chain_type=self.chain_type,
             trials_per_node=self.trials_per_node,
-            target_n_nodes=self.max_nodes_per_chain,
+            target_n_nodes=(
+                self.max_nodes_per_chain if target_n_nodes is None else target_n_nodes
+            ),
             participant=participant,
             id_within_participant=id_within_participant,
         )
@@ -523,6 +649,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
                     vertex_id=vertex_id,
                     block=blocks.get(vertex_id, None),
                     participant_group=groups.get(vertex_id, None),
+                    first_generation=0,
                 )
             )
 
@@ -532,6 +659,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
                     trial_maker_id=self.id,
                     origin_vertex_id=edge["origin"],
                     target_vertex_id=edge["target"],
+                    first_generation=0,
                 )
             )
 
@@ -544,6 +672,402 @@ class GraphChainTrialMaker(ChainTrialMaker):
         edges = network_structure["edges"]
         outgoing_vertex_ids = [e["target"] for e in edges if e["origin"] == source]
         return outgoing_vertex_ids
+
+    def get_network_structure(self, generation: int) -> dict:
+        """
+        Return the network structure that applies at ``generation``.
+
+        The result has the same form as the ``network_structure`` argument:
+        ``"vertices"`` lists the vertices with a node at ``generation``, and
+        ``"edges"`` lists the edges used to build those nodes. Inside
+        :meth:`plan_generation`, this is the structure before the plan's
+        change.
+
+        Parameters
+        ----------
+        generation :
+            The generation (node degree) to describe.
+
+        Returns
+        -------
+        dict
+            With keys ``"vertices"``, ``"edges"``, ``"blocks"`` and
+            ``"participant_groups"``.
+        """
+        vertices = (
+            GraphChainVertex.query.filter(
+                GraphChainVertex.trial_maker_id == self.id,
+                _vertex_exists_at(generation),
+            )
+            .order_by(GraphChainVertex.vertex_id)
+            .all()
+        )
+        edges = (
+            GraphChainEdge.query.filter(
+                GraphChainEdge.trial_maker_id == self.id,
+                _edge_applies_at(generation),
+            )
+            .order_by(GraphChainEdge.origin_vertex_id, GraphChainEdge.target_vertex_id)
+            .all()
+        )
+        return {
+            "vertices": [v.vertex_id for v in vertices],
+            "edges": [
+                {"origin": e.origin_vertex_id, "target": e.target_vertex_id}
+                for e in edges
+            ],
+            "blocks": {v.vertex_id: v.block for v in vertices},
+            "participant_groups": {v.vertex_id: v.participant_group for v in vertices},
+        }
+
+    def plan_generation(self, experiment, generation: int) -> Optional[dict]:
+        """
+        Optionally change the network structure from ``generation`` onwards.
+
+        Override this method to add or remove vertices and edges during the
+        experiment. PsyNet calls it once for each generation from 1 to
+        ``max_nodes_per_chain``, before the first node of that generation is
+        created, so the change applies to every node of the generation. By
+        default, PsyNet calls it as soon as any vertex is ready to start the
+        generation, when other vertices may still be finishing the previous
+        one; set ``wait_for_previous_generation=True`` to call it only once
+        the whole previous generation has finished.
+
+        Changes take effect as follows:
+
+        - A removed vertex takes no trials from ``generation`` onwards. Its
+          node at ``generation - 1`` still feeds its neighbours' nodes at
+          ``generation``, and its chain ends, like any chain, with a final
+          node at ``generation``.
+        - An added vertex starts at ``generation``. Its first node is built
+          from ``generate_class_seed`` and from its incoming neighbours' nodes
+          at ``generation - 1``. It is created once those nodes are ready.
+          Edges out of an added vertex apply from ``generation + 1``, because
+          it has no node at ``generation - 1``.
+        - An added or removed edge changes how nodes at ``generation`` and
+          later are built.
+
+        Vertex IDs can't be reused after a vertex is removed. Added vertices
+        should use blocks that already have vertices, because participants
+        choose their block order when they start.
+
+        Parameters
+        ----------
+        experiment :
+            The experiment object.
+
+        generation :
+            The generation about to start.
+
+        Returns
+        -------
+        dict or None
+            ``None`` to keep the structure, or a dict with any of these keys:
+            ``"add_vertices"`` (vertex IDs, or dicts with ``"vertex_id"`` and
+            optionally ``"block"`` and ``"participant_group"``),
+            ``"remove_vertices"`` (vertex IDs), and ``"add_edges"`` and
+            ``"remove_edges"`` (dicts with ``"origin"`` and ``"target"``).
+            Removing a vertex also removes its edges.
+
+        Examples
+        --------
+        ::
+
+            def plan_generation(self, experiment, generation):
+                if generation == 2:
+                    return {
+                        "remove_vertices": [4],
+                        "add_vertices": [10],
+                        "add_edges": [{"origin": 1, "target": 10}],
+                    }
+        """
+        return None
+
+    @property
+    def plans_generations(self) -> bool:
+        """Whether generations wait to be planned before they start."""
+        return self.wait_for_previous_generation or is_method_overridden(
+            self, GraphChainTrialMaker, "plan_generation"
+        )
+
+    def prepare_to_grow(self, experiment):
+        """Plan the next generation when it is due, then start any added vertices that are ready."""
+        if not self.plans_generations:
+            return
+        generation = self._next_unplanned_generation()
+        if generation is not None and self._generation_is_due(generation):
+            self._plan_generation(experiment, generation)
+        self._start_added_vertices(experiment)
+
+    def _next_unplanned_generation(self):
+        last = db.session.scalar(
+            select(func.max(GraphChainGeneration.generation)).where(
+                GraphChainGeneration.trial_maker_id == self.id
+            )
+        )
+        generation = 1 if last is None else last + 1
+        if (
+            self.max_nodes_per_chain is not None
+            and generation > self.max_nodes_per_chain
+        ):
+            return None
+        return generation
+
+    def _ready_head_network_ids(self, generation):
+        """Select the IDs of networks whose head at ``generation`` has finished its trials."""
+        network, node = aliased(self.network_class), aliased(self.node_class)
+        return (
+            select(network.id)
+            .join(node, network.head_id == node.id)
+            .where(
+                network.trial_maker_id == self.id,
+                network.failed.is_(False),
+                node.degree == generation,
+                self.local_head_ready_condition(node),
+            )
+        )
+
+    def _generation_is_due(self, generation):
+        """Whether ``generation`` should be planned now."""
+        ready = self._ready_head_network_ids(generation - 1)
+        if not self.wait_for_previous_generation:
+            return db.session.scalar(select(ready.exists()))
+        # Every vertex taking trials at the previous generation must have
+        # finished it. A failed network never will, so it does not hold the
+        # generation back.
+        network = aliased(self.network_class)
+        previous = generation - 1
+        n_waiting = db.session.scalar(
+            select(func.count(GraphChainVertex.id))
+            .select_from(GraphChainVertex)
+            .outerjoin(
+                network,
+                and_(
+                    network.trial_maker_id == GraphChainVertex.trial_maker_id,
+                    network.vertex_id == GraphChainVertex.vertex_id,
+                ),
+            )
+            .where(
+                GraphChainVertex.trial_maker_id == self.id,
+                GraphChainVertex.first_generation <= previous,
+                or_(
+                    GraphChainVertex.last_generation.is_(None),
+                    GraphChainVertex.last_generation > previous,
+                ),
+                or_(
+                    network.id.is_(None),
+                    and_(network.failed.is_(False), network.id.not_in(ready)),
+                ),
+            )
+        )
+        return n_waiting == 0
+
+    def _plan_generation(self, experiment, generation):
+        change = self.plan_generation(experiment, generation) or {}
+        self._apply_network_structure_change(generation, change)
+        db.session.add(
+            GraphChainGeneration(
+                trial_maker_id=self.id, generation=generation, change=change
+            )
+        )
+        db.session.flush()
+        logger.info(
+            "Trial maker %r planned generation %i (change: %r).",
+            self.id,
+            generation,
+            change,
+        )
+
+    def _apply_network_structure_change(self, generation, change):
+        keys = {"add_vertices", "remove_vertices", "add_edges", "remove_edges"}
+        unknown = set(change) - keys
+        if unknown:
+            raise ValueError(
+                f"Unknown keys in the network structure change for generation "
+                f"{generation} of trial maker {self.id!r}: {sorted(unknown)}. "
+                f"Valid keys are {sorted(keys)}."
+            )
+        vertices = {
+            v.vertex_id: v
+            for v in GraphChainVertex.query.filter_by(trial_maker_id=self.id)
+        }
+
+        def present_vertex(vertex_id):
+            vertex = vertices.get(vertex_id)
+            if vertex is None or vertex.last_generation is not None:
+                raise ValueError(
+                    f"Vertex {vertex_id} is not in the network of trial maker "
+                    f"{self.id!r} at generation {generation}."
+                )
+            return vertex
+
+        def open_edges(**filters):
+            return GraphChainEdge.query.filter_by(
+                trial_maker_id=self.id, last_generation=None, **filters
+            ).all()
+
+        for spec in change.get("add_vertices", []):
+            if not isinstance(spec, dict):
+                spec = {"vertex_id": spec}
+            vertex_id = spec["vertex_id"]
+            if vertex_id in vertices:
+                raise ValueError(
+                    f"Vertex {vertex_id} already exists in trial maker "
+                    f"{self.id!r}; vertex IDs can't be reused."
+                )
+            if (
+                self.max_nodes_per_chain is not None
+                and generation >= self.max_nodes_per_chain
+            ):
+                raise ValueError(
+                    f"Can't add vertex {vertex_id} at generation {generation}: "
+                    f"it would take no trials, because max_nodes_per_chain is "
+                    f"{self.max_nodes_per_chain}."
+                )
+            vertex = GraphChainVertex(
+                trial_maker_id=self.id,
+                vertex_id=vertex_id,
+                block=spec.get("block"),
+                participant_group=spec.get("participant_group"),
+                first_generation=generation,
+            )
+            db.session.add(vertex)
+            vertices[vertex_id] = vertex
+
+        for vertex_id in change.get("remove_vertices", []):
+            vertex = present_vertex(vertex_id)
+            if vertex.first_generation >= generation:
+                raise ValueError(
+                    f"Can't remove vertex {vertex_id} at generation {generation}, "
+                    f"where it starts."
+                )
+            vertex.last_generation = generation
+            network = self.network_class.query.filter_by(
+                trial_maker_id=self.id, vertex_id=vertex_id
+            ).one_or_none()
+            if network is not None:
+                network.end_at_generation(generation)
+            for edge in open_edges(origin_vertex_id=vertex_id) + open_edges(
+                target_vertex_id=vertex_id
+            ):
+                if edge.first_generation > generation:
+                    db.session.delete(edge)
+                else:
+                    edge.last_generation = generation
+
+        for spec in change.get("remove_edges", []):
+            edges = open_edges(
+                origin_vertex_id=spec["origin"], target_vertex_id=spec["target"]
+            )
+            if not edges:
+                raise ValueError(
+                    f"There is no edge from {spec['origin']} to {spec['target']} "
+                    f"in trial maker {self.id!r} to remove."
+                )
+            for edge in edges:
+                if edge.first_generation >= generation:
+                    db.session.delete(edge)
+                else:
+                    edge.last_generation = generation - 1
+
+        for spec in change.get("add_edges", []):
+            origin = present_vertex(spec["origin"])
+            target = present_vertex(spec["target"])
+            if origin is target:
+                raise ValueError(
+                    f"Can't add an edge from vertex {origin.vertex_id} to itself."
+                )
+            if open_edges(
+                origin_vertex_id=origin.vertex_id, target_vertex_id=target.vertex_id
+            ):
+                raise ValueError(
+                    f"There is already an edge from {origin.vertex_id} to "
+                    f"{target.vertex_id} in trial maker {self.id!r}."
+                )
+            db.session.add(
+                GraphChainEdge(
+                    trial_maker_id=self.id,
+                    origin_vertex_id=origin.vertex_id,
+                    target_vertex_id=target.vertex_id,
+                    first_generation=max(generation, origin.first_generation + 1),
+                )
+            )
+        db.session.flush()
+
+    def _vertices_without_networks(self):
+        network = aliased(self.network_class)
+        return GraphChainVertex.query.filter(
+            GraphChainVertex.trial_maker_id == self.id,
+            GraphChainVertex.first_generation > 0,
+            ~select(network.id)
+            .where(
+                network.trial_maker_id == GraphChainVertex.trial_maker_id,
+                network.vertex_id == GraphChainVertex.vertex_id,
+            )
+            .exists(),
+        )
+
+    def _start_added_vertices(self, experiment):
+        """Create the networks of added vertices whose incoming neighbours are ready."""
+        ready_vertices = (
+            self._vertices_without_networks()
+            .filter(
+                ~self._missing_ready_incoming(
+                    GraphChainVertex.vertex_id, GraphChainVertex.first_generation
+                )
+                .correlate(GraphChainVertex)
+                .exists()
+            )
+            .order_by(GraphChainVertex.vertex_id)
+            .all()
+        )
+        for vertex in ready_vertices:
+            generation = vertex.first_generation
+            seed = self._seed_bundle(
+                vertex.vertex_id,
+                self.node_class.generate_class_seed(vertex.vertex_id),
+                _get_incoming_nodes(self.id, vertex.vertex_id, generation),
+                experiment,
+                participant=None,
+            )
+            start_node = self.node_class(
+                seed=seed,
+                degree=generation,
+                network=None,
+                experiment=experiment,
+                propagate_failure=self.propagate_failure,
+                vertex_id=vertex.vertex_id,
+                participant=None,
+                block=vertex.block,
+                participant_group=vertex.participant_group,
+            )
+            self.create_graph_network(
+                experiment,
+                start_node,
+                target_n_nodes=(
+                    self.max_nodes_per_chain
+                    if vertex.last_generation is None
+                    else vertex.last_generation
+                ),
+            )
+            logger.info(
+                "Trial maker %r started vertex %i at generation %i.",
+                self.id,
+                vertex.vertex_id,
+                generation,
+            )
+
+    @property
+    def n_trials_still_required(self):
+        n_trials = super().n_trials_still_required
+        for vertex in self._vertices_without_networks():
+            last = (
+                self.max_nodes_per_chain
+                if vertex.last_generation is None
+                else vertex.last_generation
+            )
+            n_trials += max(0, last - vertex.first_generation) * self.trials_per_node
+        return n_trials
 
     def get_candidate_network_ids_after_finalized_node(self, finalized_node):
         """
@@ -601,12 +1125,22 @@ class GraphChainTrialMaker(ChainTrialMaker):
         return False
 
     def create_seed_bundle(self, head, experiment, participant):
-        head_seed = head.create_seed(experiment, participant)
-        incoming_nodes = head.get_incoming_nodes()
-        bundle = [
+        return self._seed_bundle(
+            head.network.vertex_id,
+            head.create_seed(experiment, participant),
+            head.get_incoming_nodes(),
+            experiment,
+            participant,
+        )
+
+    @staticmethod
+    def _seed_bundle(
+        vertex_id, center_content, incoming_nodes, experiment, participant
+    ):
+        return [
             {
-                "vertex_id": head.network.vertex_id,
-                "content": head_seed,
+                "vertex_id": vertex_id,
+                "content": center_content,
                 "is_center": True,
             }
         ] + [
@@ -619,18 +1153,17 @@ class GraphChainTrialMaker(ChainTrialMaker):
             }
             for p in incoming_nodes
         ]
-        return bundle
 
-    def network_ready_to_grow_condition(self, network_cls=None, node_cls=None):
-        if network_cls is None:
-            network_cls = self.network_class
-        if node_cls is None:
-            node_cls = self.node_class
+    def _missing_ready_incoming(self, target_vertex_id, generation):
+        """
+        Select edges into the target at ``generation`` whose origin is not ready.
 
+        The origin is ready when its node at ``generation - 1`` has finished
+        its trials. Callers correlate the select and test that it is empty.
+        """
         incoming_network = aliased(self.network_class)
         incoming_head = aliased(self.node_class)
-
-        missing_ready_incoming = (
+        return (
             select(GraphChainEdge.id)
             .outerjoin(
                 incoming_network,
@@ -644,33 +1177,51 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 incoming_head,
                 and_(
                     incoming_head.network_id == incoming_network.id,
-                    incoming_head.degree == node_cls.degree,
+                    incoming_head.degree == generation - 1,
                     incoming_head.failed.is_(False),
                     self.local_head_ready_condition(incoming_head),
                 ),
             )
             .where(
-                GraphChainEdge.trial_maker_id == network_cls.trial_maker_id,
-                GraphChainEdge.target_vertex_id == network_cls.vertex_id,
+                GraphChainEdge.trial_maker_id == self.id,
+                GraphChainEdge.target_vertex_id == target_vertex_id,
+                _edge_applies_at(generation),
                 incoming_head.id.is_(None),
             )
-            .correlate(network_cls, node_cls)
-            .exists()
         )
 
-        return and_(
+    def network_ready_to_grow_condition(self, network_cls=None, node_cls=None):
+        if network_cls is None:
+            network_cls = self.network_class
+        if node_cls is None:
+            node_cls = self.node_class
+
+        generation = node_cls.degree + 1
+        conditions = [
             super().network_ready_to_grow_condition(network_cls, node_cls),
-            ~missing_ready_incoming,
-        )
+            ~self._missing_ready_incoming(network_cls.vertex_id, generation)
+            .correlate(network_cls, node_cls)
+            .exists(),
+        ]
+        if self.plans_generations:
+            conditions.append(
+                select(GraphChainGeneration.id)
+                .where(
+                    GraphChainGeneration.trial_maker_id == network_cls.trial_maker_id,
+                    GraphChainGeneration.generation == generation,
+                )
+                .correlate(network_cls, node_cls)
+                .exists()
+            )
+        return and_(*conditions)
 
     def network_is_ready_to_grow(self, network):
-        if not super().network_is_ready_to_grow(network):
-            return False
-
-        incoming_nodes = network.head.get_incoming_nodes()
-        return len(incoming_nodes) == len(network.incoming_vertex_ids) and all(
-            node.reached_target_n_trials and len(node.pending_trials) == 0
-            for node in incoming_nodes
+        db.session.flush()
+        return (
+            db.session.execute(
+                self.ready_to_grow_network_id_select([network.id])
+            ).first()
+            is not None
         )
 
     def generate_source_seed_bundles(self):

@@ -898,8 +898,10 @@ def graph_trial_maker():
     )
 
 
-def make_graph_trial_maker(network_structure):
-    return GrowthQueryGraphTrialMaker(
+def make_graph_trial_maker(
+    network_structure, maker_class=GrowthQueryGraphTrialMaker, **kwargs
+):
+    args = dict(
         id_="graph_growth_query",
         node_class=GrowthQueryGraphNode,
         trial_class=GrowthQueryGraphTrial,
@@ -915,6 +917,37 @@ def make_graph_trial_maker(network_structure):
         target_n_participants=None,
         max_nodes_per_chain=2,
     )
+    return maker_class(**{**args, **kwargs})
+
+
+class PlannedGraphTrialMaker(GrowthQueryGraphTrialMaker):
+    changes = {}
+
+    def plan_generation(self, experiment, generation):
+        self.planned.append(generation)
+        return self.changes.get(generation)
+
+
+def graph_networks(trial_maker):
+    return {
+        network.vertex_id: network
+        for network in GraphChainNetwork.query.filter_by(
+            trial_maker_id=trial_maker.id
+        ).all()
+    }
+
+
+def finish_heads(trial_maker, participant, vertex_ids):
+    networks = graph_networks(trial_maker)
+    for vertex_id in vertex_ids:
+        add_trial(GrowthQueryGraphTrial, networks[vertex_id].head, participant)
+
+
+def poll_growth(trial_maker):
+    """Do what the growth poller does for one trial maker."""
+    trial_maker.prepare_to_grow(get_experiment())
+    for network in trial_maker.get_networks_ready_to_grow():
+        trial_maker.call_grow_network(network, check_readiness=False)
 
 
 @pytest.mark.parametrize(
@@ -1045,6 +1078,101 @@ def test_graph_growth_processes_ready_cycle_as_one_wave(db_session, participant)
         trial_maker.call_grow_network(network, check_readiness=False)
 
     assert {network.head.degree for network in networks} == {1}
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_plan_generation_adds_and_removes_vertices(db_session, participant):
+    trial_maker = make_graph_trial_maker(
+        {
+            "vertices": [1, 2, 3],
+            "edges": [{"origin": 1, "target": 3}, {"origin": 2, "target": 3}],
+        },
+        maker_class=PlannedGraphTrialMaker,
+        max_nodes_per_chain=3,
+    )
+    trial_maker.planned = []
+    trial_maker.changes = {
+        1: {
+            "remove_vertices": [2],
+            "add_vertices": [4],
+            "add_edges": [{"origin": 1, "target": 4}, {"origin": 4, "target": 3}],
+        }
+    }
+    trial_maker.create_networks_across(get_experiment())
+
+    poll_growth(trial_maker)
+    assert trial_maker.planned == []
+    assert {n.head.degree for n in graph_networks(trial_maker).values()} == {0}
+
+    finish_heads(trial_maker, participant, [1, 2, 3])
+    poll_growth(trial_maker)
+    networks = graph_networks(trial_maker)
+    assert trial_maker.planned == [1]
+    # Vertex 2 ends with a final node; its last trials still feed vertex 3.
+    assert networks[2].full and networks[2].head.degree == 1
+    assert networks[3].head.incoming_vertex_ids == [1, 2]
+    # Vertex 4 starts at generation 1 from its neighbour's generation-0 node.
+    assert networks[4].head.degree == 1
+    assert [s["vertex_id"] for s in networks[4].head.definition] == [4, 1]
+
+    finish_heads(trial_maker, participant, [1, 3, 4])
+    poll_growth(trial_maker)
+    networks = graph_networks(trial_maker)
+    assert trial_maker.planned == [1, 2]
+    assert networks[3].head.degree == 2
+    assert networks[3].head.incoming_vertex_ids == [1, 4]
+    assert trial_maker.get_network_structure(2)["vertices"] == [1, 3, 4]
+    # Generations 0-2 take trials: vertex 2 took only one, vertex 4 two.
+    assert {v: n.target_n_trials for v, n in networks.items()} == {
+        1: 3,
+        2: 1,
+        3: 3,
+        4: 2,
+    }
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_wait_for_previous_generation(db_session, participant):
+    trial_maker = make_graph_trial_maker(
+        {"vertices": [1, 2], "edges": []},
+        maker_class=PlannedGraphTrialMaker,
+        wait_for_previous_generation=True,
+    )
+    trial_maker.planned = []
+    trial_maker.create_networks_across(get_experiment())
+
+    finish_heads(trial_maker, participant, [1])
+    poll_growth(trial_maker)
+    assert trial_maker.planned == []
+    assert graph_networks(trial_maker)[1].head.degree == 0
+
+    finish_heads(trial_maker, participant, [2])
+    poll_growth(trial_maker)
+    assert trial_maker.planned == [1]
+    assert {n.head.degree for n in graph_networks(trial_maker).values()} == {1}
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_plan_generation_rejects_invalid_changes(db_session, participant):
+    trial_maker = make_graph_trial_maker(
+        {"vertices": [1, 2], "edges": []}, maker_class=PlannedGraphTrialMaker
+    )
+    trial_maker.planned = []
+    trial_maker.changes = {1: {"add_vertices": [2]}}
+    trial_maker.create_networks_across(get_experiment())
+    finish_heads(trial_maker, participant, [1])
+
+    with pytest.raises(ValueError, match="can't be reused"):
+        trial_maker.prepare_to_grow(get_experiment())
 
 
 @pytest.mark.parametrize(

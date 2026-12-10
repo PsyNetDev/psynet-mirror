@@ -466,7 +466,7 @@ class ChainNetwork(TrialNetwork):
         self.chain_type = chain_type
         self.trials_per_node = trials_per_node
         self.target_n_nodes = target_n_nodes
-        self.target_n_trials = target_n_nodes * trials_per_node
+        self.target_n_trials = (target_n_nodes - start_node.degree) * trials_per_node
 
         self.definition = self.make_definition()
         self.block = start_node.block
@@ -616,15 +616,16 @@ class ChainNetwork(TrialNetwork):
         return first_node
 
     def add_node(self, node):
+        previous_head = self.head
         node.set_network(self)
         # ``can_spawn`` is structural: it says whether this node is ever allowed
         # to create a child. Dynamic readiness is computed live from trials.
         node.can_spawn = self.nodes_can_spawn and node.degree < self.max_size
-        if node.degree == 0:
+        # A start node usually has degree 0, but can start later, for example
+        # when a graph vertex joins at a later generation.
+        if previous_head is None:
             self.context = node.context
-        if node.degree > 0:
-            # previous_head = self.get_node_with_degree(node.degree - 1)
-            previous_head = self.head
+        else:
             vector = ChainVector(origin=previous_head, destination=node)
             db.session.add(vector)
             previous_head.child = node
@@ -1096,10 +1097,15 @@ class ChainNode(TrialNode):
     def viable_trials(self):
         return [t for t in self.alive_trials if not t.is_repeat_trial]
 
+    @property
+    def is_start_node(self):
+        """Whether this node starts its chain (it has no parent)."""
+        return self.parent_id is None and self.parent is None
+
     def fail(self, reason=None):
         if self.network.head == self:
             self.network.head = self.parent
-        if self.degree == 0:
+        if self.is_start_node:
             self.network.fail(reason=f"Start node failed (reason: {reason})")
         super().fail(reason)
 
@@ -3296,6 +3302,15 @@ class ChainTrialMaker(NetworkTrialMaker):
         return self.network_class.query.filter(
             self.network_class.id.in_(self.ready_to_grow_network_id_select(network_ids))
         ).populate_existing()
+
+    def prepare_to_grow(self, experiment):
+        """
+        Update state that network growth depends on.
+
+        The growth poller calls this before it looks for networks that are
+        ready to grow, in its own transaction. Does nothing by default.
+        """
+        pass
 
     def get_networks_ready_to_grow(self, network_ids: Optional[Iterable[int]] = None):
         # Lock only the network IDs first. Loading full polymorphic network

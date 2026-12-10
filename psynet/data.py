@@ -456,7 +456,7 @@ class SQLMixinDallinger(SharedMixin):
         # This is a little hack we do for compatibility with the Dallinger
         # network visualization, which relies on sources being explicitly labeled.
         if isinstance(self, GenericTrialNode) or (
-            isinstance(self, ChainNode) and self.degree == 0
+            isinstance(self, ChainNode) and self.parent_id is None
         ):
             x["type"] = "TrialSource"
         else:
