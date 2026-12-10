@@ -10,25 +10,34 @@ const SOURCE = fs.readFileSync(
   "utf8"
 );
 const SNIPPET = SOURCE.match(
-  /const CARRYOVER_DOUBLE_CLICK_MS[\s\S]*?psynet\.isCarryoverDoubleClick = function[\s\S]*?\n    \};/
+  /let clickSequencePageUuid;[\s\S]*?psynet\.isCarryoverDoubleClick = function[\s\S]*?\n    \};/
 )[0];
 
-function makeHelper(now) {
-  const psynet = { pageShownAt: 1000 };
-  new Function("psynet", "performance", SNIPPET)(psynet, { now });
-  return psynet;
+function makeHelper() {
+  const psynet = {};
+  const window = new EventTarget();
+  window.pageUuid = "first";
+  new Function("psynet", "window", SNIPPET)(psynet, window);
+  const click = (detail) => {
+    const event = Object.assign(new Event("click"), { detail });
+    window.dispatchEvent(event);
+    return psynet.isCarryoverDoubleClick(event);
+  };
+  return { window, click };
 }
 
-it("ignores the second click of a double-click right after a page swap", () => {
-  let t = 1050;
-  const psynet = makeHelper(() => t);
+it("ignores repeated clicks only if the sequence started on another page", () => {
+  const { window, click } = makeHelper();
 
-  assert.equal(psynet.isCarryoverDoubleClick({ detail: 2 }), true);
-  assert.equal(psynet.isCarryoverDoubleClick({ detail: 3 }), true);
-  assert.equal(psynet.isCarryoverDoubleClick({ detail: 1 }), false);
-  assert.equal(psynet.isCarryoverDoubleClick({ detail: 0 }), false);
-  assert.equal(psynet.isCarryoverDoubleClick(null), false);
+  assert.equal(click(2), false);
+  assert.equal(click(1), false);
+  assert.equal(click(2), false);
 
-  t = 1350;
-  assert.equal(psynet.isCarryoverDoubleClick({ detail: 2 }), false);
+  window.pageUuid = "second";
+  assert.equal(click(2), true);
+  assert.equal(click(0), false);
+  assert.equal(click(3), true);
+
+  assert.equal(click(1), false);
+  assert.equal(click(2), false);
 });

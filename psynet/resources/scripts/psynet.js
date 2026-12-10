@@ -1098,7 +1098,6 @@
       psynet.initEarlyExitButton();
       initModal("comment-modal", "comment-button");
       psynet.pageLoadTime = new Date();
-      psynet.pageShownAt = performance.now();
       if (psynetTemplateData.flags.lucidRecruitment) {
         psynet.addBeforeUnloadEventListener();
       }
@@ -4325,7 +4324,6 @@
       psynet.rememberLoadedDocumentScripts();
 
       psynet.pageLoadTime = new Date();
-      psynet.pageShownAt = performance.now();
       psynet.pageLoaded = true;
       psynet.assignmentId = psynetTemplateData.assignmentId;
       psynet.participantId = psynetTemplateData.participantId;
@@ -4414,16 +4412,24 @@
     // before whatever the participant does next.
     let queueSubmission = serialQueue();
 
-    // Ignore the second click of a double-click that carries over from the
-    // previous page when a pre-rendered page swaps in and enables its buttons
-    // before the second click arrives.
-    const CARRYOVER_DOUBLE_CLICK_MS = 300;
+    // Record the first click before a control can swap out its page. The
+    // window listener survives in-place swaps, and the browser's click count
+    // identifies the rest of the sequence without a separate timer.
+    let clickSequencePageUuid;
+    window.addEventListener(
+      "click",
+      function (event) {
+        if (event.detail === 1) {
+          clickSequencePageUuid = window.pageUuid;
+        }
+      },
+      { capture: true },
+    );
     psynet.isCarryoverDoubleClick = function (event) {
-      return Boolean(
-        event &&
-          event.detail > 1 &&
-          psynet.pageShownAt !== undefined &&
-          performance.now() - psynet.pageShownAt < CARRYOVER_DOUBLE_CLICK_MS,
+      return (
+        event?.detail > 1 &&
+        clickSequencePageUuid !== undefined &&
+        clickSequencePageUuid !== window.pageUuid
       );
     };
 
@@ -4765,7 +4771,6 @@
         psynet.ensureArrivalUpdates(response.page.attributes?.arrival_updates);
         psynet.waiting.start(response.page.attributes?.waiting);
         psynet.pageLoadTime = new Date();
-        psynet.pageShownAt = performance.now();
         psynet.pageState.backgroundRecording = response.page.attributes.background_recording;
         await psynet.prepareBackgroundRecording();
         psynet.pageState.recordingCaptureSources = psynet.pageState.backgroundRecording?.sources || [];
