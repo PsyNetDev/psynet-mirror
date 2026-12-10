@@ -17,7 +17,7 @@ function makeVideoLoader(player, isCurrentLoadGeneration = () => true) {
   const createMediaFromBuffer = {};
   const createdBlobs = [];
   const psynet = {
-    log: { debug() {} },
+    log: { debug() {}, warn() {} },
     media: {
       data: { video: { "slider-video": {} } },
       downloadProgress: { set() {} },
@@ -50,12 +50,21 @@ function makeVideoLoader(player, isCurrentLoadGeneration = () => true) {
 
 function makeFakePlayer(onLoad) {
   const listeners = new Map();
+  let src = "";
   return {
     preload: "",
-    src: "",
     readyState: 0,
     error: null,
+    loads: 0,
     classList: { remove() {} },
+    get src() {
+      return src;
+    },
+    // Like a real media element, setting src starts a load.
+    set src(value) {
+      src = value;
+      this.load();
+    },
     addEventListener(type, fn) {
       listeners.set(type, fn);
     },
@@ -63,13 +72,10 @@ function makeFakePlayer(onLoad) {
       if (listeners.get(type) === fn) listeners.delete(type);
     },
     emit(type) {
-      const fn = listeners.get(type);
-      if (fn) {
-        listeners.delete(type);
-        fn();
-      }
+      listeners.get(type)?.();
     },
     load() {
+      this.loads += 1;
       onLoad(this, listeners);
     },
   };
@@ -100,13 +106,14 @@ it("preserves Blob MIME type and resolves on loadeddata without waiting for canp
   assert.equal(createdBlobs[0].type, "video/mp4");
   assert.ok(listenersBeforeLoad.includes("loadeddata"));
   assert.ok(listenersBeforeLoad.includes("canplaythrough"));
+  assert.equal(player.loads, 1);
   assert.equal(psynet.media.data.video["slider-video"].loaded, true);
 });
 
-it("rejects on video error instead of hanging", async () => {
+it("retries a failed load once, then rejects instead of hanging", async () => {
   const player = makeFakePlayer((el) => {
     queueMicrotask(() => {
-      el.error = { message: "MEDIA_ERR_DECODE" };
+      el.error = { code: 3, message: "MEDIA_ERR_DECODE" };
       el.emit("error");
     });
   });
@@ -119,8 +126,35 @@ it("rejects on video error instead of hanging", async () => {
       fileId: "slider-video",
       loadGeneration: 1,
     }),
-    /Failed to load video 'slider-video': MEDIA_ERR_DECODE/
+    /Failed to load video 'slider-video' \(MediaError 3: MEDIA_ERR_DECODE\)\./
   );
+  assert.equal(player.loads, 2);
+});
+
+it("loads a video whose first load attempt fails", async () => {
+  const player = makeFakePlayer((el) => {
+    queueMicrotask(() => {
+      if (el.loads === 1) {
+        el.error = { code: 2, message: "" };
+        el.emit("error");
+      } else {
+        el.error = null;
+        el.readyState = 2;
+        el.emit("loadeddata");
+      }
+    });
+  });
+  const { loadVideo } = makeVideoLoader(player);
+
+  const ok = await loadVideo(new Uint8Array([1, 2, 3]).buffer, {
+    stimulusId: "slider-video",
+    mediaType: "video",
+    fileId: "slider-video",
+    loadGeneration: 1,
+  });
+
+  assert.equal(ok, true);
+  assert.equal(player.loads, 2);
 });
 
 it("ignores errors from a load the participant has already left", async () => {
@@ -143,7 +177,7 @@ it("ignores errors from a load the participant has already left", async () => {
   assert.equal(ok, false);
 });
 
-it("cleans up listeners when video is already ready after load()", async () => {
+it("cleans up listeners when video is already ready after setting src", async () => {
   let remainingListeners;
   const player = makeFakePlayer((el, listeners) => {
     el.readyState = 2;
