@@ -4090,7 +4090,6 @@
         player.preload = "auto";
         let cleanup;
         let ready = new Promise((resolve, reject) => {
-          let retried = false;
           cleanup = () => {
             player.removeEventListener("loadeddata", onReady);
             player.removeEventListener("canplay", onReady);
@@ -4102,39 +4101,31 @@
             resolve();
           };
           let onError = () => {
+            cleanup();
             // A page swap revokes the object URL of a video still loading.
             if (!psynet.media.isCurrentLoadGeneration(args.loadGeneration)) {
-              cleanup();
               resolve();
               return;
             }
-            let reason =
-              " (MediaError " +
-              player.error?.code +
-              (player.error?.message ? ": " + player.error.message : "") +
-              ")";
-            if (!retried) {
-              // Desktop WebKit sometimes fails a blob: URL that loads on retry.
-              retried = true;
-              psynet.log.warn(
-                "Retrying video '" + stimulusId + "' after a load error" + reason + ".",
-              );
-              player.load();
-              return;
-            }
-            cleanup();
             reject(
-              new Error("Failed to load video '" + stimulusId + "'" + reason + "."),
+              new Error(
+                "Failed to load video '" +
+                  stimulusId +
+                  "' (MediaError " +
+                  player.error?.code +
+                  (player.error?.message ? ": " + player.error.message : "") +
+                  ").",
+              ),
             );
           };
-          player.addEventListener("loadeddata", onReady);
-          player.addEventListener("canplay", onReady);
-          player.addEventListener("canplaythrough", onReady);
-          player.addEventListener("error", onError);
+          player.addEventListener("loadeddata", onReady, { once: true });
+          player.addEventListener("canplay", onReady, { once: true });
+          player.addEventListener("canplaythrough", onReady, { once: true });
+          player.addEventListener("error", onError, { once: true });
         });
-        // Setting src starts the load; calling load() as well would restart it.
         player.src = psynet.media.registerObjectUrl(URL.createObjectURL(blob));
         player.classList.remove("loader");
+        player.load();
         if (player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
           cleanup();
         } else {

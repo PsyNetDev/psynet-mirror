@@ -177,7 +177,13 @@ async function expectRejectedSubmissionRestores(page, button) {
   await expect(button).not.toHaveAttribute("aria-busy");
 }
 
-test("modular_page feature demo", { tag: "@both" }, async ({ page, context }) => {
+test("modular_page feature demo", { tag: "@both" }, async ({ page, context, browserName }) => {
+  test.fixme(
+    browserName === "webkit",
+    "#1189: Playwright's Linux WebKit intermittently fails (MediaError 4) or " +
+      "stalls loading the frame-slider video from its blob: URL, on desktop, " +
+      "iPhone and iPad alike."
+  );
   const absDir = path.resolve("demos/features/modular_page");
   await withExperiment(page, context, absDir, async (experimentPage) => {
     const submitTracker = startResponseSubmitTracker(experimentPage);
