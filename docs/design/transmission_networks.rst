@@ -22,7 +22,9 @@ The demos include examples (see :doc:`/demos/index`): ``graph`` (a lattice),
 ``graph_network_changes`` (a grid that grows and shrinks on a schedule),
 ``graph_turnover`` (chains that end and are replaced),
 ``graph_live_game`` (teams that answer each node by playing a live game) and
-``graph_seated`` (the same people throughout, one vertex each).
+``graph_seated`` (the same people throughout, one vertex each). To see how
+the choices on this page combine in a real study, see the
+`Three example studies`_ at the end.
 
 From chains to networks
 -----------------------
@@ -157,7 +159,8 @@ many chains but only one observation of the population as a whole.
 
 Populations can have different networks, which is how you compare conditions:
 for example, ten populations with a centralized network and ten with a
-decentralized one (Becker et al., 2017). Each population has its own chains
+decentralized one (Becker et al., 2017), or lattices and fully connected
+networks in the melody study below. Each population has its own chains
 and its own changes to the network. With different people at each step,
 participants can be kept to one population or allowed to visit several; with
 the same people throughout, each group is one population.
@@ -187,7 +190,9 @@ Besides each source's content, the trial knows which chain it came from, and
 can show whatever else the design calls for: how successful that chain has
 been, how many chains learn from it, or, with the same people throughout,
 the pseudonym of the member who holds it. Designs in which participants
-choose whom to copy, such as copying the most successful, rely on this.
+choose whom to copy, such as copying the most successful, rely on this, as
+does the cooperation study below, whose members decide whom to cut off from
+what each neighbour did before.
 
 Participants can also meet their own work. With different people at each
 step, a participant doesn't answer the same chain twice by default, but if they answer
@@ -214,7 +219,8 @@ fixed schedule, from chance, or from what has happened so far. If the change
 depends on the previous generation's responses, for example linking chains
 whose stories have become similar, the network waits until every chain has
 finished that generation. In network science, this makes it an *adaptive*
-network, in which the structure and the content shape each other. With the
+network, in which the structure and the content shape each other, as in the
+cooperation study below. With the
 same people throughout, every generation is finished before the next begins,
 so any change can depend on it.
 
@@ -302,8 +308,9 @@ problem (Manski, 1993). A social transmission network addresses both: you
 assign the links, so participants don't choose whom they learn from, and
 every response is made from recorded inputs of the previous generation, so
 influence has a direction in time. Changes to the network that depend on
-content, such as linking chains whose stories have become similar, bring
-selection back, and need to be analysed as such.
+content, such as linking chains whose stories have become similar, or
+members cutting off those who didn't cooperate in the cooperation study
+below, bring selection back, and need to be analysed as such.
 
 The design is also the experimental form of the field's own models. Models of
 cultural transmission (Cavalli-Sforza & Feldman, 1981; Boyd & Richerson,
@@ -367,9 +374,62 @@ at any generation and trace any node back to the nodes it was made from.
 With the same people throughout, each trial also records which member held
 the chain in that round.
 
+Three example studies
+---------------------
+
+These three studies show how the choices on this page combine. They differ
+in who answers the nodes, when influence arrives, and whether the network
+changes.
+
+**Melodies spreading between villages.** Does the shape of a network decide
+whether a musical culture stays diverse or settles on a few tunes? Each chain
+is a village's singing tradition, and each node a melody. A participant hears
+the last melody of their own village and of the villages linked to it, and
+sings back what they remember; the pitches of their recording become the
+village's next melody. Different people sing at each step, so ordinary online
+recruitment can fill many populations: some on a lattice, where each village
+hears only its neighbours, and some fully connected, where every village
+hears every other. Each node can take several singers, and the next melody
+can take, for example, the median of each note. How quickly melodies become
+alike within and between villages, in each kind of population, answers the
+question. The study extends the iterated singing experiments of Anglada-Tort
+et al. (2023) from chains to networks, and asks of melodies what Derex &
+Boyd (2016) asked of tools.
+
+**Cooperation when people choose their partners.** Does cooperation last
+when people can cut their ties to those who exploit them? A group plays
+together, each member holding one chain, and each node is a member's choice
+in one round: whether or not to pay to benefit everyone they are linked to.
+Every member sees what their neighbours chose in the last round, under the
+neighbours' pseudonyms. After each round, some members may break a link or
+propose a new one, which the other person accepts or refuses, and the next
+round's network follows. Because each change depends on the last round's
+choices, this is an adaptive network. Rand et al. (2011) found that
+cooperation lasted only when links could change often, which comparing
+populations with fixed and changing links tests again. With tenure, members
+retire after a fixed number of rounds and newcomers take over their chains,
+which asks whether a norm of cooperation outlives the people who set it.
+
+**A colouring game.** How quickly can a group solve a problem when each
+member sees only their neighbours? Each member holds a chain and chooses a
+colour, and the group succeeds when no two linked members share one. Unlike
+in the other two studies, members influence each other while the round
+runs: each sees their neighbours' colours change and keeps adjusting until
+the puzzle is solved or time runs out. The links are therefore live, carrying
+choices within the round rather than the last round's responses, and each
+node is the colour its member ended the round with. Kearns et al. (2006)
+found that the network's structure changed how quickly groups found a
+solution, and that seeing more of the network sometimes helped and
+sometimes hurt. Several rounds give a group several attempts, each starting
+from where the last one ended, or from scratch on a new network.
+
 Further reading
 ---------------
 
+- Anglada-Tort, M., Harrison, P. M. C., Lee, H., & Jacoby, N. (2023).
+  Large-scale iterated singing experiments reveal oral transmission
+  mechanisms underlying music evolution. *Current Biology*, 33(8),
+  1472–1486.
 - Bartlett, F. C. (1932). *Remembering*. Cambridge University Press.
 - Becker, J., Brackbill, D., & Centola, D. (2017). Network dynamics of social
   influence in the wisdom of crowds. *PNAS*, 114(26), E5070–E5076.
@@ -383,6 +443,9 @@ Further reading
   accumulation within groups. *PNAS*, 113(11), 2982–2987.
 - Griffiths, T. L., & Kalish, M. L. (2007). Language evolution by iterated
   learning with Bayesian agents. *Cognitive Science*, 31(3), 441–480.
+- Kearns, M., Suri, S., & Montfort, N. (2006). An experimental study of the
+  coloring problem on human subject networks. *Science*, 313(5788),
+  824–827.
 - Manski, C. F. (1993). Identification of endogenous social effects: The
   reflection problem. *Review of Economic Studies*, 60(3), 531–542.
 - Mesoudi, A., & Whiten, A. (2008). The multiple roles of cultural
@@ -391,6 +454,9 @@ Further reading
 - Moussaïd, M., Herzog, S. M., Kämmer, J. E., & Hertwig, R. (2017). Reach and
   speed of judgment propagation in the laboratory. *PNAS*, 114(16),
   4117–4122.
+- Rand, D. G., Arbesman, S., & Christakis, N. A. (2011). Dynamic social
+  networks promote cooperation in experiments with humans. *PNAS*, 108(48),
+  19193–19198.
 - Shalizi, C. R., & Thomas, A. C. (2011). Homophily and contagion are
   generically confounded in observational social network studies.
   *Sociological Methods & Research*, 40(2), 211–239.
