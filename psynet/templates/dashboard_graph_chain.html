@@ -28,16 +28,34 @@
         }
 
         #graph-chain-table td {
-            min-width: 2.5rem;
+            min-width: 3rem;
             text-align: center;
+            vertical-align: middle;
             cursor: pointer;
-            font-size: 0.75rem;
+            font-size: 0.8rem;
         }
 
-        #graph-chain-table th.current,
+        #graph-chain-table thead th {
+            text-align: center;
+        }
+
+        #graph-chain-table td.outside {
+            color: #adb5bd;
+            cursor: default;
+        }
+
+        #graph-chain-table th.current {
+            background: #212529;
+            color: #fff;
+        }
+
         #graph-chain-table td.current {
             outline: 2px solid #212529;
             outline-offset: -2px;
+        }
+
+        #graph-chain-table td.selected {
+            box-shadow: inset 0 0 0 4px #212529;
         }
     </style>
 {% endblock %}
@@ -70,6 +88,13 @@
         </div>
     </div>
     <h2 class="h5 mt-4">Vertices by generation</h2>
+    <p class="text-muted small mb-2">
+        Each row is a vertex and each column a generation, coloured as in the legend above.
+        <strong>✓</strong> means the node finished its trials, <strong>0/1</strong> counts trials done out of
+        trials needed, <strong>waits</strong> means it is ready but waiting for its incoming vertices or for the
+        generation's changes, and <strong>end</strong> is a chain's final node. A dot means the vertex isn't in the
+        network at that generation. Click a cell to show it in the graph.
+    </p>
     <div class="table-responsive">
         <table class="table table-sm table-bordered w-auto" id="graph-chain-table"></table>
     </div>

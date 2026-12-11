@@ -222,8 +222,8 @@
         const change = data.generations[g];
         if (change === undefined) {
             element.textContent = data.plans_generations
-                ? "This generation hasn't been planned yet."
-                : "The network is unchanged from the previous generation.";
+                ? "The changes for this generation haven't been decided yet. plan_generation decides them when the generation is about to start."
+                : "No changes at this generation.";
             return;
         }
         const edges = (list) => list.map(([o, t]) => `${o}→${t}`).join(", ");
@@ -240,11 +240,11 @@
         if (addedLater.length) parts.push(`added edges ${edges(addedLater)}, which apply from generation ${g + 1}`);
         if (change.remove_edges.length) parts.push(`removed edges ${edges(change.remove_edges)}`);
         if (parts.length) {
-            element.textContent = `Planned change: ${parts.join("; ")}.`;
+            element.textContent = `Changes at this generation: ${parts.join("; ")}.`;
         } else if (isFinalGeneration(g)) {
             element.textContent = "The chains end here: each vertex has its final node, which takes no trials.";
         } else {
-            element.textContent = "Planned with no change.";
+            element.textContent = "No changes at this generation.";
         }
     }
 
@@ -259,11 +259,12 @@
         const next = node.status === "not_started" ? node.generation : node.generation + 1;
         const reasons = [];
         if (node.waiting_for.incoming.length) {
-            const vertices = node.waiting_for.incoming.join(", ");
-            reasons.push(`incoming vertices ${vertices} haven't finished generation ${next - 1}`);
+            const incoming = node.waiting_for.incoming;
+            const which = incoming.length === 1 ? `incoming vertex ${incoming[0]} hasn't` : `incoming vertices ${incoming.join(", ")} haven't`;
+            reasons.push(`${which} finished generation ${next - 1}`);
         }
         if (node.waiting_for.unplanned) {
-            reasons.push(`generation ${next} hasn't been planned yet`);
+            reasons.push(`the changes for generation ${next} haven't been decided yet`);
         }
         const action = node.status === "not_started" ? "start" : "grow";
         return reasons.length
@@ -315,25 +316,57 @@
         panel.innerHTML = html;
     }
 
+    // What a table cell says, so that states don't differ only by colour.
+    function cellText(status, node) {
+        switch (status) {
+            case "complete":
+                return "✓";
+            case "collecting":
+                return progress(node);
+            case "waiting":
+            case "not_started":
+                return "waits";
+            case "final":
+                return "end";
+            case "failed":
+                return "failed";
+            default:
+                return "";
+        }
+    }
+
+    function lifetime(vertex) {
+        const parts = [];
+        if (vertex.first_generation > 0) parts.push(`joined at ${vertex.first_generation}`);
+        if (vertex.last_generation !== null) parts.push(`left at ${vertex.last_generation}`);
+        return parts.join(", ");
+    }
+
     function renderTable() {
         const table = document.getElementById("graph-chain-table");
         const generations = [...Array(data.max_generation + 1).keys()];
-        let html = "<thead><tr><th>Vertex</th>";
+        let html = `<thead><tr><th rowspan="2">Vertex</th><th colspan="${generations.length}">Generation</th></tr><tr>`;
         generations.forEach((g) => {
             html += `<th class="${g === generation ? "current" : ""}">${g}</th>`;
         });
         html += "</tr></thead><tbody>";
         data.vertices.forEach((vertex) => {
-            html += `<tr><th>${vertex.id}</th>`;
+            html += `<tr><th>${vertex.id} <span class="text-muted fw-normal small">${lifetime(vertex)}</span></th>`;
             generations.forEach((g) => {
-                const classes = g === generation ? "current" : "";
+                const classes = [];
+                if (g === generation) classes.push("current");
+                if (g === generation && vertex.id === selectedVertex) classes.push("selected");
                 if (!appliesAt(vertex, g)) {
-                    html += `<td class="${classes}"></td>`;
+                    classes.push("outside");
+                    html += `<td class="${classes.join(" ")}" title="Not in the network">·</td>`;
                     return;
                 }
-                const node = nodeAt(vertex.id, g);
-                const status = STATUS[statusAt(vertex, g)];
-                html += `<td class="${classes}" data-vertex="${vertex.id}" data-generation="${g}" title="${escapeHtml(status.label)}" style="background:${status.color};color:${status.text}">${escapeHtml(progress(node))}</td>`;
+                const key = statusAt(vertex, g);
+                const status = STATUS[key];
+                html +=
+                    `<td class="${classes.join(" ")}" data-vertex="${vertex.id}" data-generation="${g}"` +
+                    ` title="${escapeHtml(status.label)}" style="background:${status.color};color:${status.text}">` +
+                    `${escapeHtml(cellText(key, nodeAt(vertex.id, g)))}</td>`;
             });
             html += "</tr>";
         });

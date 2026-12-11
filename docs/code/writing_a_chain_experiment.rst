@@ -246,7 +246,8 @@ ID>** in the dashboard. Its slider moves through the generations, drawing the
 network as it was at each, coloured by each vertex's state there: collecting
 trials, waiting to grow, complete, final or failed. Clicking a vertex shows
 its content and trials, and, if it is waiting, which incoming vertices it is
-waiting for or whether the next generation still needs planning. The table
+waiting for, or whether ``plan_generation`` still has to decide the next
+generation's changes. The table
 under the graph shows every vertex at every generation, so a stalled vertex
 shows up as a row that stops changing. Override ``dashboard_summary`` on the
 node class to change how a node's content is described there. Other trial
