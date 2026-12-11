@@ -11,9 +11,9 @@ whose estimate strayed furthest from the group's mean ends, and a newcomer
 lineage starts. The newcomer has no estimate of its own and learns from two
 randomly chosen lineages.
 
-The choice depends on the whole previous generation, so the trial maker sets
-`wait_for_previous_generation=True`. No lineage starts a generation until
-every lineage has finished the one before. Then `plan_generation` reads the
+The choice depends on the whole previous generation. Because the trial maker
+overrides `plan_generation`, no lineage starts a generation until every
+lineage has finished the one before. Then `plan_generation` reads the
 answers with `get_nodes` and returns the change, giving the newcomer no
 starting estimate with `"seed": None`. The `GraphChainGeneration` table in the export
 records each generation's change.

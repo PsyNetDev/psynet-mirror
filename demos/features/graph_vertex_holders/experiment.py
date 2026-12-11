@@ -12,8 +12,7 @@ from psynet.trial.graph import (
     GraphChainNode,
     GraphChainPopulation,
     GraphChainTrial,
-    GraphChainTrialMaker,
-    VertexHolders,
+    HeldGraphChainTrialMaker,
     undirected_edges,
 )
 
@@ -69,7 +68,7 @@ class Exp(psynet.experiment.Experiment):
             time_estimate=5,
         ),
         SimpleGrouper(group_type="society", initial_group_size=GROUP_SIZE),
-        GraphChainTrialMaker(
+        HeldGraphChainTrialMaker(
             id_="estimates",
             node_class=EstimateNode,
             trial_class=EstimateTrial,
@@ -78,7 +77,6 @@ class Exp(psynet.experiment.Experiment):
             check_performance_every_trial=False,
             n_generations=N_GENERATIONS,
             sync_group_type="society",
-            vertex_holders=VertexHolders(),
         ),
         InfoPage("You finished the experiment!", time_estimate=0),
     )

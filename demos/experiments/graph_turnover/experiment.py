@@ -129,7 +129,6 @@ class Exp(psynet.experiment.Experiment):
             recruit_mode="n_trials",
             n_generations=N_GENERATIONS,
             wait_for_networks=True,
-            wait_for_previous_generation=True,
         ),
         InfoPage("You finished the experiment!", time_estimate=0),
     )

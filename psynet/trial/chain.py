@@ -616,20 +616,6 @@ class ChainNetwork(TrialNetwork):
         else:
             return self.head.degree
 
-    # @property
-    # def head(self):
-    #     return self.get_node_with_degree(self.degree)
-
-    def get_node_with_degree(self, degree):
-        nodes = [n for n in self.alive_nodes if n.degree == degree]
-        nodes.sort(key=lambda n: n.id)
-
-        first_node = nodes[0]
-        other_nodes = nodes[1:]
-        for node in other_nodes:
-            node.fail(reason=f"duplicate_node_at_degree_{node.degree}")
-        return first_node
-
     def add_node(self, node):
         previous_head = self.head
         node.set_network(self)

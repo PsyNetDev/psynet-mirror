@@ -1,7 +1,7 @@
 # README
 
-A `GraphChainTrialMaker` run with the same people throughout, using
-`vertex_holders=VertexHolders()`. Groups of three each get their own copy of a four-person
+A graph chain run with the same people throughout, using
+`HeldGraphChainTrialMaker`. Groups of three each get their own copy of a four-person
 ring, and each member holds one vertex for the whole game. Every round, each
 member sees their own last estimate and their neighbours', and gives a new
 one. Once the whole group has answered, every vertex grows at once.
