@@ -144,7 +144,8 @@ class Exp(psynet.experiment.Experiment):
             "frame_slider",
             prompt="This is an example of a frame slider that cycles through the frames of one single video.",
             control=FrameSliderControl(
-                url="https://psynet.s3.amazonaws.com/video-slider.mp4",
+                # This fast-start H.264 (4:2:0) encode seeks reliably in WebKit.
+                url="/static/video/frame-slider.mp4",
                 file_type="mp4",
                 width="400px",
                 height="400px",
