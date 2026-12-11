@@ -271,6 +271,41 @@ The ``features/graph_network_changes`` demo grows and shrinks a grid on a
 fixed schedule. The ``experiments/graph_turnover`` demo ends the most
 deviant lineage each generation and starts a newcomer.
 
+When a chain stands for a place that people move between (see
+:ref:`transmission_networks_movement`), PsyNet needs no extra option. Keep
+the chains linked to the participant's last one in
+:meth:`~psynet.trial.chain.ChainTrialMaker.custom_chain_filter`, and pick
+among them in :meth:`~psynet.trial.chain.ChainTrialMaker.select_chain`,
+for example from a "Where next?" page in the participant's last trial. The
+participant waits if no linked chain is free. This filter lets people move
+along an edge in either direction:
+
+.. code-block:: python
+
+    class ForageTrialMaker(GraphChainTrialMaker):
+        def custom_chain_filter(self, chains, participant, experiment):
+            trials = self.get_participant_trials(participant)
+            if not trials:
+                return chains
+            here = trials[-1].node
+            linked = {
+                *here.network.get_incoming_vertex_ids(here.degree),
+                *here.network.get_outgoing_vertex_ids(here.degree + 1),
+            }
+            return [chain for chain in chains if chain.vertex_id in linked]
+
+        def select_chain(self, chains, participant, experiment):
+            trials = self.get_participant_trials(participant)
+            if not trials:
+                return chains[0]
+            choice = trials[-1].answer["move"]
+            return next((c for c in chains if c.vertex_id == choice), chains[0])
+
+Pass ``allow_revisiting_networks_in_across_chains=True`` if people may
+return to a place. Keep what a person carries with them, such as what they
+remember, in their own participant variables, and show it in the trial next
+to the place's content.
+
 .. _gibbs_participant_groups:
 
 Writing a Gibbs Sampling with People experiment

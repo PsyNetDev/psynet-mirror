@@ -242,6 +242,8 @@ neighbours while the game runs, have no generations. They aren't social
 transmission networks, but a live game can still limit what each player sees
 to their neighbours in a network of your choosing (see :doc:`live_games`).
 
+.. _transmission_networks_movement:
+
 People moving between places
 ----------------------------
 
