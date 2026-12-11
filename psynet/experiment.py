@@ -368,7 +368,7 @@ _PARTICIPANT_ACTIVITY_REDIS_KEY = "psynet:last_participant_activity"
 _BARRIER_WORK_REDIS_KEY = "psynet:clock_feature:barriers"
 _FAST_FINALIZE_REDIS_KEY = "psynet:fast_finalize"
 _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS = 10.0
-_PARTICIPANT_ACTIVITY_WRITE_TIMEOUT_SECONDS = 0.1
+_CLOCK_HINT_WRITE_TIMEOUT_SECONDS = 0.1
 _CLOCK_IDLE_THRESHOLD_SECONDS = 300.0
 _CLOCK_IDLE_POLL_INTERVAL_SECONDS = 30.0
 _CLOCK_FEATURE_PROBE_INTERVAL_SECONDS = 2.0
@@ -418,13 +418,11 @@ def _clock_redis_get(key, label):
 
 
 def _clock_redis_set(key, value, label, **kwargs):
-    """Write a Redis key, logging a warning and returning ``False`` on failure."""
+    """Write a best-effort clock hint without waiting on the shared Redis pool."""
     try:
-        db.redis_conn.set(key, value, **kwargs)
-        return True
+        _clock_hint_client(db.redis_conn).set(key, value, **kwargs)
     except Exception:
         logger.warning("Could not write %s in Redis.", label, exc_info=True)
-        return False
 
 
 def _seconds_since(action):
@@ -453,8 +451,8 @@ def _is_participant_activity_path(path):
 
 
 @lru_cache(maxsize=1)
-def _activity_redis_client(shared_client):
-    """Keep optional activity writes out of Dallinger's waiting connection pool."""
+def _clock_hint_client(shared_client):
+    """Keep optional writes from requests and callbacks off Dallinger's waiting pool."""
     from redis import ConnectionPool, Redis
     from redis.backoff import NoBackoff
     from redis.retry import Retry
@@ -462,13 +460,13 @@ def _activity_redis_client(shared_client):
     shared_pool = shared_client.connection_pool
     options = {
         **shared_pool.connection_kwargs,
-        "socket_connect_timeout": _PARTICIPANT_ACTIVITY_WRITE_TIMEOUT_SECONDS,
-        "socket_timeout": _PARTICIPANT_ACTIVITY_WRITE_TIMEOUT_SECONDS,
+        "socket_connect_timeout": _CLOCK_HINT_WRITE_TIMEOUT_SECONDS,
+        "socket_timeout": _CLOCK_HINT_WRITE_TIMEOUT_SECONDS,
         "retry": Retry(NoBackoff(), 0),
     }
     return Redis.from_pool(
         ConnectionPool(
-            connection_class=shared_pool.connection_class, max_connections=1, **options
+            connection_class=shared_pool.connection_class, max_connections=4, **options
         )
     )
 
@@ -479,14 +477,11 @@ def _record_participant_activity(force=False):
         "activity", _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS, force
     ):
         return
-    try:
-        _activity_redis_client(db.redis_conn).set(
-            _PARTICIPANT_ACTIVITY_REDIS_KEY, str(time.time())
-        )
-    except Exception:
-        logger.warning(
-            "Could not write participant activity timestamp in Redis.", exc_info=True
-        )
+    _clock_redis_set(
+        _PARTICIPANT_ACTIVITY_REDIS_KEY,
+        str(time.time()),
+        "participant activity timestamp",
+    )
 
 
 def _has_running_live_games():

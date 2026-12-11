@@ -11,6 +11,7 @@ from flask import Flask
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from psynet.experiment import (
+    _BARRIER_WORK_REDIS_KEY,
     _CLOCK_FEATURE_IDLE_PROBE_INTERVAL_SECONDS,
     _CLOCK_FEATURE_PROBE_INTERVAL_SECONDS,
     _CLOCK_IDLE_POLL_INTERVAL_SECONDS,
@@ -25,9 +26,11 @@ from psynet.experiment import (
     _has_active_sync_groups,
     _is_clock_idle,
     _is_participant_activity_path,
+    _open_fast_finalize_window,
     _record_participant_activity,
     _reset_clock_poller_state,
     _should_run_clock_poller,
+    _signal_clock_barrier_arrival,
 )
 from psynet.page import InfoPage
 from psynet.pytest_psynet import path_to_test_experiment
@@ -94,7 +97,7 @@ def reset_clock_state():
 def fake_redis(monkeypatch):
     redis = _FakeRedis()
     monkeypatch.setattr("psynet.experiment.db.redis_conn", redis)
-    monkeypatch.setattr("psynet.experiment._activity_redis_client", lambda _: redis)
+    monkeypatch.setattr("psynet.experiment._clock_hint_client", lambda _: redis)
     return redis
 
 
@@ -338,9 +341,14 @@ def test_activity_writes_are_throttled_and_rate_limited_during_outages(
     assert float(fake_redis.store[_PARTICIPANT_ACTIVITY_REDIS_KEY]) == clock.wall
 
 
-def test_asset_request_records_activity_without_a_shared_pool_connection(monkeypatch):
+def test_clock_hints_do_not_require_a_shared_pool_connection(monkeypatch):
     observer = db.redis_conn
-    observer.delete(_PARTICIPANT_ACTIVITY_REDIS_KEY)
+    keys = (
+        _PARTICIPANT_ACTIVITY_REDIS_KEY,
+        _BARRIER_WORK_REDIS_KEY,
+        _FAST_FINALIZE_REDIS_KEY,
+    )
+    observer.delete(*keys)
     monkeypatch.setattr(redis_utils, "MAX_CONNECTIONS", 1)
     monkeypatch.setattr(redis_utils, "CONNECTION_TIMEOUT_SECS", 0)
     app = Flask(__name__)
@@ -354,10 +362,12 @@ def test_asset_request_records_activity_without_a_shared_pool_connection(monkeyp
         try:
             response = app.test_client().get("/asset/test")
             assert response.get_data() == b"asset"
-            assert observer.get(_PARTICIPANT_ACTIVITY_REDIS_KEY) is not None
+            _signal_clock_barrier_arrival()
+            _open_fast_finalize_window()
+            assert observer.exists(*keys) == len(keys)
         finally:
             pool.release(held)
-            observer.delete(_PARTICIPANT_ACTIVITY_REDIS_KEY)
+            observer.delete(*keys)
 
 
 def test_participant_websocket_frames_record_activity(fake_redis, monkeypatch):
