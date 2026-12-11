@@ -2013,8 +2013,15 @@ class SeatedGraphNode(GrowthQueryGraphNode):
 
 class SeatedGraphTrialMaker(GrowthQueryGraphTrialMaker):
     def plan_generation(self, experiment, population, generation):
+        self.outputs_seen[generation] = self.get_outputs(generation - 1, population)
         if generation == 2:
             return {"add_vertices": [9], "add_edges": [{"origin": 0, "target": 9}]}
+
+
+def test_graph_outputs_need_a_finished_generation():
+    trial_maker = make_graph_trial_maker({"vertices": [0], "edges": []})
+    with pytest.raises(RuntimeError, match="wait_for_previous_generation"):
+        trial_maker.get_outputs(0)
 
 
 def test_seated_graph_needs_content_without_responses():
@@ -2033,7 +2040,7 @@ def test_seated_graph_needs_content_without_responses():
 
 
 def seated_trial_maker(seats=Seats(), **kwargs):
-    return SeatedGraphTrialMaker(
+    trial_maker = SeatedGraphTrialMaker(
         **{
             "id_": "seated",
             "node_class": SeatedGraphNode,
@@ -2050,6 +2057,8 @@ def seated_trial_maker(seats=Seats(), **kwargs):
             **kwargs,
         }
     )
+    trial_maker.outputs_seen = {}
+    return trial_maker
 
 
 def seated_group(members):
@@ -2093,7 +2102,8 @@ def seated_node(generation, vertex_id):
 def test_seated_graph_rounds(db_session):
     trial_maker = seated_trial_maker(
         # A ring with one vertex per member of the group.
-        network_structure=lambda group: {
+        network_structure=lambda group, population_number: {
+            "label": f"population {population_number}",
             "vertices": list(range(len(group.participants))),
             "edges": undirected_edges([(0, 1), (1, 2), (2, 0)]),
         },
@@ -2112,6 +2122,9 @@ def test_seated_graph_rounds(db_session):
     assert node(0, 1).output_without_responses
     assert node(1, 1).own_content == "kept"
     assert node(1, 0).own_content == a.id
+    assert node(1, 0).population_label == "population 0"
+    # The plan for each round sees what the round before produced.
+    assert trial_maker.outputs_seen[1] == {0: a.id, 1: "kept", 2: c.id}
 
     # b has left: vertex 1 leaves with them, and the plan adds vertex 9.
     assert play([a, c]) == {a: 0, c: 2}
@@ -2120,6 +2133,7 @@ def test_seated_graph_rounds(db_session):
         trial_maker_id="seated", generation=2
     )
     assert generation.change["remove_vertices"] == [1]
+    assert trial_maker.outputs_seen[2] == {0: a.id, 1: b.id, 2: c.id}
     assert node(2, 9).incoming_contents == {0: a.id}
 
     assert play([a, c]) == {}

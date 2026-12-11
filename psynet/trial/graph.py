@@ -53,6 +53,7 @@ from ..field import PythonObject
 from ..sync import LateAction, SyncGroupRound, _execute_advisory_xact_lock
 from ..utils import (
     NoArgumentProvided,
+    call_function_with_context,
     get_logger,
     is_method_overridden,
     warn_from_caller,
@@ -830,9 +831,12 @@ class GraphChainTrialMaker(ChainTrialMaker):
         This is the structure at generation 0. To change it later, override
         :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`.
 
-        With ``seats``, pass one structure, or a function that takes the sync
-        group and returns one, which is called when the group first reaches
-        the trial maker.
+        With ``seats``, pass one structure, or a function that returns one,
+        which is called when a group first reaches the trial maker. The
+        function can take ``group``, the sync group, and
+        ``population_number``, the number its population will get, counting
+        from 0, for example to alternate conditions with
+        ``CONDITIONS[population_number % 2]``.
 
     propagate_failure
         Deprecated and ignored. A trial that fails before its node's output
@@ -1313,6 +1317,50 @@ class GraphChainTrialMaker(ChainTrialMaker):
         )
         return {node.vertex_id: node for node in nodes}
 
+    def get_outputs(self, generation: int, population: Optional[int] = None) -> dict:
+        """
+        Return what a population's nodes at ``generation`` produced, by vertex ID.
+
+        Each output is what the next nodes are made from: the node's
+        :meth:`~GraphChainNode.summarize_trials`, or, with :class:`Seats`,
+        its :meth:`~GraphChainNode.content_without_responses` if nobody
+        answered. Inside :meth:`plan_generation`,
+        ``get_outputs(generation - 1, population)`` gives the previous
+        generation's outputs, so that a change can depend on them. An output
+        is computed once and stored, so the nodes made from it get the same
+        one.
+
+        It needs the whole generation to have finished, so it works with
+        :class:`Seats` or ``wait_for_previous_generation=True``.
+
+        Parameters
+        ----------
+        generation :
+            The generation (node degree).
+
+        population :
+            The population, as a :class:`GraphChainPopulation` or its
+            number, which can be left out when there is only one.
+
+        Returns
+        -------
+        dict
+            The outputs of the non-failed nodes at ``generation``, by vertex ID.
+        """
+        if self.seats is None and not self.wait_for_previous_generation:
+            raise RuntimeError(
+                f"Trial maker {self.id!r}: get_outputs needs the whole "
+                "generation to have finished, so pass seats=Seats() or "
+                "wait_for_previous_generation=True."
+            )
+        from ..experiment import get_experiment
+
+        experiment = get_experiment()
+        return {
+            vertex_id: node.create_seed(experiment, None, seated=self.seats is not None)
+            for vertex_id, node in self.get_nodes(generation, population).items()
+        }
+
     def _candidate_query(self, participant, experiment, *, focused=True):
         query = super()._candidate_query(participant, experiment, focused=focused)
         participated = participant.module_state.participated_networks
@@ -1372,8 +1420,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
         population :
             The population, a :class:`GraphChainPopulation`. Its ``label``
-            says which condition it belongs to, and ``get_nodes`` and
-            ``get_network_structure`` accept it.
+            says which condition it belongs to, and :meth:`get_outputs`,
+            :meth:`get_nodes` and :meth:`get_network_structure` accept it.
 
         generation :
             The generation about to start.
@@ -1793,14 +1841,14 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 GraphChainPopulation.trial_maker_id == self.id
             )
         )
+        number = 0 if last is None else last + 1
         structure = self.network_structure
         if callable(structure):
-            structure = structure(group)
+            structure = call_function_with_context(
+                structure, group=group, population_number=number
+            )
         population = self._create_population(
-            experiment,
-            0 if last is None else last + 1,
-            structure,
-            sync_group_id=group.id,
+            experiment, number, structure, sync_group_id=group.id
         )
         db.session.flush()
         return population

@@ -255,12 +255,14 @@ it, so ``plan_generation`` may run while other vertices are still finishing
 the previous one. If the change depends on the previous generation's answers,
 pass ``wait_for_previous_generation=True``: then no vertex starts a
 generation until every vertex has finished the one before.
-:meth:`~psynet.trial.graph.GraphChainTrialMaker.get_nodes` returns the nodes
-at a given generation by vertex ID, so
-``self.get_nodes(generation - 1, population)`` gives the previous
-generation's answers.
+:meth:`~psynet.trial.graph.GraphChainTrialMaker.get_outputs` then returns
+what each node of a generation produced, by vertex ID, so
+``self.get_outputs(generation - 1, population)`` gives the previous
+generation's outputs: what its nodes' ``summarize_trials`` made of their
+answers. :meth:`~psynet.trial.graph.GraphChainTrialMaker.get_nodes` returns
+the nodes themselves, and
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.get_network_structure`
-returns the structure at a given generation. Both can leave out
+the structure at a given generation. All three can leave out
 ``population`` when there is only one. The
 :class:`~psynet.trial.graph.GraphChainVertex`,
 :class:`~psynet.trial.graph.GraphChainEdge` and
@@ -314,14 +316,17 @@ The same people throughout
 Pass ``seats=Seats()`` and a ``sync_group_type`` to run the network with the
 same people throughout (see :ref:`concept_transmission_networks`). Each
 group that reaches the trial maker gets its own population, built from
-``network_structure``, which can also be a function of the group, so that
-the network fits whoever turned up:
+``network_structure``. It can also be a function that takes ``group`` or
+``population_number``, the number the group's population will get,
+counting from 0, so that the network fits whoever turned up, or so that
+groups alternate between conditions:
 
 .. code-block:: python
 
-    def ring(group):
+    def ring(group, population_number):
         n = len(group.participants)
         return {
+            "label": ["fixed", "changing"][population_number % 2],
             "vertices": list(range(n)),
             "edges": undirected_edges([(i, (i + 1) % n) for i in range(n)]),
         }
