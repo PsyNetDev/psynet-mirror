@@ -8,8 +8,9 @@ it, so a vertex can only grow once all of its incoming neighbours have
 finished the previous generation.
 
 A trial maker can run several independent populations, one per structure in
-``network_structure``. Every vertex, edge, planned generation, network and
-node records its ``population``, and every query that follows edges or
+``network_structure``, each recorded in :class:`GraphChainPopulation` with its
+optional label. Every vertex, edge, planned generation, network and node
+records its population's number as ``population``, and every query that follows edges or
 looks up a vertex's chain matches on it, so populations never exchange
 content and vertex IDs are only unique within one.
 
@@ -55,6 +56,45 @@ from ..utils import (
 from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
 
 logger = get_logger()
+
+
+@register_table
+class GraphChainPopulation(SQLBase, SQLMixin):
+    """
+    Stores the independent populations of a graph chain trial maker.
+
+    There is one row per structure in the trial maker's ``network_structure``.
+    ``number`` counts from 0 in list order and is what the other graph tables,
+    networks and nodes store as ``population``. ``label`` is the structure's
+    optional ``"label"``, which several populations can share, for example
+    the condition they belong to. ``structure`` is the structure at
+    generation 0.
+    """
+
+    __tablename__ = "graph_chain_population"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    trial_maker_id = Column(String, index=True)
+    number = Column(Integer)
+    label = Column(String)
+    structure = Column(PythonObject)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "trial_maker_id",
+            "number",
+            name="unique_graph_chain_population",
+        ),
+    )
+
+
+def _population_label(trial_maker_id, number):
+    return db.session.scalar(
+        select(GraphChainPopulation.label).where(
+            GraphChainPopulation.trial_maker_id == trial_maker_id,
+            GraphChainPopulation.number == number,
+        )
+    )
 
 
 @register_table
@@ -332,6 +372,11 @@ class GraphChainNetwork(ChainNetwork):
         ]
 
     @property
+    def population_label(self):
+        """The label of this chain's population, from its structure's ``"label"``."""
+        return _population_label(self.trial_maker_id, self.population)
+
+    @property
     def incoming_vertex_ids(self):
         """The vertices that fed this vertex's current head."""
         return self.get_incoming_vertex_ids(self.degree)
@@ -546,6 +591,11 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         return self.output
 
     @property
+    def population_label(self):
+        """The label of this node's population, from its structure's ``"label"``."""
+        return _population_label(self.trial_maker_id, self.population)
+
+    @property
     def incoming_vertex_ids(self):
         """The vertices whose nodes at the previous generation fed this node."""
         if self.network is None:
@@ -605,8 +655,13 @@ class GraphChainTrialMaker(ChainTrialMaker):
         A list of such dictionaries runs one independent population per
         dictionary, numbered from 0 in list order. Populations never exchange
         content, and vertex IDs only need to be unique within a population.
-        For example, ``[CENTRALIZED] * 10 + [DECENTRALIZED] * 10`` compares
-        two networks with ten populations each.
+        An optional ``"label"`` key names the population's condition, and
+        several populations can share it. For example, with
+        ``CENTRALIZED = {"label": "centralized", ...}`` and a similar
+        ``DECENTRALIZED``, ``[CENTRALIZED] * 10 + [DECENTRALIZED] * 10``
+        compares two networks with ten populations each. The
+        :class:`GraphChainPopulation` table records each population's number,
+        label and starting structure.
 
         This is the structure at generation 0. To change it later, override
         :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`.
@@ -758,8 +813,19 @@ class GraphChainTrialMaker(ChainTrialMaker):
         """How many independent populations the trial maker runs."""
         return len(self.network_structures)
 
+    @property
+    def populations(self) -> list:
+        """The trial maker's :class:`GraphChainPopulation` rows, in order."""
+        return (
+            GraphChainPopulation.query.filter_by(trial_maker_id=self.id)
+            .order_by(GraphChainPopulation.number)
+            .all()
+        )
+
     def _population(self, population):
-        """Return ``population``, defaulting to the only one when there is one."""
+        """Return a population's number, given it or its row, defaulting to the only one."""
+        if isinstance(population, GraphChainPopulation):
+            return population.number
         if population is None:
             if self.n_populations > 1:
                 raise ValueError(
@@ -778,6 +844,14 @@ class GraphChainTrialMaker(ChainTrialMaker):
         if GraphChainVertex.query.filter_by(trial_maker_id=self.id).count() > 0:
             return
         for population, network_structure in enumerate(self.network_structures):
+            db.session.add(
+                GraphChainPopulation(
+                    trial_maker_id=self.id,
+                    number=population,
+                    label=network_structure.get("label"),
+                    structure=network_structure,
+                )
+            )
             blocks = network_structure.get("blocks", dict())
             groups = network_structure.get("participant_groups", dict())
             self.create_graph_topology(network_structure, blocks, groups, population)
@@ -873,7 +947,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
             The generation (node degree) to describe.
 
         population :
-            The population, which can be left out when there is only one.
+            The population, as a :class:`GraphChainPopulation` or its
+            number, which can be left out when there is only one.
 
         Returns
         -------
@@ -923,7 +998,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
             The generation (node degree).
 
         population :
-            The population, which can be left out when there is only one.
+            The population, as a :class:`GraphChainPopulation` or its
+            number, which can be left out when there is only one.
 
         Returns
         -------
@@ -959,7 +1035,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         return query
 
     def plan_generation(
-        self, experiment, population: int, generation: int
+        self, experiment, population: "GraphChainPopulation", generation: int
     ) -> Optional[dict]:
         """
         Optionally change a population's network structure from ``generation`` onwards.
@@ -1000,8 +1076,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
             The experiment object.
 
         population :
-            The population, numbered from 0 in the order of
-            ``network_structure``.
+            The population, a :class:`GraphChainPopulation`. Its ``label``
+            says which condition it belongs to, and ``get_nodes`` and
+            ``get_network_structure`` accept it.
 
         generation :
             The generation about to start.
@@ -1043,10 +1120,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
         """Plan each population's next generation when it is due, then start any added vertices that are ready."""
         if not self.plans_generations:
             return
-        for population in range(self.n_populations):
-            generation = self._next_unplanned_generation(population)
+        for population in self.populations:
+            generation = self._next_unplanned_generation(population.number)
             if generation is not None and self._generation_is_due(
-                population, generation
+                population.number, generation
             ):
                 self._plan_generation(experiment, population, generation)
         self._start_added_vertices(experiment)
@@ -1118,11 +1195,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
     def _plan_generation(self, experiment, population, generation):
         change = self.plan_generation(experiment, population, generation) or {}
-        self._apply_network_structure_change(population, generation, change)
+        self._apply_network_structure_change(population.number, generation, change)
         db.session.add(
             GraphChainGeneration(
                 trial_maker_id=self.id,
-                population=population,
+                population=population.number,
                 generation=generation,
                 change=change,
             )
@@ -1132,7 +1209,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             "Trial maker %r planned generation %i of population %i (change: %r).",
             self.id,
             generation,
-            population,
+            population.number,
             change,
         )
 

@@ -1076,7 +1076,7 @@ def test_graph_failed_source_chain_does_not_block_its_targets(db_session, partic
 
 class PopulationsTrialMaker(GrowthQueryGraphTrialMaker):
     def plan_generation(self, experiment, population, generation):
-        self.planned.append((population, generation))
+        self.planned.append((population.label, generation))
 
 
 @pytest.mark.parametrize(
@@ -1086,7 +1086,8 @@ class PopulationsTrialMaker(GrowthQueryGraphTrialMaker):
 def test_graph_populations_grow_and_plan_independently(db_session, participant):
     structure = {"vertices": [1, 2], "edges": [{"origin": 1, "target": 2}]}
     trial_maker = make_graph_trial_maker(
-        [structure, structure], maker_class=PopulationsTrialMaker
+        [{**structure, "label": "a"}, {**structure, "label": "b"}],
+        maker_class=PopulationsTrialMaker,
     )
     trial_maker.planned = []
     trial_maker.create_networks_across(get_experiment())
@@ -1105,11 +1106,12 @@ def test_graph_populations_grow_and_plan_independently(db_session, participant):
 
     poll_growth(trial_maker)
 
-    assert trial_maker.planned == [(0, 1)]
+    assert trial_maker.planned == [("a", 1)]
     assert networks[(1, 2)].head.degree == 0
+    assert networks[(1, 2)].head.population_label == "b"
     assert networks[(0, 2)].head.incoming_contents == {1: "population 0, vertex 1"}
     assert set(trial_maker.get_nodes(1, population=0)) == {1, 2}
-    assert trial_maker.get_nodes(1, population=1) == {}
+    assert trial_maker.get_nodes(1, population=trial_maker.populations[1]) == {}
     with pytest.raises(ValueError, match="say which with population="):
         trial_maker.get_nodes(1)
 
