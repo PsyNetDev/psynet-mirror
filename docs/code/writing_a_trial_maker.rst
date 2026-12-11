@@ -574,6 +574,71 @@ database view while the experiment runs, and query them in code:
 :func:`psynet.experiment.get_trial_maker` returns a trial maker by its
 ``id_``.
 
+.. _trial_maker_dashboard_pages:
+
+A dashboard page for a trial maker
+----------------------------------
+
+A trial maker can add its own page to the dashboard's Monitor menu, for
+example to follow how many ratings each stimulus has while the experiment
+runs. Set :attr:`~psynet.trial.main.TrialMaker.dashboard_page_title`, return
+the page's data from :meth:`~psynet.trial.main.TrialMaker.dashboard_data`,
+and render a template in :meth:`~psynet.trial.main.TrialMaker.dashboard_page`
+with :meth:`~psynet.trial.main.TrialMaker.render_dashboard_template`:
+
+.. code-block:: python
+
+    class RatingTrialMaker(StaticTrialMaker):
+        dashboard_page_title = "Ratings"
+
+        def dashboard_data(self):
+            trials = RatingTrial.query.filter_by(
+                trial_maker_id=self.id, finalized=True, failed=False
+            )
+            ratings = {}
+            for trial in trials:
+                ratings.setdefault(trial.node.definition["name"], []).append(trial.answer)
+            return {
+                "stimuli": [
+                    {"name": name, "n": len(values), "mean": sum(values) / len(values)}
+                    for name, values in sorted(ratings.items())
+                ]
+            }
+
+        def dashboard_page(self):
+            return self.render_dashboard_template("ratings_dashboard.html")
+
+The menu then lists **Ratings: <trial maker id>** for each trial maker of
+this class. Put the template in the experiment's ``templates`` directory. It
+extends ``psynet_dashboard.html`` for the dashboard's menu and styling, and
+receives ``title``, ``data`` and ``data_url``, from which the page can fetch
+fresh data:
+
+.. code-block:: html+jinja
+
+    {% extends "psynet_dashboard.html" %}
+    {% block body %}
+        <h1>{{ title }}</h1>
+        <table class="table table-sm w-auto" id="ratings"></table>
+    {% endblock %}
+    {% block scripts %}
+        {{ super() }}
+        <script>
+            function show(data) {
+                document.getElementById("ratings").innerHTML =
+                    "<tr><th>Stimulus</th><th>Ratings</th><th>Mean</th></tr>" +
+                    data.stimuli
+                        .map((s) => `<tr><td>${s.name}</td><td>${s.n}</td><td>${s.mean.toFixed(2)}</td></tr>`)
+                        .join("");
+            }
+            show({{ data | tojson }});
+            setInterval(async () => show(await (await fetch({{ data_url | tojson }})).json()), 5000);
+        </script>
+    {% endblock %}
+
+Both the page and its data need a dashboard login. Graph chain trial makers
+come with such a page; see :ref:`graph_chains`.
+
 .. seealso::
 
    :doc:`/reference/api/trial/static` and :doc:`/reference/api/trial/main` in

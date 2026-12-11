@@ -3,7 +3,8 @@
 :class:`~psynet.trial.graph.GraphChainTrialMaker` declares this page through
 the trial maker dashboard hooks
 (:attr:`~psynet.trial.main.TrialMaker.dashboard_page_title`), so it appears
-under the Monitor menu once per graph chain trial maker. The page loads
+under the Monitor menu once per graph chain trial maker. The page
+(``templates/dashboard_graph_chain.html``) loads
 :func:`graph_chain_dashboard_data` once per refresh, and the browser
 (``resources/scripts/dashboard_graph_chain.js``) draws any generation from
 it without asking the server again, so the data covers every generation.
@@ -15,7 +16,6 @@ shares its conditions with network growth; don't reimplement them here.
 """
 
 from dallinger.models import timenow
-from flask import render_template
 from sqlalchemy import func, select
 
 from psynet.data import db
@@ -23,19 +23,8 @@ from psynet.trial.graph import GraphChainEdge, GraphChainGeneration, GraphChainV
 from psynet.trial.main import Trial
 from psynet.utils import get_logger
 
-TEMPLATE_NAME = "dashboard_graph_chain.html"
 SUMMARY_LENGTH = 80
 logger = get_logger()
-
-
-def render_graph_chain_page(trial_maker):
-    """Render the page, embedding its first data so that it draws without waiting."""
-    return render_template(
-        TEMPLATE_NAME,
-        title=f"{trial_maker.dashboard_page_title}: {trial_maker.id}",
-        trial_maker_id=trial_maker.id,
-        data=graph_chain_dashboard_data(trial_maker),
-    )
 
 
 def graph_chain_dashboard_data(trial_maker):

@@ -258,23 +258,70 @@
         return nodes.length > 0 && nodes.every((n) => n.status === "final");
     }
 
+    // A head waits to start the next generation; an added vertex that
+    // hasn't started waits to start its own.
+    function nextGeneration(node) {
+        return node.status === "not_started" ? node.generation : node.generation + 1;
+    }
+
+    function vertexLink(vertexId, g) {
+        return `<a href="#" class="graph-chain-goto" data-vertex="${escapeHtml(vertexId)}" data-generation="${escapeHtml(g)}">${escapeHtml(vertexId)}</a>`;
+    }
+
+    function latestNodeUpTo(vertexId, g) {
+        let latest = null;
+        data.nodes.forEach((n) => {
+            if (n.vertex_id === vertexId && n.generation <= g && (latest === null || n.generation > latest.generation)) {
+                latest = n;
+            }
+        });
+        return latest;
+    }
+
+    // Follow waiting reasons back to the nodes that are still collecting trials.
+    function rootBlockers(node, seen = new Set()) {
+        const roots = [];
+        const g = nextGeneration(node) - 1;
+        node.waiting_for.incoming.forEach((vertexId) => {
+            const blocker = latestNodeUpTo(vertexId, g);
+            if (blocker === null || seen.has(blocker)) {
+                return;
+            }
+            seen.add(blocker);
+            if (blocker.status === "collecting") {
+                roots.push(blocker);
+            } else if (blocker.waiting_for) {
+                roots.push(...rootBlockers(blocker, seen));
+            }
+        });
+        return roots;
+    }
+
     function describeWaiting(node) {
-        // A head waits to start the next generation; an added vertex that
-        // hasn't started waits to start its own.
-        const next = node.status === "not_started" ? node.generation : node.generation + 1;
+        const next = nextGeneration(node);
         const reasons = [];
-        if (node.waiting_for.incoming.length) {
-            const incoming = node.waiting_for.incoming;
-            const which = incoming.length === 1 ? `incoming vertex ${incoming[0]} hasn't` : `incoming vertices ${incoming.join(", ")} haven't`;
+        const incoming = node.waiting_for.incoming;
+        if (incoming.length) {
+            const links = incoming.map((v) => vertexLink(v, next - 1)).join(", ");
+            const which = incoming.length === 1 ? `incoming vertex ${links} hasn't` : `incoming vertices ${links} haven't`;
             reasons.push(`${which} finished generation ${next - 1}`);
         }
         if (node.waiting_for.unplanned) {
             reasons.push(`the changes for generation ${next} haven't been decided yet`);
         }
         const action = node.status === "not_started" ? "start" : "grow";
-        return reasons.length
+        let html = reasons.length
             ? `Waiting to ${action} because ${reasons.join(" and ")}.`
             : `About to ${action} into generation ${next}.`;
+        const roots = rootBlockers(node);
+        const direct = roots.every((n) => incoming.includes(n.vertex_id) && n.generation === next - 1);
+        if (roots.length && !direct) {
+            const held = roots.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} at generation ${n.generation} (${progress(n)} done, ${n.n_pending_trials} in progress)`);
+            html += roots.length === 1
+                ? ` The holdup is ${held[0]}, which is still collecting trials.`
+                : ` The holdups are ${held.join(", ")}, which are still collecting trials.`;
+        }
+        return html;
     }
 
     function renderDetails() {
@@ -306,7 +353,7 @@
         });
         html += "</table>";
         if (node && node.waiting_for) {
-            html += `<p>${escapeHtml(describeWaiting(node))}</p>`;
+            html += `<p>${describeWaiting(node)}</p>`;
         }
         if (node && node.trials.length) {
             html += '<h3 class="h6">Trials</h3><table class="table table-sm">';
@@ -487,6 +534,14 @@
     });
     slider.addEventListener("input", () => setGeneration(Number(slider.value), true));
     liveSwitch.addEventListener("change", refresh);
+    document.getElementById("graph-chain-details").addEventListener("click", (event) => {
+        const link = event.target.closest("a.graph-chain-goto");
+        if (link) {
+            event.preventDefault();
+            selectedVertex = Number(link.dataset.vertex);
+            setGeneration(Number(link.dataset.generation), true);
+        }
+    });
     document.getElementById("graph-chain-table").addEventListener("click", (event) => {
         const cell = event.target.closest("td[data-vertex]");
         if (cell) {

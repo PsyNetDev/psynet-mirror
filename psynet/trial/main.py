@@ -2895,9 +2895,9 @@ class TrialMaker(Module):
         """
         Return the HTML of this trial maker's dashboard page.
 
-        Override together with :attr:`dashboard_page_title`. The page can
-        fetch :meth:`dashboard_data` from
-        ``/dashboard/trial_maker/data?trial_maker_id=<id>`` to refresh itself.
+        Override together with :attr:`dashboard_page_title`, usually by
+        returning :meth:`render_dashboard_template`. See
+        :ref:`trial_maker_dashboard_pages` for an example.
         """
         raise NotImplementedError(
             f"{type(self).__name__} sets dashboard_page_title, "
@@ -2905,8 +2905,52 @@ class TrialMaker(Module):
         )
 
     def dashboard_data(self) -> dict:
-        """Return JSON-serializable data for this trial maker's dashboard page."""
+        """
+        Return JSON-serializable data for this trial maker's dashboard page.
+
+        The page can fetch it again from the ``data_url`` that
+        :meth:`render_dashboard_template` provides, to refresh itself.
+        """
         raise NotImplementedError
+
+    def render_dashboard_template(self, template_name: str, **context) -> str:
+        """
+        Render a dashboard page template for :meth:`dashboard_page`.
+
+        The template should extend ``psynet_dashboard.html``, which provides
+        the dashboard's menu and styling. Templates are looked up in the
+        experiment's ``templates`` directory, then in PsyNet's.
+
+        Parameters
+        ----------
+        template_name
+            File name of the template.
+        **context
+            Further template variables. They can replace the defaults below.
+
+        Returns
+        -------
+        str
+            The page's HTML. The template receives ``title`` (the page
+            title), ``trial_maker_id``, ``data`` (the result of
+            :meth:`dashboard_data`, or ``None`` if it isn't implemented) and
+            ``data_url`` (where the page can fetch fresh data).
+        """
+        from flask import render_template, url_for
+
+        if "data" not in context:
+            try:
+                context["data"] = self.dashboard_data()
+            except NotImplementedError:
+                context["data"] = None
+        defaults = {
+            "title": f"{self.dashboard_page_title}: {self.id}",
+            "trial_maker_id": self.id,
+            "data_url": url_for(
+                "dashboard.dashboard_trial_maker_data", trial_maker_id=self.id
+            ),
+        }
+        return render_template(template_name, **{**defaults, **context})
 
     @property
     def n_trials_pending(self):

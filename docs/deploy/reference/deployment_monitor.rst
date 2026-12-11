@@ -32,7 +32,8 @@ Key features:
   :doc:`Error logging </deploy/reference/errors>`.
 - **Monitor > Graph: <trial maker>:** For each graph chain trial maker, the
   network at any generation, each vertex's state and trials, and why a
-  vertex is waiting; see :ref:`graph_chains`.
+  vertex is waiting; see :ref:`graph_chains`. Other trial makers can add
+  their own Monitor pages; see :ref:`trial_maker_dashboard_pages`.
 - **Monitor > Logger:** A live stream of log output.
 - **Monitor > Resources:** The server's CPU, memory and disk usage.
 - **Database:** Browse the database tables.

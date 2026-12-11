@@ -106,7 +106,7 @@
     <script>
         window.graphChainDashboard = {
             data: {{ data | tojson }},
-            dataUrl: {{ url_for("dashboard.dashboard_trial_maker_data", trial_maker_id=trial_maker_id) | tojson }},
+            dataUrl: {{ data_url | tojson }},
         };
     </script>
     <script src="/static/scripts/dashboard_graph_chain.js"></script>

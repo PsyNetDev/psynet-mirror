@@ -641,9 +641,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
     def dashboard_page(self):
         """Show the network at each generation, and why vertices are waiting."""
-        from ..dashboard.graph_chain import render_graph_chain_page
-
-        return render_graph_chain_page(self)
+        return self.render_dashboard_template("dashboard_graph_chain.html")
 
     def dashboard_data(self):
         """Return the topology and node states that the dashboard page draws."""
