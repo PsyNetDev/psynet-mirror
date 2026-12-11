@@ -20,7 +20,6 @@ from sqlalchemy import func, select
 
 from psynet.data import db
 from psynet.trial.graph import GraphChainEdge, GraphChainGeneration, GraphChainVertex
-from psynet.trial.main import Trial
 from psynet.utils import get_logger
 
 SUMMARY_LENGTH = 80
@@ -95,15 +94,9 @@ def graph_chain_dashboard_data(trial_maker):
 
 def _node_states(trial_maker):
     network_cls, node_cls = trial_maker.network_class, trial_maker.node_class
-    trial = Trial.__table__
     n_pending = (
-        select(func.count(trial.c.id))
-        .where(
-            trial.c.node_id == node_cls.id,
-            trial.c.failed.is_(False),
-            trial.c.finalized.is_(False),
-        )
-        .correlate_except(trial)
+        trial_maker._pending_trials_for_node(node_cls)
+        .with_only_columns(func.count())
         .scalar_subquery()
     )
     # Selecting whole node entities here would break the correlation of the

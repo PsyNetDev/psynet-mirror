@@ -2904,14 +2904,15 @@ class TrialMaker(Module):
             "so it must also override dashboard_page."
         )
 
-    def dashboard_data(self) -> dict:
+    def dashboard_data(self) -> Optional[dict]:
         """
         Return JSON-serializable data for this trial maker's dashboard page.
 
         The page can fetch it again from the ``data_url`` that
         :meth:`render_dashboard_template` provides, to refresh itself.
+        Returns ``None`` by default, meaning the page has no data.
         """
-        raise NotImplementedError
+        return None
 
     def render_dashboard_template(self, template_name: str, **context) -> str:
         """
@@ -2933,16 +2934,13 @@ class TrialMaker(Module):
         str
             The page's HTML. The template receives ``title`` (the page
             title), ``trial_maker_id``, ``data`` (the result of
-            :meth:`dashboard_data`, or ``None`` if it isn't implemented) and
-            ``data_url`` (where the page can fetch fresh data).
+            :meth:`dashboard_data`) and ``data_url`` (where the page can fetch
+            fresh data).
         """
         from flask import render_template, url_for
 
         if "data" not in context:
-            try:
-                context["data"] = self.dashboard_data()
-            except NotImplementedError:
-                context["data"] = None
+            context["data"] = self.dashboard_data()
         defaults = {
             "title": f"{self.dashboard_page_title}: {self.id}",
             "trial_maker_id": self.id,

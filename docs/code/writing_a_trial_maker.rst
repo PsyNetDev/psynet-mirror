@@ -625,11 +625,13 @@ fresh data:
         {{ super() }}
         <script>
             function show(data) {
-                document.getElementById("ratings").innerHTML =
-                    "<tr><th>Stimulus</th><th>Ratings</th><th>Mean</th></tr>" +
-                    data.stimuli
-                        .map((s) => `<tr><td>${s.name}</td><td>${s.n}</td><td>${s.mean.toFixed(2)}</td></tr>`)
-                        .join("");
+                const table = document.getElementById("ratings");
+                const rows = data.stimuli.map((s) => [s.name, s.n, s.mean.toFixed(2)]);
+                table.replaceChildren();
+                [["Stimulus", "Ratings", "Mean"], ...rows].forEach((row) => {
+                    const tr = table.insertRow();
+                    row.forEach((value) => (tr.insertCell().textContent = value));
+                });
             }
             show({{ data | tojson }});
             setInterval(async () => show(await (await fetch({{ data_url | tojson }})).json()), 5000);

@@ -3233,7 +3233,8 @@ class ChainTrialMaker(NetworkTrialMaker):
         )
 
     @staticmethod
-    def _has_pending_trials_for_node(node_cls):
+    def _pending_trials_for_node(node_cls):
+        """Select the IDs of the node's trials that are neither finalized nor failed."""
         trial_table = Trial.__table__
         return (
             select(trial_table.c.id)
@@ -3244,8 +3245,11 @@ class ChainTrialMaker(NetworkTrialMaker):
                 trial_table.c.finalized.is_(False),
             )
             .correlate_except(trial_table)
-            .exists()
         )
+
+    @staticmethod
+    def _has_pending_trials_for_node(node_cls):
+        return ChainTrialMaker._pending_trials_for_node(node_cls).exists()
 
     def local_head_ready_condition(self, node_cls=None):
         """

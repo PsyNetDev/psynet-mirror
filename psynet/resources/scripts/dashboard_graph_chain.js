@@ -32,6 +32,13 @@
         return item.first_generation <= g && (item.last_generation === null || g <= item.last_generation);
     }
 
+    // An edge stops being used at g, unless one of its vertices left the
+    // network, which already says so.
+    function edgeRemovedAt(edge, g) {
+        const vertex = (id) => data.vertices.find((v) => v.id === id);
+        return edge.last_generation === g - 1 && appliesAt(vertex(edge.origin), g) && appliesAt(vertex(edge.target), g);
+    }
+
     function nodeAt(vertexId, g) {
         return nodeIndex.get(`${vertexId}:${g}`) || null;
     }
@@ -108,7 +115,7 @@
                 bestRandomLayout();
             } else {
                 // Refine existing positions, so vertices already shown stay close to where they were.
-                cy.layout({ ...LAYOUT, animate: true, randomize: false }).run();
+                cy.layout({ ...LAYOUT, animate: true, randomize: false, fit: false }).run();
             }
         }
     }
@@ -190,7 +197,7 @@
             const shown = new Map();
             data.edges.forEach((edge) => {
                 const element = cy.getElementById(edgeId(edge));
-                const removed = edge.last_generation === g - 1;
+                const removed = edgeRemovedAt(edge, g);
                 const added = g > 0 && edge.first_generation === g;
                 const visible = appliesAt(edge, g) || removed;
                 element.toggleClass("inactive", !visible);
@@ -229,7 +236,7 @@
         const added = vertexIds(data.vertices.filter((v) => v.first_generation === g));
         const removed = vertexIds(data.vertices.filter((v) => v.last_generation === g));
         const addedEdges = data.edges.filter((e) => e.first_generation === g);
-        const removedEdges = data.edges.filter((e) => e.last_generation === g - 1);
+        const removedEdges = data.edges.filter((e) => edgeRemovedAt(e, g));
         // Edges out of an added vertex apply only once it has a node to send.
         const deferred = added.filter((v) => data.edges.some((e) => e.origin === v && e.first_generation === g + 1));
         const parts = [];
@@ -436,7 +443,7 @@
     let refreshing = false;
 
     async function refresh() {
-        if (!liveSwitch.checked || refreshing) {
+        if (document.hidden || refreshing) {
             return;
         }
         refreshing = true;

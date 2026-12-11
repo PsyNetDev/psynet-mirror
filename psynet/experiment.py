@@ -5714,9 +5714,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @login_required
     def dashboard_trial_maker_data():  # noqa F811
         trial_maker = _dashboard_trial_maker()
-        try:
-            data = trial_maker.dashboard_data()
-        except NotImplementedError:
+        data = trial_maker.dashboard_data()
+        if data is None:
             flask.abort(404, f"{trial_maker.id!r} has no dashboard data.")
         return jsonify(data)
 
