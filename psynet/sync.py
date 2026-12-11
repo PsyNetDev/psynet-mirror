@@ -3274,6 +3274,16 @@ class Grouper(Barrier):
         return random.choice(participants)
 
 
+def groupers_in_timeline(timeline):
+    """Yield each :class:`Grouper` in ``timeline`` once, in timeline order."""
+    seen = set()
+    for elt in timeline.all_elts:
+        barrier = (getattr(elt, "links", None) or {}).get("barrier")
+        if isinstance(barrier, Grouper) and barrier.id not in seen:
+            seen.add(barrier.id)
+            yield barrier
+
+
 class SimpleGrouper(Grouper):
     """
     A Simple Grouper waits until ``batch_size`` many participants are waiting,

@@ -77,7 +77,7 @@ class AverageTrial(GraphChainTrial):
 
 
 class GrowingGridTrialMaker(GraphChainTrialMaker):
-    def plan_generation(self, experiment, generation):
+    def plan_generation(self, experiment, population, generation):
         return CHANGES.get(generation)
 
 
@@ -104,7 +104,7 @@ class Exp(psynet.experiment.Experiment):
             check_performance_at_end=False,
             check_performance_every_trial=False,
             recruit_mode="n_trials",
-            max_nodes_per_chain=4,
+            n_generations=4,
             wait_for_networks=True,
         ),
         InfoPage("You finished the experiment!", time_estimate=0),

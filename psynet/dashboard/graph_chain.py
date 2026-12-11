@@ -6,8 +6,9 @@ the trial maker dashboard hooks
 under the Monitor menu once per graph chain trial maker. The page
 (``templates/dashboard_graph_chain.html``) loads
 :func:`graph_chain_dashboard_data` once per refresh, and the browser
-(``resources/scripts/dashboard_graph_chain.js``) draws any generation from
-it without asking the server again, so the data covers every generation.
+(``resources/scripts/dashboard_graph_chain.js``) draws any population and
+generation from it without asking the server again, so the data covers every
+population and generation.
 
 Node states are display rules derived here from stored state. Why a ready
 vertex can't grow comes from
@@ -28,37 +29,59 @@ logger = get_logger()
 
 def graph_chain_dashboard_data(trial_maker):
     """
-    Return the trial maker's topology and node states over all generations.
+    Return the trial maker's topology and node states over all populations and generations.
 
     Returns
     -------
     dict
-        ``vertices`` and ``edges`` with the generations they apply to,
-        ``planned_generations`` listing the generations that
-        :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation` has
-        decided, ``nodes`` with one entry per node (and per added vertex that
-        hasn't started) and ``max_generation``.
+        ``plans_generations``, whether generations wait for
+        :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`;
+        ``vertex_holders``, whether groups hold the vertices; and
+        ``populations``, one entry per population, with its ``number``,
+        ``label`` and ``sync_group_id``, its ``vertices`` and ``edges`` with
+        the generations they apply to, ``planned_generations``, ``nodes``
+        with one entry per node (and per added vertex that hasn't started)
+        and ``max_generation``.
     """
+    nodes = _node_states(trial_maker)
+    return {
+        "trial_maker_id": trial_maker.id,
+        "plans_generations": trial_maker.plans_generations
+        and trial_maker.vertex_holders is None,
+        "vertex_holders": trial_maker.vertex_holders is not None,
+        "populations": [
+            _population_data(trial_maker, population, nodes.get(population.number, []))
+            for population in trial_maker.populations
+        ],
+    }
+
+
+def _population_data(trial_maker, population, nodes):
+    number = population.number
     vertices = (
-        GraphChainVertex.query.filter_by(trial_maker_id=trial_maker.id)
+        GraphChainVertex.query.filter_by(
+            trial_maker_id=trial_maker.id, population=number
+        )
         .order_by(GraphChainVertex.vertex_id)
         .all()
     )
     edges = (
-        GraphChainEdge.query.filter_by(trial_maker_id=trial_maker.id)
+        GraphChainEdge.query.filter_by(trial_maker_id=trial_maker.id, population=number)
         .order_by(GraphChainEdge.origin_vertex_id, GraphChainEdge.target_vertex_id)
         .all()
     )
     generations = db.session.scalars(
         select(GraphChainGeneration.generation)
-        .where(GraphChainGeneration.trial_maker_id == trial_maker.id)
+        .where(
+            GraphChainGeneration.trial_maker_id == trial_maker.id,
+            GraphChainGeneration.population == number,
+        )
         .order_by(GraphChainGeneration.generation)
     ).all()
-    nodes = _node_states(trial_maker)
     started = {node["vertex_id"] for node in nodes}
     for vertex in vertices:
         if vertex.vertex_id not in started:
-            nodes.append(_unstarted_vertex_state(trial_maker, vertex))
+            nodes.append(_unstarted_vertex_state(trial_maker, number, vertex))
 
     max_generation = max(
         [node["generation"] for node in nodes]
@@ -67,8 +90,9 @@ def graph_chain_dashboard_data(trial_maker):
         + [0]
     )
     return {
-        "trial_maker_id": trial_maker.id,
-        "plans_generations": trial_maker.plans_generations,
+        "number": number,
+        "label": population.label,
+        "sync_group_id": population.sync_group_id,
         "max_generation": max_generation,
         "vertices": [
             {
@@ -93,6 +117,7 @@ def graph_chain_dashboard_data(trial_maker):
 
 
 def _node_states(trial_maker):
+    """Return the shown node states, by population number."""
     network_cls, node_cls = trial_maker.network_class, trial_maker.node_class
     n_pending = (
         trial_maker._pending_trials_for_node(node_cls)
@@ -114,7 +139,7 @@ def _node_states(trial_maker):
         .order_by(node_cls.degree, network_cls.vertex_id)
     ).all()
     if not rows:
-        return []
+        return {}
     nodes = _by_id(node_cls, [row[0] for row in rows])
     networks = _by_id(network_cls, {row[1] for row in rows})
     trials = _trials_by_node(trial_maker.trial_class, nodes)
@@ -124,12 +149,13 @@ def _node_states(trial_maker):
     shown = {}
     for row in rows:
         node, network = nodes[row[0]], networks[row[1]]
-        key = (network.vertex_id, node.degree)
+        key = (network.population, network.vertex_id, node.degree)
         rank = (not (node.failed or network.failed), node.id)
         if key not in shown or rank > shown[key][0]:
             shown[key] = (rank, row)
 
-    states = []
+    holders = trial_maker.vertex_holders is not None
+    states = {}
     for _, (node_id, network_id, n_completed, n_pending, ready) in shown.values():
         node, network = nodes[node_id], networks[network_id]
         state = {
@@ -141,6 +167,7 @@ def _node_states(trial_maker):
             "target_n_trials": node.target_n_trials,
             "summary": _summarize_content(node),
             "trials": trials.get(node.id, []),
+            "holder": _holder(trials.get(node.id, [])) if holders else None,
             "waiting_for": None,
         }
         if node.failed or network.failed:
@@ -153,11 +180,26 @@ def _node_states(trial_maker):
             state["status"] = "collecting"
         else:
             state["status"] = "waiting"
-            state["waiting_for"] = trial_maker._growth_blockers(
-                network.vertex_id, node.degree + 1
+            state["waiting_for"] = _waiting_for(
+                trial_maker, network.population, network.vertex_id, node.degree + 1
             )
-        states.append(state)
+        states.setdefault(network.population, []).append(state)
     return states
+
+
+def _waiting_for(trial_maker, population, vertex_id, generation):
+    if trial_maker.vertex_holders is not None:
+        # Every vertex grows together, once the group finishes its round.
+        return {"incoming": [], "unplanned": False, "round": True}
+    return {
+        **trial_maker._growth_blockers(population, vertex_id, generation),
+        "round": False,
+    }
+
+
+def _holder(trials):
+    """Return the participant who held the vertex for this node's round."""
+    return next((t["participant_id"] for t in trials if t["status"] != "failed"), None)
 
 
 def _by_id(cls, ids):
@@ -201,7 +243,7 @@ def _truncate(text):
     return text
 
 
-def _unstarted_vertex_state(trial_maker, vertex):
+def _unstarted_vertex_state(trial_maker, population, vertex):
     return {
         "id": None,
         "vertex_id": vertex.vertex_id,
@@ -212,8 +254,9 @@ def _unstarted_vertex_state(trial_maker, vertex):
         "summary": None,
         "trials": [],
         "status": "not_started",
-        "waiting_for": trial_maker._growth_blockers(
-            vertex.vertex_id, vertex.first_generation
+        "holder": None,
+        "waiting_for": _waiting_for(
+            trial_maker, population, vertex.vertex_id, vertex.first_generation
         ),
     }
 

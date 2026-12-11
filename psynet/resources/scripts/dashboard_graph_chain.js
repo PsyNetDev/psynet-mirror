@@ -1,5 +1,6 @@
-// Graph chain dashboard page: draws a graph chain trial maker's network at a
-// chosen generation from the data of psynet/dashboard/graph_chain.py.
+// Graph chain dashboard page: draws one population of a graph chain trial
+// maker's network at a chosen generation from the data of
+// psynet/dashboard/graph_chain.py.
 (function () {
     "use strict";
 
@@ -18,6 +19,10 @@
     const config = window.graphChainDashboard;
     const slider = document.getElementById("graph-chain-generation");
     const liveSwitch = document.getElementById("graph-chain-live");
+    const populationSelect = document.getElementById("graph-chain-population");
+    const EMPTY_POPULATION = { vertices: [], edges: [], nodes: [], planned_generations: [], max_generation: 0 };
+    let payload = null;
+    let populationNumber = null;
     let data = null;
     let nodeIndex = new Map();
     let generation = 0;
@@ -63,8 +68,30 @@
         return `${node.n_completed_trials}/${node.target_n_trials}`;
     }
 
-    function setData(newData) {
-        data = newData;
+    function populationName(population) {
+        const group = population.sync_group_id === null ? "" : ` (group ${population.sync_group_id})`;
+        return `Population ${population.number}: ${population.label}${group}`;
+    }
+
+    function renderPopulationSelect() {
+        const populations = payload.populations;
+        populationSelect.closest("div").hidden = populations.length < 2;
+        const options = populations.map((p) => `<option value="${p.number}">${escapeHtml(populationName(p))}</option>`).join("");
+        if (populationSelect.innerHTML !== options) {
+            populationSelect.innerHTML = options;
+        }
+        populationSelect.value = populationNumber;
+    }
+
+    function setData(newPayload) {
+        payload = newPayload;
+        const populations = payload.populations;
+        if (!populations.some((p) => p.number === populationNumber)) {
+            populationNumber = populations.length ? populations[0].number : null;
+        }
+        renderPopulationSelect();
+        const population = populations.find((p) => p.number === populationNumber) || EMPTY_POPULATION;
+        data = { ...population, plans_generations: payload.plans_generations, vertex_holders: payload.vertex_holders };
         nodeIndex = new Map(data.nodes.map((n) => [`${n.vertex_id}:${n.generation}`, n]));
         slider.max = data.max_generation;
         if (liveSwitch.checked) {
@@ -225,6 +252,10 @@
 
     function renderChange(g) {
         const element = document.getElementById("graph-chain-change");
+        if (populationNumber === null) {
+            element.textContent = "No networks have been created yet.";
+            return;
+        }
         if (g === 0) {
             element.textContent = "The initial network.";
             return;
@@ -306,6 +337,9 @@
 
     function describeWaiting(node) {
         const next = nextGeneration(node);
+        if (node.waiting_for.round) {
+            return `Waiting for the rest of the group to finish round ${next - 1}.`;
+        }
         const reasons = [];
         const incoming = node.waiting_for.incoming;
         if (incoming.length) {
@@ -344,6 +378,9 @@
             ["Generation", generation],
             ["Status", inNetwork ? STATUS[statusAt(vertex, generation)].label : "Not in the network"],
         ];
+        if (node && node.holder !== null) {
+            rows.push(["Held by", `participant ${node.holder}`]);
+        }
         if (node && node.target_n_trials !== null && node.status !== "final") {
             rows.push(["Trials", `${node.n_completed_trials} of ${node.target_n_trials} done, ${node.n_pending_trials} in progress`]);
         }
@@ -541,6 +578,15 @@
     });
     slider.addEventListener("input", () => setGeneration(Number(slider.value), true));
     liveSwitch.addEventListener("change", refresh);
+    populationSelect.addEventListener("change", () => {
+        populationNumber = Number(populationSelect.value);
+        selectedVertex = null;
+        cy.elements().remove();
+        document.getElementById("graph-chain-details").innerHTML =
+            "Click a vertex, or a cell of the table below, to see its node and trials.";
+        document.getElementById("graph-chain-details").classList.add("text-muted");
+        setData(payload);
+    });
     document.getElementById("graph-chain-details").addEventListener("click", (event) => {
         const link = event.target.closest("a.graph-chain-goto");
         if (link) {

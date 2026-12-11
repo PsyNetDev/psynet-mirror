@@ -1,4 +1,5 @@
 import random
+from collections import Counter
 from typing import List, Literal, Optional
 
 import numpy as np
@@ -25,6 +26,7 @@ logger = get_logger()
 
 COLOR_OPTIONS = ["red", "green", "blue"]
 NECKLACE_LENGTH = 9
+N_POPULATIONS = 2
 
 
 class NecklaceCircle(Circle):
@@ -302,6 +304,7 @@ class CustomTrialMaker(GraphChainTrialMaker):
         node_class,
         trial_class,
         grid_dimension: int,
+        n_populations: int,
         chain_type: str,
         expected_trials_per_participant: int,
         max_trials_per_participant: Optional[int],
@@ -313,16 +316,16 @@ class CustomTrialMaker(GraphChainTrialMaker):
         recruit_mode: str,
         target_n_participants: Optional[int] = None,
         n_participants_completion: Literal["experiment", "trial_maker"] = "experiment",
-        max_nodes_per_chain: Optional[int] = None,
+        n_generations: int,
         fail_trials_on_participant_performance_check: bool = False,
-        propagate_failure: bool = True,
         n_repeat_trials: int = 0,
         wait_for_networks: bool = False,
         allow_revisiting_networks_in_across_chains: bool = False,
         max_trials_per_block: int = None,
         choose_participant_group=None,
     ):
-        network_structure = self.generate_grid(grid_dimension)
+        # Independent copies of the grid; each participant stays in one.
+        network_structure = [self.generate_grid(grid_dimension)] * n_populations
         super().__init__(
             id_=id_,
             node_class=node_class,
@@ -339,9 +342,8 @@ class CustomTrialMaker(GraphChainTrialMaker):
             recruit_mode=recruit_mode,
             target_n_participants=target_n_participants,
             n_participants_completion=n_participants_completion,
-            max_nodes_per_chain=max_nodes_per_chain,
+            n_generations=n_generations,
             fail_trials_on_participant_performance_check=fail_trials_on_participant_performance_check,
-            propagate_failure=propagate_failure,
             n_repeat_trials=n_repeat_trials,
             wait_for_networks=wait_for_networks,
             allow_revisiting_networks_in_across_chains=allow_revisiting_networks_in_across_chains,
@@ -420,8 +422,9 @@ class Exp(psynet.experiment.Experiment):
             trial_class=CustomTrial,
             node_class=CustomNode,
             grid_dimension=3,
+            n_populations=N_POPULATIONS,
             chain_type="across",
-            max_nodes_per_chain=3,
+            n_generations=3,
             expected_trials_per_participant=3,
             max_trials_per_participant=3,
             chains_per_participant=None,
@@ -439,8 +442,16 @@ class Exp(psynet.experiment.Experiment):
         InfoPage("You finished the experiment!", time_estimate=0),
     )
 
-    test_n_bots = 9
+    test_n_bots = 9 * N_POPULATIONS
     test_time_factor = 0.1  # allow grow_network to keep up with the bots
+
+    def test_check_bots(self, bots: List[Bot]):
+        super().test_check_bots(bots)
+        populations = Counter(
+            trial.node.population for trial in CustomTrial.query.filter_by(failed=False)
+        )
+        # Every chain of every population took a trial at each generation.
+        assert populations == {p: 9 * 3 for p in range(N_POPULATIONS)}
 
     def test_check_bot(self, bot: Bot, **kwargs):
         assert len(bot.alive_trials) == 3
@@ -449,3 +460,4 @@ class Exp(psynet.experiment.Experiment):
         assert bot.module_states["graph_demo"][-1].participant_group == expected_group
         for trial in bot.alive_trials:
             assert trial.participant_group == expected_group
+        assert len({trial.node.population for trial in bot.alive_trials}) == 1

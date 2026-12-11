@@ -201,16 +201,40 @@ A vertex's node at generation (degree) ``g`` is built from its own node at
 ``g - 1`` and from the nodes at ``g - 1`` of the vertices with an edge into
 it. On a node or trial, ``own_content`` gives the vertex's own previous
 content and ``incoming_contents`` gives its neighbours' contents by vertex ID.
+``incoming_nodes`` gives the nodes those contents came from, also by vertex
+ID, or ``None`` for a starting content.
 A vertex grows once all of these nodes have their trials.
 Implement ``generate_class_seed(vertex)`` on the node class to give each
 vertex its starting content. For an undirected graph,
 :func:`~psynet.trial.graph.undirected_edges` turns vertex pairs into edges
 in both directions.
 
+To run several independent populations, pass a list of structures, one per
+population. Populations are numbered from 0 in list order, never exchange
+content, and can reuse vertex IDs. A structure's optional ``"label"`` names
+its population's condition, and several populations can share one:
+
+.. code-block:: python
+
+    CENTRALIZED = {"label": "centralized", "vertices": ..., "edges": ...}
+    DECENTRALIZED = {"label": "decentralized", "vertices": ..., "edges": ...}
+
+    network_structure = [CENTRALIZED] * 10 + [DECENTRALIZED] * 10
+
+Each participant stays in the population of their first chain, so that
+populations are independent observations; pass ``stay_in_population=False``
+to let them contribute to several. The
+:class:`~psynet.trial.graph.GraphChainPopulation` table in the export records
+each population's number, label and starting structure; networks and nodes
+record their population's number as ``population``, and ``population_label``
+gives its label.
+
 To change the network during the experiment, override
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`. PsyNet
-calls it once per generation, before the generation's first node is created,
-and applies the returned change to every node of that generation and later:
+calls it once per population and generation, with the
+:class:`~psynet.trial.graph.GraphChainPopulation`, before the generation's
+first node is created in that population, and applies the returned change to
+every node of that generation and later:
 
 .. literalinclude:: ../../demos/features/graph_network_changes/experiment.py
    :start-at: CHANGES = {
@@ -218,7 +242,7 @@ and applies the returned change to every node of that generation and later:
 
 - A removed vertex takes no trials from that generation. Its last trials
   still feed its neighbours, and its chain ends with a final node, like a
-  chain that reaches ``max_nodes_per_chain``.
+  chain that reaches ``n_generations``.
 - An added vertex starts at that generation, from its incoming neighbours'
   previous nodes. Its own starting content is the entry's ``"seed"`` if
   given (for example ``{"vertex_id": 7, "seed": None}`` for a newcomer with
@@ -231,11 +255,15 @@ it, so ``plan_generation`` may run while other vertices are still finishing
 the previous one. If the change depends on the previous generation's answers,
 pass ``wait_for_previous_generation=True``: then no vertex starts a
 generation until every vertex has finished the one before.
-:meth:`~psynet.trial.graph.GraphChainTrialMaker.get_nodes` returns the nodes
-at a given generation by vertex ID, so ``self.get_nodes(generation - 1)``
-gives the previous generation's answers.
+:meth:`~psynet.trial.graph.GraphChainTrialMaker.get_outputs` then returns
+what each node of a generation produced, by vertex ID, so
+``self.get_outputs(generation - 1, population)`` gives the previous
+generation's outputs: what its nodes' ``summarize_trials`` made of their
+answers. :meth:`~psynet.trial.graph.GraphChainTrialMaker.get_nodes` returns
+the nodes themselves, and
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.get_network_structure`
-returns the structure at a given generation, and the
+the structure at a given generation. All three can leave out
+``population`` when there is only one. The
 :class:`~psynet.trial.graph.GraphChainVertex`,
 :class:`~psynet.trial.graph.GraphChainEdge` and
 :class:`~psynet.trial.graph.GraphChainGeneration` tables in the export record which generations each
@@ -258,6 +286,73 @@ makers can add a page of their own in the same way by setting
 The ``features/graph_network_changes`` demo grows and shrinks a grid on a
 fixed schedule. The ``experiments/graph_turnover`` demo ends the most
 deviant lineage each generation and starts a newcomer.
+
+.. _graph_chains_vertex_holders:
+
+The same people throughout
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Pass ``vertex_holders=VertexHolders()`` and a ``sync_group_type`` to run the network with the
+same people throughout (see :ref:`concept_transmission_networks`). Each
+group that reaches the trial maker gets its own population, built from
+``network_structure``. It can also be a function that takes ``group`` or
+``population_number``, the number the group's population will get,
+counting from 0, so that the network fits whoever turned up, or so that
+groups alternate between conditions:
+
+.. code-block:: python
+
+    def ring(group, population_number):
+        n = len(group.participants)
+        return {
+            "label": ["fixed", "changing"][population_number % 2],
+            "vertices": list(range(n)),
+            "edges": undirected_edges([(i, (i + 1) % n) for i in range(n)]),
+        }
+
+Each member holds a vertex,
+and every generation is a round: each member answers their vertex's node,
+and once the whole group has finished, every vertex grows at once. The
+trials, participants and chains are decided by the group, so leave out
+``expected_trials_per_participant``, ``max_trials_per_participant``,
+``chains_per_participant``, ``trials_per_node`` and ``recruit_mode``.
+Members influence each other only along edges, from one round to the next,
+so the trial class can't play a live game (see
+:ref:`concept_transmission_networks`).
+
+.. literalinclude:: ../../demos/features/graph_vertex_holders/experiment.py
+   :language: python
+   :pyobject: EstimateNode
+
+The node class must define ``content_without_responses``: what a node
+becomes when nobody answered it, because its member's trial ended on its
+time limit or nobody held its vertex. Return ``self.own_content``
+when the content is a state that persists, such as an estimate, and a "no
+action" value, such as ``None``, when it is something done each round, such
+as a contribution. Either way the node is marked
+``output_without_responses``.
+
+A member who leaves the group takes their vertex with them: it leaves the
+network at the next generation, and its last node still reaches its
+neighbours. Use ``sync_group_late_after`` with
+``sync_group_late_action="leave_group"`` to remove members who stop
+coming back, which also limits how long members wait for each other at the
+end of a round. Two settings of :class:`~psynet.trial.graph.VertexHolders` keep
+the vertex for a newcomer instead:
+
+- ``VertexHolders(replace_leavers=True)`` keeps a leaver's vertex in the network,
+  vacant for a newcomer;
+- ``VertexHolders(tenure=3)`` retires members after three rounds, so that they move
+  on in the timeline and a newcomer takes their vertex.
+
+Newcomers join at the start of a round, so the grouper must admit them to
+running groups (see :ref:`sync-admission-points`).
+:meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`
+runs at the start of every round, after the leavers' vertices have gone.
+Members keep their vertex, and members without one take the vacant vertices
+in order. A member left without a vertex sits out the round. The
+``features/graph_vertex_holders`` demo runs groups of three on a ring of four, so
+one vertex is always empty.
 
 .. _gibbs_participant_groups:
 
@@ -303,6 +398,14 @@ defaults to ``False`` for chains, so completed trials are also kept when a
 participant fails a check. ``propagate_failure`` (default ``True``) fails the
 nodes that a failed, finalized trial helped to create. See
 :doc:`/code/trials/participant_and_trial_failure`.
+
+Graph chains never fail nodes downstream, and their trial maker ignores
+``propagate_failure``. A trial that fails before its node's output is
+computed doesn't count, so the node waits for another response. Once the
+output exists, nothing is remade. Instead the node is marked
+``output_includes_failed_trial``, and every node made from that output, down
+its chain or along its edges, is marked ``made_from_failed_trial``, including
+nodes made later. Filter on these columns in your analysis if you need to.
 
 Where the data goes
 -------------------

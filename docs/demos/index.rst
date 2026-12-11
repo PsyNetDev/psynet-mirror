@@ -301,7 +301,7 @@ Chains
 
 `experiments/graph <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/graph>`__
     ``GraphChainTrialMaker`` with chains on a lattice, using necklaces of
-    colored beads.
+    colored beads, in two independent populations.
 
 `experiments/graph_turnover <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/graph_turnover>`__
     Lineage turnover in a graph of transmission chains: each generation,
@@ -312,6 +312,30 @@ Chains
 `features/graph_network_changes <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/graph_network_changes>`__
     ``GraphChainTrialMaker.plan_generation`` adding a row to a grid and
     then removing a corner, on a fixed schedule. :ref:`graph_chains`.
+
+`features/graph_live_game <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/graph_live_game>`__
+    Teams of two answer each node of a ``GraphChainTrialMaker`` by playing a
+    live game, and each team's estimate passes to the next team down its
+    chain and along its link. :doc:`/design/transmission_networks`.
+
+`features/graph_vertex_holders <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/graph_vertex_holders>`__
+    The same people throughout: groups of three each hold three vertices of
+    their own four-person ring for every round, and the empty vertex keeps
+    its estimate. :ref:`graph_chains_vertex_holders`.
+
+`experiments/network_melodies <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/network_melodies>`__
+    Melodies spreading between four villages, on a ring and fully
+    connected. Participants hear their own village's melody and its
+    neighbours', choose a favourite and play it back from memory on a
+    keyboard. Each participant sings once, and what they sing becomes their
+    village's next melody. :doc:`/design/transmission_networks`.
+
+`experiments/network_cooperation <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/network_cooperation>`__
+    Cooperation in groups of four with the same people throughout. Each
+    round, members choose whether to pay to benefit their neighbours, and in
+    half the groups they can also cut links and ask for new ones, which
+    ``plan_generation`` applies to the next round's network.
+    :doc:`/design/transmission_networks`.
 
 `experiments/create_and_rate/basic <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/create_and_rate/basic>`__
     Create and rate: participants describe a dog image, and others rate the

@@ -100,14 +100,28 @@ class Candidate:
     network: "ChainNetwork"
 
 
-def _count_viable_trials_for_nodes(node_ids: Iterable[int]) -> dict[int, int]:
-    """Return viable trial counts keyed by node ID."""
+def _answer_key(trial_table):
+    """Return a SQL expression with one value per answer: the trial's group, or the trial itself if it has none."""
+    return func.coalesce(trial_table.c.sync_group_id, -trial_table.c.id)
+
+
+def _answer_count(by_group):
+    """Return a SQL count of trials, or of the groups that made them."""
+    if by_group:
+        return func.count(_answer_key(Trial.__table__).distinct())
+    return func.count()
+
+
+def _count_viable_trials_for_nodes(
+    node_ids: Iterable[int], by_group: bool = False
+) -> dict[int, int]:
+    """Return viable trial counts keyed by node ID, or group counts with ``by_group``."""
 
     ids = list(dict.fromkeys(node_id for node_id in node_ids if node_id is not None))
     if not ids:
         return {}
     rows = (
-        db.session.query(Trial.node_id, func.count())
+        db.session.query(Trial.node_id, _answer_count(by_group))
         .filter(
             Trial.node_id.in_(ids),
             Trial.is_repeat_trial.is_(False),
@@ -245,15 +259,16 @@ def _network_needs_trials(network):
     )
 
 
-def _viable_trial_count_expression(node_id):
+def _viable_trial_count_expression(node_id, by_group=False):
     """Return a correlated expression counting viable trials for a node ID.
 
     ``count(*)`` keeps the count answerable from ``ix_trial_viable_node_id``
-    alone; balanced selection evaluates it once per candidate node.
+    alone; balanced selection evaluates it once per candidate node. With
+    ``by_group``, it counts the groups that made the trials instead.
     """
 
     return (
-        select(func.count())
+        select(_answer_count(by_group))
         .select_from(Trial)
         .where(
             Trial.node_id == node_id,
@@ -264,9 +279,9 @@ def _viable_trial_count_expression(node_id):
     )
 
 
-def count_viable_trials_for_node(node_id: int) -> int:
-    """Return the number of viable trials for one node."""
-    return _count_viable_trials_for_nodes([node_id]).get(node_id, 0)
+def count_viable_trials_for_node(node_id: int, by_group: bool = False) -> int:
+    """Return the number of viable trials for one node, or of groups with ``by_group``."""
+    return _count_viable_trials_for_nodes([node_id], by_group).get(node_id, 0)
 
 
 def count_completed_trials_for_networks(
@@ -1105,6 +1120,7 @@ class ChainNode(TrialNode):
     def fail(self, reason=None):
         if self.network.head == self:
             self.network.head = self.parent
+            self.network.full = False
         if self.is_start_node:
             self.network.fail(reason=f"Start node failed (reason: {reason})")
         super().fail(reason)
@@ -1427,7 +1443,10 @@ class ChainTrialMaker(NetworkTrialMaker):
     trials_per_node
         Number of satisfactory trials to be received by the last node
         in the chain before another chain will be added.
-        Most paradigms have this equal to 1.
+        Most paradigms have this equal to 1. With ``sync_group_type``, it
+        counts groups instead: each group gives a node one answer, made of a
+        trial from each member, and a node keeps its group if some members
+        drop out.
 
     block_order
         The order in which the participant works through blocks: ``"random"``
@@ -2161,19 +2180,62 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     @property
     def n_trials_still_required(self):
+        """Return how many more participant trials the chains need.
+
+        With ``sync_group_type``, each answer a node still needs takes a
+        trial from every member of a group of the grouper's
+        ``initial_group_size``.
+        """
+        return self._n_answers_still_required() * self._group_size()
+
+    def _group_size(self):
+        """Return how many trials one answer to a node takes."""
+        if not self._counts_groups:
+            return 1
+        from ..experiment import get_experiment
+        from ..sync import groupers_in_timeline
+
+        for grouper in groupers_in_timeline(get_experiment().timeline):
+            size = getattr(grouper, "initial_group_size", None)
+            if grouper.group_type == self.sync_group_type and size:
+                return size
+        logger.warning(
+            "Trial maker %r found no grouper with an initial_group_size for "
+            "group type %r, so recruitment counts each group as one participant.",
+            self.id,
+            self.sync_group_type,
+        )
+        return 1
+
+    def _n_answers_still_required(self):
+        """Return how many more answers the open chains' nodes need: trials, or groups with ``sync_group_type``."""
         assert self.chain_type == "across"
         network = self.network_class
-        completed = (
-            select(Trial.network_id, func.count(Trial.id).label("n"))
-            .where(
-                Trial.trial_maker_id == self.id,
-                Trial.failed.is_(False),
-                Trial.complete.is_(True),
-                Trial.is_repeat_trial.is_(False),
-            )
-            .group_by(Trial.network_id)
-            .subquery()
+        viable = (
+            Trial.trial_maker_id == self.id,
+            Trial.failed.is_(False),
+            Trial.complete.is_(True),
+            Trial.is_repeat_trial.is_(False),
         )
+        if self._counts_groups:
+            answers = (
+                select(Trial.network_id, Trial.node_id, _answer_key(Trial.__table__))
+                .where(*viable)
+                .distinct()
+                .subquery()
+            )
+            completed = (
+                select(answers.c.network_id, func.count().label("n"))
+                .group_by(answers.c.network_id)
+                .subquery()
+            )
+        else:
+            completed = (
+                select(Trial.network_id, func.count(Trial.id).label("n"))
+                .where(*viable)
+                .group_by(Trial.network_id)
+                .subquery()
+            )
         n_without_target, still_required = db.session.execute(
             select(
                 func.count(network.id).filter(network.target_n_trials.is_(None)),
@@ -2616,7 +2678,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             # Counting viable trials, not only finalized ones, includes the
             # trial submitted in this same request.
             conditions.append(
-                _viable_trial_count_expression(self.node_class.id)
+                _viable_trial_count_expression(self.node_class.id, self._counts_groups)
                 < self.trials_per_node
             )
         return and_(*conditions)
@@ -2640,7 +2702,9 @@ class ChainTrialMaker(NetworkTrialMaker):
             order_by.extend(
                 [
                     self.node_class.degree,
-                    _viable_trial_count_expression(self.node_class.id),
+                    _viable_trial_count_expression(
+                        self.node_class.id, self._counts_groups
+                    ),
                 ]
             )
         order_by.append(func.random())
@@ -2821,6 +2885,12 @@ class ChainTrialMaker(NetworkTrialMaker):
     #: Whether a node stops taking trials once it has ``trials_per_node``.
     #: Chains need this to grow correctly; static targets only drive recruitment.
     _enforces_node_capacity = True
+
+    @property
+    def _counts_groups(self):
+        """Whether ``trials_per_node`` counts sync groups rather than trials."""
+        return self.sync_group_type is not None
+
     _find_hook_name = "find_chains"
     _select_hook_name = "select_chain"
     _order_argument = "chain_order"
@@ -3110,7 +3180,8 @@ class ChainTrialMaker(NetworkTrialMaker):
         db.session.execute(
             select(Node.id).where(Node.id == node.id).with_for_update(key_share=True)
         )
-        if count_viable_trials_for_node(node.id) < self.trials_per_node:
+        n_answers = count_viable_trials_for_node(node.id, self._counts_groups)
+        if n_answers < self.trials_per_node:
             savepoint.commit()
             return True
         savepoint.rollback()
@@ -3215,11 +3286,15 @@ class ChainTrialMaker(NetworkTrialMaker):
             )
         )
 
-    @staticmethod
-    def _completed_trial_count_for_node(node_cls):
+    def _completed_trial_count_for_node(self, node_cls):
         trial_table = Trial.__table__
+        count = (
+            func.count(_answer_key(trial_table).distinct())
+            if self._counts_groups
+            else func.count(trial_table.c.id)
+        )
         return (
-            select(func.count(trial_table.c.id))
+            select(count)
             .select_from(trial_table)
             .where(
                 trial_table.c.node_id == node_cls.id,

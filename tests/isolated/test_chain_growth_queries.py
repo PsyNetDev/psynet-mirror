@@ -8,6 +8,7 @@ from sqlalchemy.exc import OperationalError
 
 from psynet.dashboard.graph_chain import graph_chain_dashboard_data
 from psynet.experiment import get_experiment
+from psynet.live_game import LiveGame
 from psynet.participant import Participant
 from psynet.perf_test.measure import busy_early_finish_stats
 from psynet.pytest_psynet import path_to_test_experiment
@@ -20,11 +21,14 @@ from psynet.trial.create_and_rate import (
 )
 from psynet.trial.graph import (
     GraphChainEdge,
+    GraphChainGeneration,
     GraphChainNetwork,
     GraphChainNode,
     GraphChainTrial,
     GraphChainTrialMaker,
     GraphChainVertex,
+    VertexHolders,
+    undirected_edges,
 )
 from psynet.trial.main import TrialNode
 from psynet.trial.static import StaticNetwork, StaticNode, StaticTrial, StaticTrialMaker
@@ -64,6 +68,16 @@ class GrowthQueryGraphNode(GraphChainNode):
 
 class GrowthQueryGraphTrialMaker(GraphChainTrialMaker):
     pass
+
+
+class CountingGraphNode(GrowthQueryGraphNode):
+    """A node whose summary differs on every call, like a random one."""
+
+    n_calls = 0
+
+    def summarize_trials(self, trials, experiment, participant):
+        CountingGraphNode.n_calls += 1
+        return CountingGraphNode.n_calls
 
 
 @pytest.fixture
@@ -364,6 +378,32 @@ def test_only_successful_capacity_claims_keep_their_node_lock(db_session, partic
     assert _locked_elsewhere(free)
 
 
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_a_sync_group_takes_one_place_on_a_node(db_session, participant):
+    trial_maker = chain_trial_maker(
+        sync_group_type="main", trials_per_node=2, max_nodes_per_chain=1
+    )
+    node = create_chain_network(trial_maker, get_experiment()).head
+
+    def add_group_answer(group_id, n_members):
+        for _ in range(n_members):
+            add_trial(GrowthQueryTrial, node, participant).sync_group_id = group_id
+        db.session.flush()
+        return node.alive_trials[-1]
+
+    dropout = add_group_answer(group_id=1, n_members=3)
+    assert trial_maker._claim_node_capacity(node)
+    assert trial_maker.n_trials_still_required == 1
+
+    dropout.fail(reason="left")
+    add_group_answer(group_id=2, n_members=1)
+    assert not trial_maker._claim_node_capacity(node)
+    assert trial_maker.n_trials_still_required == 0
+
+
 def _locked_elsewhere(node):
     """Whether another connection would fail to lock the node's row right now."""
     with db.engine.connect() as other, other.begin():
@@ -625,6 +665,26 @@ def test_grow_network_uses_live_readiness_not_cached_flag(db_session, participan
 
     assert trial_maker.grow_network(network, exp) is True
     assert network.head.degree == 1
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_failing_the_final_node_reopens_the_chain(db_session, participant):
+    exp = get_experiment()
+    trial_maker = chain_trial_maker(max_nodes_per_chain=1)
+    network = create_chain_network(trial_maker, exp)
+    add_trial(GrowthQueryTrial, network.head, participant, answer={"x": 1})
+    db.session.commit()
+    assert trial_maker.grow_network(network, exp) is True
+    assert network.full
+
+    network.head.fail(reason="test")
+
+    assert not network.full
+    assert trial_maker.grow_network(network, exp) is True
+    assert network.full and network.head.degree == 1
 
 
 @pytest.mark.parametrize(
@@ -916,7 +976,7 @@ def make_graph_trial_maker(
         check_performance_every_trial=False,
         recruit_mode="n_trials",
         target_n_participants=None,
-        max_nodes_per_chain=2,
+        n_generations=2,
     )
     return maker_class(**{**args, **kwargs})
 
@@ -924,7 +984,7 @@ def make_graph_trial_maker(
 class PlannedGraphTrialMaker(GrowthQueryGraphTrialMaker):
     changes = {}
 
-    def plan_generation(self, experiment, generation):
+    def plan_generation(self, experiment, population, generation):
         self.planned.append(generation)
         return self.changes.get(generation)
 
@@ -995,6 +1055,186 @@ def test_graph_readiness_waits_for_all_incoming_heads(db_session, participant):
     db.session.commit()
     ready_ids = {n.id for n in trial_maker.get_networks_ready_to_grow()}
     assert networks[3].id in ready_ids
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_failed_source_chain_does_not_block_its_targets(db_session, participant):
+    trial_maker = graph_trial_maker()
+    trial_maker.create_networks_across(get_experiment())
+    networks = graph_networks(trial_maker)
+
+    networks[1].fail(reason="test")
+    for vertex_id in [2, 3]:
+        add_trial(
+            GrowthQueryGraphTrial, networks[vertex_id].head, participant, finalized=True
+        )
+    db.session.commit()
+
+    ready_ids = {n.id for n in trial_maker.get_networks_ready_to_grow()}
+    assert networks[3].id in ready_ids
+    trial_maker.grow_network(networks[3], get_experiment())
+    assert list(networks[3].head.incoming_contents) == [2]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_trial_failing_after_growth_marks_instead_of_remaking(
+    db_session, participant
+):
+    trial_maker = graph_trial_maker()
+    trial_maker.create_networks_across(get_experiment())
+    networks = graph_networks(trial_maker)
+
+    def answer(vertex_id):
+        node = networks[vertex_id].head
+        return add_trial(GrowthQueryGraphTrial, node, participant, answer=vertex_id)
+
+    failing = answer(1)
+    answer(3)
+    db.session.commit()
+    poll_growth(trial_maker)
+    child = networks[1].head
+    assert child.degree == 1 and networks[3].head.degree == 0
+
+    failing.fail(reason="test")
+    # Vertex 3's next node is made later, from vertex 1's marked output.
+    answer(2)
+    db.session.commit()
+    poll_growth(trial_maker)
+
+    assert networks[1].head is child and not child.failed
+    assert child.made_from_failed_trial
+    assert networks[3].head.made_from_failed_trial
+    assert not networks[2].head.made_from_failed_trial
+    assert networks[3].head.incoming_contents == {1: 1, 2: 2}
+    assert networks[3].head.incoming_nodes[1] is failing.node
+
+
+class PopulationsTrialMaker(GrowthQueryGraphTrialMaker):
+    def plan_generation(self, experiment, population, generation):
+        self.planned.append((population.label, generation))
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_populations_grow_and_plan_independently(db_session, participant):
+    structure = {"vertices": [1, 2], "edges": [{"origin": 1, "target": 2}]}
+    trial_maker = make_graph_trial_maker(
+        [{**structure, "label": "a"}, {**structure, "label": "b"}],
+        maker_class=PopulationsTrialMaker,
+    )
+    trial_maker.planned = []
+    trial_maker.create_networks_across(get_experiment())
+    networks = {
+        (n.population, n.vertex_id): n
+        for n in GraphChainNetwork.query.filter_by(trial_maker_id=trial_maker.id)
+    }
+    for vertex_id in [1, 2]:
+        add_trial(
+            GrowthQueryGraphTrial,
+            networks[(0, vertex_id)].head,
+            participant,
+            answer=f"population 0, vertex {vertex_id}",
+        )
+    db.session.commit()
+
+    poll_growth(trial_maker)
+
+    assert trial_maker.planned == [("a", 1)]
+    assert networks[(1, 2)].head.degree == 0
+    assert networks[(1, 2)].head.population_label == "b"
+    assert networks[(0, 2)].head.incoming_contents == {1: "population 0, vertex 1"}
+    assert set(trial_maker.get_nodes(1, population=0)) == {1, 2}
+    assert trial_maker.get_nodes(1, population=trial_maker.populations[1]) == {}
+    with pytest.raises(ValueError, match="say which with population="):
+        trial_maker.get_nodes(1)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_final_nodes_do_not_wait_for_planning(db_session, participant):
+    trial_maker = make_graph_trial_maker(
+        graph_trial_maker().network_structure,
+        maker_class=PopulationsTrialMaker,
+        n_generations=1,
+    )
+    trial_maker.planned = []
+    trial_maker.create_networks_across(get_experiment())
+    finish_heads(trial_maker, participant, [1, 2, 3])
+    db.session.commit()
+
+    assert len(trial_maker.get_networks_ready_to_grow()) == 3
+    trial_maker.prepare_to_grow(get_experiment())
+    assert trial_maker.planned == []
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("stay", [True, False])
+def test_graph_participants_stay_in_their_first_population(
+    db_session, participant, stay
+):
+    structure = {"vertices": [1, 2], "edges": []}
+    trial_maker = make_graph_trial_maker(
+        [structure, structure],
+        stay_in_population=stay,
+        max_trials_per_participant=None,
+    )
+    trial_maker.create_networks_across(get_experiment())
+    initialize_trial_maker_state(trial_maker, participant)
+    first = GraphChainNetwork.query.filter_by(
+        trial_maker_id=trial_maker.id, population=1, vertex_id=1
+    ).one()
+    participant.module_state.participated_networks = [first.id]
+
+    chains = trial_maker.find_chains(participant, get_experiment())
+
+    assert {chain.population for chain in chains} == ({1} if stay else {0, 1})
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_n_generations_replaces_max_nodes_per_chain(db_session):
+    structure = graph_trial_maker().network_structure
+    with pytest.warns(DeprecationWarning, match="n_generations"):
+        trial_maker = make_graph_trial_maker(
+            structure, n_generations=None, max_nodes_per_chain=3
+        )
+    assert trial_maker.n_generations == 3
+    with pytest.raises(ValueError, match="needs n_generations"):
+        make_graph_trial_maker(structure, n_generations=None)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_node_output_is_the_same_for_every_reader(db_session, participant):
+    trial_maker = make_graph_trial_maker(
+        graph_trial_maker().network_structure, node_class=CountingGraphNode
+    )
+    trial_maker.create_networks_across(get_experiment())
+    networks = graph_networks(trial_maker)
+    finish_heads(trial_maker, participant, [1, 2, 3])
+    db.session.commit()
+
+    for vertex_id in [1, 3]:
+        trial_maker.grow_network(networks[vertex_id], get_experiment())
+
+    assert networks[1].head.own_content == networks[3].head.incoming_contents[1]
 
 
 @pytest.mark.parametrize(
@@ -1092,7 +1332,7 @@ def test_graph_plan_generation_adds_and_removes_vertices(db_session, participant
             "edges": [{"origin": 1, "target": 3}, {"origin": 2, "target": 3}],
         },
         maker_class=PlannedGraphTrialMaker,
-        max_nodes_per_chain=3,
+        n_generations=3,
     )
     trial_maker.planned = []
     trial_maker.changes = {
@@ -1153,21 +1393,28 @@ def test_graph_dashboard_data_explains_waiting(db_session, participant):
     }
     trial_maker.create_networks_across(get_experiment())
 
+    def population():
+        (data,) = graph_chain_dashboard_data(trial_maker)["populations"]
+        return data
+
     def states():
-        data = graph_chain_dashboard_data(trial_maker)
-        return {(n["vertex_id"], n["generation"]): n for n in data["nodes"]}
+        return {(n["vertex_id"], n["generation"]): n for n in population()["nodes"]}
 
     finish_heads(trial_maker, participant, [1])
     assert states()[2, 0]["status"] == "collecting"
     assert states()[1, 0]["status"] == "waiting"
-    assert states()[1, 0]["waiting_for"] == {"incoming": [2], "unplanned": True}
+    assert states()[1, 0]["waiting_for"] == {
+        "incoming": [2],
+        "unplanned": True,
+        "round": False,
+    }
 
     finish_heads(trial_maker, participant, [2])
     poll_growth(trial_maker)
     nodes = states()
     assert nodes[1, 0]["status"] == "complete"
     assert {nodes[v, 1]["status"] for v in [1, 2, 3]} == {"collecting"}
-    data = graph_chain_dashboard_data(trial_maker)
+    data = population()
     assert data["planned_generations"] == [1]
     assert data["max_generation"] == 1
 
@@ -1175,9 +1422,7 @@ def test_graph_dashboard_data_explains_waiting(db_session, participant):
     trial_maker.get_nodes(1)[1].fail("test")
     poll_growth(trial_maker)
     shown = [
-        n
-        for n in graph_chain_dashboard_data(trial_maker)["nodes"]
-        if (n["vertex_id"], n["generation"]) == (1, 1)
+        n for n in population()["nodes"] if (n["vertex_id"], n["generation"]) == (1, 1)
     ]
     assert len(shown) == 1
     assert shown[0]["id"] != failed_id
@@ -1812,3 +2057,197 @@ def test_nodes_on_deploy_marks_nodes_and_queues_only_pending_async_work(
         )
     )
     assert complete == {node_id: True for node_id in ids}
+
+
+class HeldGraphNode(GrowthQueryGraphNode):
+    def content_without_responses(self, experiment):
+        return "kept"
+
+
+class HeldGraphTrialMaker(GrowthQueryGraphTrialMaker):
+    def plan_generation(self, experiment, population, generation):
+        self.outputs_seen[generation] = self.get_outputs(generation - 1, population)
+        if generation == 2:
+            return {"add_vertices": [9], "add_edges": [{"origin": 0, "target": 9}]}
+
+
+def test_graph_outputs_need_a_finished_generation():
+    trial_maker = make_graph_trial_maker({"vertices": [0], "edges": []})
+    with pytest.raises(RuntimeError, match="wait_for_previous_generation"):
+        trial_maker.get_outputs(0)
+
+
+def test_vertex_holders_needs_content_without_responses():
+    with pytest.raises(TypeError, match="content_without_responses"):
+        GraphChainTrialMaker(
+            id_="held",
+            node_class=GrowthQueryGraphNode,
+            trial_class=GrowthQueryGraphTrial,
+            network_structure={"vertices": [0], "edges": []},
+            check_performance_at_end=False,
+            check_performance_every_trial=False,
+            n_generations=2,
+            sync_group_type="society",
+            vertex_holders=VertexHolders(),
+        )
+
+
+def held_trial_maker(vertex_holders=VertexHolders(), **kwargs):
+    trial_maker = HeldGraphTrialMaker(
+        **{
+            "id_": "held",
+            "node_class": HeldGraphNode,
+            "trial_class": GrowthQueryGraphTrial,
+            "network_structure": {
+                "vertices": [0, 1, 2],
+                "edges": undirected_edges([(0, 1), (1, 2), (2, 0)]),
+            },
+            "check_performance_at_end": False,
+            "check_performance_every_trial": False,
+            "n_generations": 3,
+            "sync_group_type": "society",
+            "vertex_holders": vertex_holders,
+            **kwargs,
+        }
+    )
+    trial_maker.outputs_seen = {}
+    return trial_maker
+
+
+def holders_group(members):
+    group = SimpleSyncGroup(
+        group_type="society", initial_group_size=len(members), quorum=1
+    )
+    db.session.add(group)
+    for member in members:
+        group.add_participant(member)
+    db.session.flush()
+    return group
+
+
+def play_round(trial_maker, group, members, timed_out=()):
+    """Release the members from the round barrier, then answer their trials."""
+    for member in members:
+        if member.module_state is None:
+            member.module_state = trial_maker.state_class(trial_maker, member)
+            db.session.add(member.module_state)
+    trial_maker._try_to_prepare_trial_group(group, members)
+    holders = {}
+    for member in members:
+        trial = member.current_trial
+        if trial is not None:
+            trial.answer = member.id
+            trial.complete = trial.finalized = True
+            trial.time_limit_reached = member in timed_out
+            holders[member] = trial.node.vertex_id
+    db.session.flush()
+    return holders
+
+
+def held_node(generation, vertex_id):
+    return HeldGraphNode.query.filter_by(degree=generation, vertex_id=vertex_id).one()
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_vertex_holders_rounds(db_session):
+    trial_maker = held_trial_maker(
+        # A ring with one vertex per member of the group.
+        network_structure=lambda group, population_number: {
+            "label": f"population {population_number}",
+            "vertices": list(range(len(group.participants))),
+            "edges": undirected_edges([(0, 1), (1, 2), (2, 0)]),
+        },
+    )
+    a, b, c = [new_participant() for _ in range(3)]
+    group = holders_group([a, b, c])
+
+    def play(members, timed_out=()):
+        return play_round(trial_maker, group, members, timed_out)
+
+    node = held_node
+
+    assert play([a, b, c], timed_out=[b]) == {a: 0, b: 1, c: 2}
+    assert play([a, b, c]) == {a: 0, b: 1, c: 2}
+    # b's time-out counts as no response, so vertex 1 kept its content.
+    assert node(0, 1).output_without_responses
+    assert node(1, 1).own_content == "kept"
+    assert node(1, 0).own_content == a.id
+    assert node(1, 0).population_label == "population 0"
+    # The plan for each round sees what the round before produced.
+    assert trial_maker.outputs_seen[1] == {0: a.id, 1: "kept", 2: c.id}
+    # The dashboard shows who holds each vertex, and that answered vertices
+    # wait for the rest of the group.
+    (population,) = graph_chain_dashboard_data(trial_maker)["populations"]
+    assert population["sync_group_id"] == group.id
+    heads = {n["vertex_id"]: n for n in population["nodes"] if n["generation"] == 1}
+    assert heads[0]["holder"] == a.id
+    assert heads[0]["status"] == "waiting" and heads[0]["waiting_for"]["round"]
+
+    # b has left: vertex 1 leaves with them, and the plan adds vertex 9.
+    assert play([a, c]) == {a: 0, c: 2}
+    assert node(2, 1).network.target_n_nodes == 2
+    (generation,) = GraphChainGeneration.query.filter_by(
+        trial_maker_id="held", generation=2
+    )
+    assert generation.change["remove_vertices"] == [1]
+    assert trial_maker.outputs_seen[2] == {0: a.id, 1: b.id, 2: c.id}
+    assert node(2, 9).incoming_contents == {0: a.id}
+
+    assert play([a, c]) == {}
+    assert a.trial_status == c.trial_status == "exit"
+    # Nobody held vertex 9, so its final node keeps its content.
+    assert node(3, 9).own_content == "kept"
+    assert node(3, 0).own_content == a.id
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_vertex_holders_newcomers_take_vacant_vertices(db_session):
+    trial_maker = held_trial_maker(
+        VertexHolders(tenure=2, replace_leavers=True), n_generations=4
+    )
+    a, b, c, d, e = [new_participant() for _ in range(5)]
+    group = holders_group([a, b, c])
+
+    def play(members):
+        return play_round(trial_maker, group, members)
+
+    assert play([a, b, c]) == {a: 0, b: 1, c: 2}
+    # b and c left. Their vertices stay, and the newcomer d takes the first.
+    group.add_participant(d)
+    assert play([a, d]) == {a: 0, d: 1}
+    # a's tenure is over, so a retires and the newcomer e takes vertex 0.
+    group.add_participant(e)
+    assert play([a, d, e]) == {d: 1, e: 0}
+    assert a.sync_group_removal_reason("society") == "finished"
+    # No vertex left the network; the plan added vertex 9.
+    assert trial_maker.get_network_structure(3, 0)["vertices"] == [0, 1, 2, 9]
+    # Nobody held vertex 2 since c left.
+    assert held_node(2, 2).own_content == "kept"
+
+
+class NetworkGame(LiveGame):
+    name = "network_game"
+
+    def initial_state(self, players, settings):
+        return {}
+
+    def view(self, state, player):
+        return {}
+
+    def bot(self, view, player, now):
+        return None
+
+
+class LiveGameGraphTrial(GrowthQueryGraphTrial):
+    live_game_class = NetworkGame
+
+
+def test_vertex_holders_refuses_live_games():
+    with pytest.raises(TypeError, match="influence passes only along edges"):
+        held_trial_maker(trial_class=LiveGameGraphTrial)

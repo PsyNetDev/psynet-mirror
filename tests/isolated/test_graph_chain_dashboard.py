@@ -25,7 +25,8 @@ def test_graph_chain_trial_maker_gets_a_dashboard_page(launched_experiment):
     data = session.get(
         f"{base_url}/dashboard/trial_maker/data?trial_maker_id=growing_grid"
     )
-    assert [v["id"] for v in data.json()["vertices"]] == [0, 1, 2, 3]
+    (population,) = data.json()["populations"]
+    assert [v["id"] for v in population["vertices"]] == [0, 1, 2, 3]
     assert (
         session.get(f"{base_url}/dashboard/trial_maker?trial_maker_id=nope").status_code
         == 404

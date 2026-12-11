@@ -81,11 +81,9 @@ def most_deviant(estimates: dict):
 
 
 class TurnoverTrialMaker(GraphChainTrialMaker):
-    def plan_generation(self, experiment, generation):
-        if generation >= N_GENERATIONS:
-            return None
-        members = self.get_network_structure(generation)["vertices"]
-        nodes = self.get_nodes(generation - 1)
+    def plan_generation(self, experiment, population, generation):
+        members = self.get_network_structure(generation, population)["vertices"]
+        nodes = self.get_nodes(generation - 1, population)
         estimates = {v: nodes[v].viable_trials[0].answer for v in members}
         leaving = most_deviant(estimates)
         newcomer = newcomer_id(generation)
@@ -129,7 +127,7 @@ class Exp(psynet.experiment.Experiment):
             check_performance_at_end=False,
             check_performance_every_trial=False,
             recruit_mode="n_trials",
-            max_nodes_per_chain=N_GENERATIONS,
+            n_generations=N_GENERATIONS,
             wait_for_networks=True,
             wait_for_previous_generation=True,
         ),
@@ -154,10 +152,8 @@ class Exp(psynet.experiment.Experiment):
         plans = GraphChainGeneration.query.filter_by(
             trial_maker_id="turnover"
         ).order_by(GraphChainGeneration.generation)
+        assert [plan.generation for plan in plans] == list(range(1, N_GENERATIONS))
         for plan in plans:
-            if plan.generation >= N_GENERATIONS:
-                assert plan.change == {}
-                continue
             # The most deviant lineage of the previous generation left, and
             # a newcomer took its place.
             previous = estimates[plan.generation - 1]

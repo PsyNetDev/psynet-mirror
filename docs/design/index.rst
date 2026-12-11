@@ -8,6 +8,7 @@ Designing experiments
    pages
    trials
    chains
+   transmission_networks
    presenting_trials
    stimuli
    participants

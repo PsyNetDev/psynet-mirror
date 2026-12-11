@@ -20,11 +20,11 @@ from sqlalchemy.orm import joinedload
 
 from psynet.participant import Participant, _lock_and_load_participant
 from psynet.sync import (
-    Grouper,
     ParticipantLinkBarrier,
     ParticipantLinkSyncGroup,
     SimpleSyncGroup,
     SyncGroup,
+    groupers_in_timeline,
 )
 from psynet.utils import get_logger
 
@@ -50,19 +50,15 @@ def _get_grouper_progress():
         )
         return []
 
-    groupers = {}
-    for elt in exp.timeline.all_elts:
-        links = getattr(elt, "links", None) or {}
-        barrier = links.get("barrier")
-        if isinstance(barrier, Grouper) and barrier.id not in groupers:
-            groupers[barrier.id] = {
-                "barrier_id": barrier.id,
-                "group_type": barrier.group_type,
-                "batch_size": getattr(barrier, "batch_size", None),
-                "initial_group_size": getattr(barrier, "initial_group_size", None),
-            }
-
-    return list(groupers.values())
+    return [
+        {
+            "barrier_id": barrier.id,
+            "group_type": barrier.group_type,
+            "batch_size": getattr(barrier, "batch_size", None),
+            "initial_group_size": getattr(barrier, "initial_group_size", None),
+        }
+        for barrier in groupers_in_timeline(exp.timeline)
+    ]
 
 
 def _get_waiting_by_participant_and_barrier():

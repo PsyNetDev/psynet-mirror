@@ -1,0 +1,28 @@
+.melody-keyboard, .melody-choice { max-width: 640px; margin: 0 auto 32px; text-align: center; }
+.melody-choice .sources { display: grid; gap: 8px; margin-bottom: 24px; }
+.melody-choice .source {
+  display: flex; align-items: center; gap: 12px;
+  padding: 8px 12px; border: 1px solid #ddd; border-radius: 8px;
+}
+.melody-choice .source.chosen { border-color: #2e8b57; background: #eef8f1; }
+.melody-choice .source.chosen .choose { background: #2e8b57; color: #fff; }
+.melody-choice .source .label { flex: 1; text-align: left; }
+.melody-keyboard .entry { text-align: center; }
+.melody-keyboard .slots { display: flex; justify-content: center; gap: 8px; margin: 12px 0; }
+.melody-keyboard .slot {
+  width: 44px; height: 44px; line-height: 44px; border: 2px dashed #bbb;
+  border-radius: 6px; font-weight: 600; font-size: 18px;
+}
+.melody-keyboard .slot.filled { border-style: solid; border-color: #3b5b8a; }
+.melody-keyboard .keys { display: inline-flex; margin: 8px 0 12px; }
+.melody-keyboard .key {
+  width: 52px; height: 140px; border: 1px solid #444; background: #fff;
+  border-radius: 0 0 6px 6px; display: flex; align-items: flex-end;
+  justify-content: center; padding-bottom: 8px; font-weight: 600;
+  cursor: pointer; user-select: none;
+}
+.melody-keyboard .key + .key { border-left: none; }
+.melody-keyboard .key:active, .melody-keyboard .key.pressed { background: #e8eef7; }
+.melody-keyboard .key:disabled { cursor: default; color: #999; }
+.melody-keyboard .actions { display: flex; justify-content: center; gap: 8px; }
+.melody-keyboard .slot.pressed { background: #fbe9cf; }
