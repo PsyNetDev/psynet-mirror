@@ -1228,7 +1228,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "dashboard.dashboard_errors",
         ]
 
-        def insert_group(tab_list, title, route_names):
+        def insert_group(tab_list, title, route_names, extra_children=list):
             route_names = [
                 route_name for route_name in route_names if route_name in route2tab
             ]
@@ -1237,22 +1237,38 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             group = DashboardTab(
                 title=title,
                 route_name=route_names[0],
-                children_function=lambda: [
-                    route2tab[route_name] for route_name in route_names
-                ],
+                children_function=lambda: (
+                    [route2tab[route_name] for route_name in route_names]
+                    + extra_children()
+                ),
             )
             return tab_list + [group]
+
+        def trial_maker_tabs():
+            return [
+                DashboardTab(
+                    title=f"{trial_maker.dashboard_page_title}: {trial_maker.id}",
+                    route_name="dashboard_trial_maker",
+                    params={"trial_maker_id": trial_maker.id},
+                )
+                for trial_maker in cls.timeline.trial_makers.values()
+                if trial_maker.dashboard_page_title is not None
+            ]
 
         new_tab_list = [route2tab["dashboard.dashboard_index"]]
         new_tab_list = insert_group(new_tab_list, "Server", server_children)
         new_tab_list = insert_group(new_tab_list, "Recruiter", recruiter_children)
-        new_tab_list = insert_group(new_tab_list, "Monitor", monitor_children)
+        new_tab_list = insert_group(
+            new_tab_list, "Monitor", monitor_children, trial_maker_tabs
+        )
         new_tab_list += [route2tab["dashboard.dashboard_data"]]
         new_tab_list += [route2tab["dashboard.dashboard_export"]]
         new_tab_list += [route2tab["dashboard.dashboard_database"]]
         new_tab_list += [route2tab["dashboard.dashboard_develop"]]
         inserted_routes = (
             [tab.route_name for tab in new_tab_list]
+            # Only reachable through the trial maker entries under Monitor.
+            + ["dashboard.dashboard_trial_maker"]
             + server_children
             + recruiter_children
             + monitor_children
@@ -5267,6 +5283,16 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                     "/static/scripts/d3.v4.js",
                 ),
                 (
+                    resources.files("psynet")
+                    / "resources/libraries/cytoscape-3.35.1/cytoscape.min.js",
+                    "/static/scripts/cytoscape.min.js",
+                ),
+                (
+                    resources.files("psynet")
+                    / "resources/scripts/dashboard_graph_chain.js",
+                    "/static/scripts/dashboard_graph_chain.js",
+                ),
+                (
                     resources.files("psynet") / "resources/libraries/d3/d3-tip.min.js",
                     "/static/scripts/d3-tip.min.js",
                 ),
@@ -5677,6 +5703,17 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         from .dashboard.lucid import report_lucid
 
         return report_lucid()
+
+    @dashboard_tab("Trial maker")
+    @classmethod
+    def dashboard_trial_maker(cls):
+        """Show the dashboard page of the trial maker given by ``trial_maker_id``."""
+        return _dashboard_trial_maker().dashboard_page()
+
+    @dashboard.route("/trial_maker/data")
+    @login_required
+    def dashboard_trial_maker_data():  # noqa F811
+        return jsonify(_dashboard_trial_maker().dashboard_data())
 
     @dashboard_tab("Sync groups")
     @classmethod
@@ -8861,3 +8898,12 @@ def _dashboard_pseudonym_name(participant):
             "Participant %s has an unknown pseudonym.", participant.id, exc_info=True
         )
         return None
+
+
+def _dashboard_trial_maker():
+    """Return the trial maker named by the request's ``trial_maker_id``, if it has a dashboard page."""
+    trial_maker_id = request.args.get("trial_maker_id")
+    trial_maker = get_experiment().timeline.trial_makers.get(trial_maker_id)
+    if trial_maker is None or trial_maker.dashboard_page_title is None:
+        flask.abort(404, f"No trial maker dashboard page for {trial_maker_id!r}.")
+    return trial_maker

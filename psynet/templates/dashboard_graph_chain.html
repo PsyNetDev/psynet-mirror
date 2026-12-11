@@ -1,0 +1,87 @@
+{% extends "psynet_dashboard.html" %}
+{% block stylesheets %}
+    {{ super() }}
+    <style>
+        #graph-chain-canvas {
+            height: 520px;
+            border: 1px solid #dee2e6;
+            border-radius: 0.375rem;
+        }
+
+        #graph-chain-generation {
+            width: 100%;
+        }
+
+        .graph-chain-legend span {
+            display: inline-block;
+            margin-right: 1rem;
+            font-size: 0.875rem;
+        }
+
+        .graph-chain-swatch {
+            display: inline-block;
+            width: 0.8rem;
+            height: 0.8rem;
+            border-radius: 50%;
+            margin-right: 0.3rem;
+            vertical-align: middle;
+        }
+
+        #graph-chain-table td {
+            min-width: 2.5rem;
+            text-align: center;
+            cursor: pointer;
+            font-size: 0.75rem;
+        }
+
+        #graph-chain-table th.current,
+        #graph-chain-table td.current {
+            outline: 2px solid #212529;
+            outline-offset: -2px;
+        }
+    </style>
+{% endblock %}
+{% block body %}
+    <h1>{{ title }}</h1>
+    <div class="row align-items-center mb-2">
+        <div class="col-md-8">
+            <label for="graph-chain-generation" class="form-label mb-0">
+                Generation <strong id="graph-chain-generation-label"></strong>
+            </label>
+            <input type="range" class="form-range" id="graph-chain-generation" min="0" step="1">
+        </div>
+        <div class="col-md-4">
+            <div class="form-check form-switch">
+                <input class="form-check-input" type="checkbox" id="graph-chain-live" checked>
+                <label class="form-check-label" for="graph-chain-live">
+                    Live: follow the latest generation and refresh every 5 seconds
+                </label>
+            </div>
+        </div>
+    </div>
+    <p id="graph-chain-change" class="text-muted"></p>
+    <div class="graph-chain-legend mb-2" id="graph-chain-legend"></div>
+    <div class="row">
+        <div class="col-md-8">
+            <div id="graph-chain-canvas"></div>
+        </div>
+        <div class="col-md-4">
+            <div id="graph-chain-details" class="text-muted">Click a vertex, or a cell of the table below, to see its node and trials.</div>
+        </div>
+    </div>
+    <h2 class="h5 mt-4">Vertices by generation</h2>
+    <div class="table-responsive">
+        <table class="table table-sm table-bordered w-auto" id="graph-chain-table"></table>
+    </div>
+{% endblock %}
+{% block scripts %}
+    {{ super() }}
+    <script src="/static/scripts/cytoscape.min.js"></script>
+    <script>
+        window.graphChainDashboard = {
+            data: {{ data | tojson }},
+            dataUrl: {{ url_for("dashboard.dashboard_trial_maker_data", trial_maker_id=trial_maker_id) | tojson }},
+        };
+    </script>
+    <script src="/static/scripts/dashboard_graph_chain.js"></script>
+{% endblock %}

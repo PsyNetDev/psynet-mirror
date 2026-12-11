@@ -6,6 +6,7 @@ from dallinger.models import Node
 from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import OperationalError
 
+from psynet.dashboard.graph_chain import graph_chain_dashboard_data
 from psynet.experiment import get_experiment
 from psynet.participant import Participant
 from psynet.perf_test.measure import busy_early_finish_stats
@@ -1135,6 +1136,40 @@ def test_graph_plan_generation_adds_and_removes_vertices(db_session, participant
         3: 3,
         4: 2,
     }
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_dashboard_data_explains_waiting(db_session, participant):
+    trial_maker = make_graph_trial_maker(
+        {"vertices": [1, 2], "edges": [{"origin": 2, "target": 1}]},
+        maker_class=PlannedGraphTrialMaker,
+    )
+    trial_maker.planned = []
+    trial_maker.changes = {
+        1: {"add_vertices": [3], "add_edges": [{"origin": 2, "target": 3}]}
+    }
+    trial_maker.create_networks_across(get_experiment())
+
+    def states():
+        data = graph_chain_dashboard_data(trial_maker)
+        return {(n["vertex_id"], n["generation"]): n for n in data["nodes"]}
+
+    finish_heads(trial_maker, participant, [1])
+    assert states()[2, 0]["status"] == "collecting"
+    assert states()[1, 0]["status"] == "waiting"
+    assert states()[1, 0]["waiting_for"] == {"incoming": [2], "unplanned": True}
+
+    finish_heads(trial_maker, participant, [2])
+    poll_growth(trial_maker)
+    nodes = states()
+    assert nodes[1, 0]["status"] == "complete"
+    assert {nodes[v, 1]["status"] for v in [1, 2, 3]} == {"collecting"}
+    data = graph_chain_dashboard_data(trial_maker)
+    assert data["generations"][1]["add_vertices"] == [3]
+    assert data["max_generation"] == 1
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,1 @@
+Added dashboard pages for trial makers: a trial maker that sets `dashboard_page_title` and implements `dashboard_page` (and optionally `dashboard_data`, served at `/dashboard/trial_maker/data?trial_maker_id=<id>`) gets an entry under the dashboard's Monitor menu.

@@ -480,6 +480,10 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
 
     vertex_id = Column(Integer)
 
+    def dashboard_summary(self) -> str:
+        """Return a short description of this node's content for the graph chain dashboard."""
+        return repr(self.own_content)
+
     @property
     def incoming_vertex_ids(self):
         """The vertices whose nodes at the previous generation fed this node."""
@@ -632,6 +636,20 @@ class GraphChainTrialMaker(ChainTrialMaker):
     @property
     def default_network_class(self):
         return GraphChainNetwork
+
+    dashboard_page_title = "Graph"
+
+    def dashboard_page(self):
+        """Show the network at each generation, and why vertices are waiting."""
+        from ..dashboard.graph_chain import render_graph_chain_page
+
+        return render_graph_chain_page(self)
+
+    def dashboard_data(self):
+        """Return the topology and node states that the dashboard page draws."""
+        from ..dashboard.graph_chain import graph_chain_dashboard_data
+
+        return graph_chain_dashboard_data(self)
 
     def create_networks_across(self, experiment):
         network_structure = self.network_structure
@@ -1242,15 +1260,16 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
     def _missing_ready_incoming(self, target_vertex_id, generation):
         """
-        Select edges into the target at ``generation`` whose origin is not ready.
+        Select the origins of edges into the target at ``generation`` that are not ready.
 
         The origin is ready when its node at ``generation - 1`` has finished
-        its trials. Callers correlate the select and test that it is empty.
+        its trials. Growth correlates the select and tests that it is empty;
+        :meth:`_growth_blockers` runs it to list the origins.
         """
         incoming_network = aliased(self.network_class)
         incoming_head = aliased(self.node_class)
         return (
-            select(GraphChainEdge.id)
+            select(GraphChainEdge.origin_vertex_id)
             .outerjoin(
                 incoming_network,
                 and_(
@@ -1291,15 +1310,40 @@ class GraphChainTrialMaker(ChainTrialMaker):
         ]
         if self.plans_generations:
             conditions.append(
-                select(GraphChainGeneration.id)
-                .where(
-                    GraphChainGeneration.trial_maker_id == network_cls.trial_maker_id,
-                    GraphChainGeneration.generation == generation,
-                )
+                self._generation_planned(generation)
                 .correlate(network_cls, node_cls)
                 .exists()
             )
         return and_(*conditions)
+
+    def _generation_planned(self, generation):
+        """Select the row recording that ``generation`` has been planned."""
+        return select(GraphChainGeneration.id).where(
+            GraphChainGeneration.trial_maker_id == self.id,
+            GraphChainGeneration.generation == generation,
+        )
+
+    def _growth_blockers(self, vertex_id, generation):
+        """
+        Say what, apart from its own trials, stops a vertex from starting ``generation``.
+
+        Uses the same conditions as :meth:`network_ready_to_grow_condition`
+        and :meth:`_start_added_vertices`.
+
+        Returns
+        -------
+        dict
+            ``"incoming"``: the incoming vertices whose node at
+            ``generation - 1`` isn't ready yet; ``"unplanned"``: whether
+            ``generation`` still waits for :meth:`plan_generation`.
+        """
+        incoming = db.session.scalars(
+            self._missing_ready_incoming(vertex_id, generation)
+        ).all()
+        unplanned = self.plans_generations and not db.session.scalar(
+            select(self._generation_planned(generation).exists())
+        )
+        return {"incoming": sorted(set(incoming)), "unplanned": unplanned}
 
     def network_is_ready_to_grow(self, network):
         db.session.flush()

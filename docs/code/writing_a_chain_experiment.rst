@@ -241,6 +241,19 @@ returns the structure at a given generation, and the
 :class:`~psynet.trial.graph.GraphChainGeneration` tables in the export record which generations each
 vertex and edge applied to, and what each plan changed.
 
+To watch a graph chain while it runs, open **Monitor > Graph: <trial maker
+ID>** in the dashboard. Its slider moves through the generations, drawing the
+network as it was at each, coloured by each vertex's state there: collecting
+trials, waiting to grow, complete, final or failed. Clicking a vertex shows
+its content and trials, and, if it is waiting, which incoming vertices it is
+waiting for or whether the next generation still needs planning. The table
+under the graph shows every vertex at every generation, so a stalled vertex
+shows up as a row that stops changing. Override ``dashboard_summary`` on the
+node class to change how a node's content is described there. Other trial
+makers can add a page of their own in the same way by setting
+:attr:`~psynet.trial.main.TrialMaker.dashboard_page_title` and implementing
+:meth:`~psynet.trial.main.TrialMaker.dashboard_page`.
+
 The ``features/graph_network_changes`` demo grows and shrinks a grid on a
 fixed schedule. The ``experiments/graph_turnover`` demo ends the most
 deviant lineage each generation and starts a newcomer.

@@ -2883,6 +2883,28 @@ class TrialMaker(Module):
     def visualize_tooltip(self):
         return super().visualize_tooltip()
 
+    dashboard_page_title: Optional[str] = None
+    """
+    Title of this trial maker's dashboard page, or ``None`` for no page.
+
+    A trial maker with a title gets an entry under the dashboard's Monitor
+    menu, which shows :meth:`dashboard_page`.
+    """
+
+    def dashboard_page(self) -> str:
+        """
+        Return the HTML of this trial maker's dashboard page.
+
+        Override together with :attr:`dashboard_page_title`. The page can
+        fetch :meth:`dashboard_data` from
+        ``/dashboard/trial_maker/data?trial_maker_id=<id>`` to refresh itself.
+        """
+        raise NotImplementedError
+
+    def dashboard_data(self) -> dict:
+        """Return JSON-serializable data for this trial maker's dashboard page."""
+        raise NotImplementedError
+
     @property
     def n_trials_pending(self):
         return sum(

@@ -30,6 +30,9 @@ Key features:
   options to pay or dismiss the bonus.
 - **Monitor > Errors:** Every recorded error with its stack trace; see
   :doc:`Error logging </deploy/reference/errors>`.
+- **Monitor > Graph: <trial maker>:** For each graph chain trial maker, the
+  network at any generation, each vertex's state and trials, and why a
+  vertex is waiting; see :ref:`graph_chains`.
 - **Monitor > Logger:** A live stream of log output.
 - **Monitor > Resources:** The server's CPU, memory and disk usage.
 - **Database:** Browse the database tables.
