@@ -184,7 +184,8 @@ class GraphChainGeneration(SQLBase, SQLMixin):
 
     Only used by trial makers that plan generations (see
     :meth:`GraphChainTrialMaker.plan_generation`). ``change`` is the change to
-    the population's network structure that the plan made, if any.
+    the population's network structure that the plan made, or ``{}`` if it
+    made none.
     """
 
     __tablename__ = "graph_chain_generation"
@@ -1109,9 +1110,12 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
         The result has the same form as the ``network_structure`` argument:
         ``"vertices"`` lists the vertices with a node at ``generation``, and
-        ``"edges"`` lists the edges used to build those nodes. Inside
-        :meth:`plan_generation`, this is the structure before the plan's
-        change.
+        ``"edges"`` lists the edges used to build those nodes. This includes
+        a vertex removed at ``generation``, whose final node is there; its
+        last answers still reach its neighbours. Inside
+        :meth:`plan_generation`, ``get_network_structure(generation,
+        population)`` is the structure before the plan's change, so its
+        vertices are the ones that the plan can remove.
 
         Parameters
         ----------
@@ -1176,18 +1180,33 @@ class GraphChainTrialMaker(ChainTrialMaker):
         Returns
         -------
         dict
-            The non-failed nodes at ``generation``, by vertex ID.
+            The non-failed nodes at ``generation``, by vertex ID. A vertex
+            removed at ``generation`` is left out: its node there is the final
+            node that ends its chain, not part of that generation.
         """
         population = self._population(population)
         nodes = (
             self.node_class.query.join(
                 GraphChainNetwork, self.node_class.network_id == GraphChainNetwork.id
             )
+            .join(
+                GraphChainVertex,
+                _same_vertex(
+                    GraphChainNetwork,
+                    GraphChainVertex.trial_maker_id,
+                    GraphChainVertex.population,
+                    GraphChainVertex.vertex_id,
+                ),
+            )
             .filter(
                 GraphChainNetwork.trial_maker_id == self.id,
                 GraphChainNetwork.population == population,
                 self.node_class.degree == generation,
                 self.node_class.failed.is_(False),
+                or_(
+                    GraphChainVertex.last_generation.is_(None),
+                    GraphChainVertex.last_generation > generation,
+                ),
             )
             .all()
         )
@@ -1263,11 +1282,13 @@ class GraphChainTrialMaker(ChainTrialMaker):
         generation from 1 to ``n_generations - 1``, before the first node of
         that generation is created in that population, so the change applies
         to every node of the generation. The final nodes at ``n_generations``,
-        which take no trials, are built with the last planned structure. By default, PsyNet calls it as soon
-        as any of the population's vertices is ready to start the
-        generation, when others may still be finishing the previous one; set
-        ``wait_for_previous_generation=True`` to call it only once the
-        population's whole previous generation has finished. With
+        which take no trials, are built with the last planned structure. By
+        default, PsyNet calls it once the population's whole previous
+        generation has finished. With ``wait_for_previous_generation=False``,
+        it calls it as soon as any of the population's vertices is ready to
+        start the generation, when others may still be finishing the previous
+        one. If it raises, the error is logged and PsyNet tries again on the
+        next poll, while the population's next generation waits. With
         :class:`HeldGraphChainTrialMaker`, it is called at the start of each round, once the
         whole group has finished the previous one, after the vertices of
         members who left have been removed.
@@ -1343,10 +1364,23 @@ class GraphChainTrialMaker(ChainTrialMaker):
             return
         for population in self.populations:
             generation = self._next_unplanned_generation(population.number)
-            if generation is not None and self._generation_is_due(
+            if generation is None or not self._generation_is_due(
                 population.number, generation
             ):
-                self._plan_generation(experiment, population, generation)
+                continue
+            # One population's failing plan must not hold back the others.
+            try:
+                with db.session.begin_nested():
+                    self._plan_generation(experiment, population, generation)
+            except Exception:
+                logger.exception(
+                    "Trial maker %r could not plan generation %i of population "
+                    "%i (%r); retrying on the next poll.",
+                    self.id,
+                    generation,
+                    population.number,
+                    population.label,
+                )
         self._start_added_vertices(experiment)
 
     def _next_unplanned_generation(self, population):

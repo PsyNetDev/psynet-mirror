@@ -402,7 +402,7 @@ def test_a_sync_group_takes_one_place_on_a_node(db_session, participant):
     assert not trial_maker._claim_node_capacity(node)
     assert trial_maker.n_trials_still_required == 0
 
-    node.create_seed(get_experiment(), participant)
+    trial_maker.grow_network(node.network, get_experiment(), check_readiness=False)
     assert node.answered_by_reduced_group
 
 
@@ -1374,7 +1374,8 @@ def test_graph_plan_generation_adds_and_removes_vertices(db_session, participant
     start = trial_maker.get_nodes(1)[4]
     assert start.own_content is None
     assert list(start.incoming_contents) == [1]
-    assert set(trial_maker.get_nodes(1)) == {1, 2, 3, 4}
+    # Vertex 2's final node isn't part of generation 1.
+    assert set(trial_maker.get_nodes(1)) == {1, 3, 4}
 
     finish_heads(trial_maker, participant, [1, 3, 4])
     poll_growth(trial_maker)
@@ -1470,17 +1471,28 @@ def test_graph_wait_for_previous_generation(db_session, participant):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-def test_graph_plan_generation_rejects_invalid_changes(db_session, participant):
+def test_graph_invalid_plan_holds_back_only_its_population(
+    db_session, participant, caplog
+):
+    class OneInvalidPlan(GrowthQueryGraphTrialMaker):
+        def plan_generation(self, experiment, population, generation):
+            return {"add_vertices": [2]} if population.label == "bad" else None
+
     trial_maker = make_graph_trial_maker(
-        {"vertices": [1, 2], "edges": []}, maker_class=PlannedGraphTrialMaker
+        [
+            {"vertices": [1], "edges": [], "label": "good"},
+            {"vertices": [2], "edges": [], "label": "bad"},
+        ],
+        maker_class=OneInvalidPlan,
     )
-    trial_maker.planned = []
-    trial_maker.changes = {1: {"add_vertices": [2]}}
     trial_maker.create_networks_across(get_experiment())
     finish_heads(trial_maker, participant, [1, 2])
 
-    with pytest.raises(ValueError, match="can't be reused"):
-        trial_maker.prepare_to_grow(get_experiment())
+    trial_maker.prepare_to_grow(get_experiment())
+
+    planned = GraphChainGeneration.query.filter_by(trial_maker_id=trial_maker.id)
+    assert [g.population for g in planned] == [0]
+    assert "can't be reused" in caplog.text
 
 
 @pytest.mark.parametrize(

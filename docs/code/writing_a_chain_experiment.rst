@@ -20,7 +20,8 @@ Start nodes are built in a function, like the nodes of a static experiment:
 
 The rule for making the next node is the node class's
 :meth:`~psynet.trial.chain.ChainNode.make_next_definition` method. PsyNet calls
-it on the current node once that node has ``trials_per_node`` usable trials,
+it on the current node once that node has all its usable trials (see
+``trials_per_node`` and ``groups_per_node`` below),
 and uses the returned dictionary as the next node's definition. In the demo,
 the next story is the previous participant's retelling:
 
@@ -144,8 +145,14 @@ Chain length and trials per node
   other participant is given that node, even if they ask at the same moment.
 - ``groups_per_node`` (default ``1``) replaces ``trials_per_node`` when the
   trial maker has ``sync_group_type``: each group gives a node one answer,
-  made of a trial from each member. If members drop out, the node keeps the
-  rest of the group and gets ``answered_by_reduced_group``.
+  made of a trial from each member. The node's ``summarize_trials`` or
+  ``make_next_definition`` sees every member's trial, from every group, so
+  group them by ``trial.sync_group_id`` to combine each group's answer
+  first. If members' trials fail, for example because they leave mid-trial,
+  the node keeps the rest of the group and gets
+  ``answered_by_reduced_group``. A group that was already smaller when it
+  reached the node isn't marked; compare the number of trials per group with
+  the grouper's ``initial_group_size`` to find those.
 - ``max_nodes_per_chain``: the chain is full after this many nodes.
 - ``expected_trials_per_participant`` and ``max_trials_per_participant``: an
   integer, or ``"n_start_nodes"``.
@@ -230,8 +237,10 @@ populations are independent observations; pass ``stay_in_population=False``
 to let them contribute to several. The
 :class:`~psynet.trial.graph.GraphChainPopulation` table in the export records
 each population's number, label and starting structure; networks and nodes
-record their population's number as ``population``, and ``population_label``
-gives its label.
+record their population's number as ``population``. In code,
+``network.population_label`` and ``node.population_label`` give the label;
+in the exported CSV files, join on ``trial_maker_id`` and ``population`` (the
+population table's ``number``) to get it.
 
 To change the network during the experiment, override
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`. PsyNet
@@ -259,7 +268,10 @@ every vertex has finished the one before, so that the change can depend on
 the previous generation's answers. If the changes are fixed in advance, as in
 this demo, pass ``wait_for_previous_generation=False``: then PsyNet plans a
 generation as soon as any vertex is ready to start it, while other vertices
-may still be finishing the previous one.
+may still be finishing the previous one. If ``plan_generation`` raises, the
+error goes to the server log (the clock process) and PsyNet tries again on
+the next poll; that population's next generation waits meanwhile, but other
+populations carry on.
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.get_outputs` returns
 what each node of a generation produced, by vertex ID, so
 ``self.get_outputs(generation - 1, population)`` gives the previous
@@ -356,7 +368,10 @@ Members keep their vertex, and newcomers take the vacant vertices in order;
 a newcomer left without one sits out the round. A member never moves to
 another vertex, because they would carry what they saw outside the
 network's edges, so if ``plan_generation`` removes the vertex of a member
-who stays, that member finishes. The
+who stays, that member finishes. Members who finish this way, and members
+who retire, leave the group, so if the group may shrink, give the grouper
+a ``quorum`` below its group size; otherwise the remaining members are
+failed at the next barrier as below quorum. The
 ``features/graph_vertex_holders`` demo runs groups of three on a ring of four, so
 one vertex is always empty.
 

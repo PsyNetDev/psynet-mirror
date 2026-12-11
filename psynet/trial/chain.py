@@ -800,7 +800,9 @@ class ChainNode(TrialNode):
     answered_by_reduced_group
         With ``groups_per_node``, ``True`` if a group that answered the node
         had some of its members' trials fail, so that its answer comes from
-        fewer members than it started with.
+        fewer members than it started the node with. Set when the chain
+        grows from the node. A group that was already smaller when it reached
+        the node isn't marked.
     """
 
     key = Column(String, index=True)
@@ -1042,7 +1044,6 @@ class ChainNode(TrialNode):
 
     def create_seed(self, experiment, participant):
         trials = self.completed_and_processed_trials
-        self._note_reduced_groups(trials)
         return self.summarize_trials(trials, experiment, participant)
 
     def _note_reduced_groups(self, trials):
@@ -3467,6 +3468,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         participant = None
         if not check_readiness or self.network_is_ready_to_grow(network):
             head = network.head
+            head._note_reduced_groups(head.completed_and_processed_trials)
 
             if is_method_overridden(head, ChainNode, "make_next_definition"):
                 # make_next_definition is a more recent interface for creating definitions,
