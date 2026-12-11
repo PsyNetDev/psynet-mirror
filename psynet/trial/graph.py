@@ -25,12 +25,21 @@ a generation is built with the same structure. When generations are planned,
 a generation is created before it is planned. Planning happens only in the
 growth poller (:meth:`GraphChainTrialMaker.prepare_to_grow`), which is what
 keeps a plan from racing with growth in participant requests.
+
+With :class:`Seats`, a group's population grows only in its members'
+requests, holding the population's row lock: at each round's barrier, or,
+with ``Seats(wait_for="neighbours")``, whenever a member asks for their next
+trial. There, a member who leaves takes their vertex out from the generation
+after its current node, which other vertices may already have reached; that
+is safe, because removing a vertex at ``g`` doesn't change how nodes at
+``g`` are built.
 """
 
 from dataclasses import dataclass
 from typing import Callable, Literal, Optional, Sequence, Type, Union
 
 from dallinger import db
+from dallinger.models import timenow
 from sqlalchemy import (
     Boolean,
     Column,
@@ -50,7 +59,14 @@ from sqlalchemy.orm import aliased
 from ..data import SQLBase, SQLMixin, register_table
 from ..db import forbid_commits
 from ..field import PythonObject
-from ..sync import LateAction, SyncGroupRound, _execute_advisory_xact_lock
+from ..sync import (
+    LateAction,
+    SyncGroup,
+    SyncGroupRound,
+    _execute_advisory_xact_lock,
+    _lock_free_participants,
+)
+from ..timeline import CodeBlock, conditional
 from ..utils import (
     NoArgumentProvided,
     call_function_with_context,
@@ -78,7 +94,8 @@ class GraphChainPopulation(SQLBase, SQLMixin):
 
     With :class:`Seats`, each sync group is one population, created when the
     group first reaches the trial maker. ``sync_group_id`` records the group,
-    and ``generation`` is the generation its members are answering.
+    and ``generation`` is the generation its members are answering, or with
+    ``Seats(wait_for="neighbours")`` the earliest one any vertex is at.
     """
 
     __tablename__ = "graph_chain_population"
@@ -122,6 +139,9 @@ class GraphChainVertex(SQLBase, SQLMixin):
     until ``n_generations``; a vertex removed at generation ``g`` ends,
     like any chain, with a final node at ``g`` that takes no trials.
     Vertex IDs are unique within a ``population``.
+
+    With ``Seats(wait_for="neighbours")``, ``seat_holder_id`` is the
+    participant who holds the vertex, or ``None`` while it is vacant.
     """
 
     __tablename__ = "graph_chain_vertex"
@@ -135,6 +155,7 @@ class GraphChainVertex(SQLBase, SQLMixin):
     first_generation = Column(Integer, default=0)
     last_generation = Column(Integer)
     seed = Column(PythonObject)
+    seat_holder_id = Column(Integer, ForeignKey("participant.id"), index=True)
 
     __table_args__ = (
         UniqueConstraint(
@@ -237,13 +258,32 @@ class Seats:
         If set, a member whose trials ended on their time limit this many
         rounds in a row is removed from the group, as if late, and their
         vertex is treated like a leaver's.
+
+    wait_for :
+        ``"group"`` (default) runs the generations in lockstep, as described
+        above. ``"neighbours"`` starts the group's first round together, but
+        then gives each member their next trial as soon as the vertices they
+        read from have finished the previous generation, so members wait
+        only for those neighbours, and parts of the network can be a few
+        generations apart. Members keep their vertex, a newcomer is admitted
+        as soon as a vertex is vacant, and
+        :meth:`GraphChainTrialMaker.plan_generation` is called when the
+        first vertex reaches a generation, so it can't read
+        :meth:`GraphChainTrialMaker.get_outputs`. See
+        :ref:`graph_chains_seated_neighbours`.
     """
 
     tenure: Optional[int] = None
     replace_leavers: bool = False
     max_missed_rounds: Optional[int] = None
+    wait_for: str = "group"
 
     def __post_init__(self):
+        if self.wait_for not in ("group", "neighbours"):
+            raise ValueError(
+                'Seats wait_for must be "group" or "neighbours", got '
+                f"{self.wait_for!r}."
+            )
         for name in ["tenure", "max_missed_rounds"]:
             value = getattr(self, name)
             if value is not None and (not isinstance(value, int) or value < 1):
@@ -991,6 +1031,14 @@ class GraphChainTrialMaker(ChainTrialMaker):
             chains_per_participant = None
             trials_per_node = 1
         self.seats = seats
+        if self._waits_for_neighbours and is_method_overridden(
+            self, GraphChainTrialMaker, "assign_seats"
+        ):
+            raise TypeError(
+                f'Trial maker {id_!r}: with Seats(wait_for="neighbours"), '
+                "members keep their vertex and newcomers take vacant ones, so "
+                f"{type(self).__name__} can't override assign_seats."
+            )
         if seats is not None:
             # Members who sit out a round wait at the round's barrier, whose
             # own settings limit the wait.
@@ -1331,7 +1379,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         one.
 
         It needs the whole generation to have finished, so it works with
-        :class:`Seats` or ``wait_for_previous_generation=True``.
+        :class:`Seats` (except ``wait_for="neighbours"``) or
+        ``wait_for_previous_generation=True``.
 
         Parameters
         ----------
@@ -1347,10 +1396,13 @@ class GraphChainTrialMaker(ChainTrialMaker):
         dict
             The outputs of the non-failed nodes at ``generation``, by vertex ID.
         """
-        if self.seats is None and not self.wait_for_previous_generation:
+        if self._waits_for_neighbours or (
+            self.seats is None and not self.wait_for_previous_generation
+        ):
             raise RuntimeError(
                 f"Trial maker {self.id!r}: get_outputs needs the whole "
-                "generation to have finished, so pass seats=Seats() or "
+                "generation to have finished, so pass seats=Seats() (with "
+                'the default wait_for="group") or '
                 "wait_for_previous_generation=True."
             )
         from ..experiment import get_experiment
@@ -1392,7 +1444,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
         population's whole previous generation has finished. With
         :class:`Seats`, it is called at the start of each round, once the
         whole group has finished the previous one, after the vertices of
-        members who left have been removed.
+        members who left have been removed; with
+        ``Seats(wait_for="neighbours")``, it is called when the first of the
+        group's vertices is ready to start the generation.
 
         Changes take effect as follows:
 
@@ -1829,7 +1883,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         members = sorted(participants, key=lambda p: p.id)
         with forbid_commits(f"{type(self).__name__} seated round"):
             self._start_seated_round(experiment, group, population, members)
-        self._start_group_round(group, members)
+        if not self._waits_for_neighbours:
+            self._start_group_round(group, members)
 
     def _create_group_population(self, experiment, group):
         """Create the population of a group reaching the trial maker for the first time."""
@@ -1902,6 +1957,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 f"names members or vertices not in round {generation}: "
                 f"{sorted(unknown)}."
             )
+        if self._waits_for_neighbours:
+            for vertex in self._population_vertices(population):
+                vertex.seat_holder_id = next(
+                    (pid for pid, v in seats.items() if v == vertex.vertex_id), None
+                )
         for member in members:
             if member.id not in seats:
                 member.current_trial, member.trial_status = None, "wait"
@@ -1923,6 +1983,21 @@ class GraphChainTrialMaker(ChainTrialMaker):
         seats = self.seats
         if seats.tenure is None and seats.max_missed_rounds is None:
             return members, []
+        trials = self._seated_trials(group, members)
+        staying, retired = [], []
+        for member in members:
+            reason = self._departure_reason(trials.get(member.id, []))
+            if reason is None:
+                staying.append(member)
+                continue
+            if reason == "finished":
+                retired.append(member)
+            group.remove_participant(member, reason=reason)
+            member.current_trial, member.trial_status = None, "exit"
+        return staying, retired
+
+    def _seated_trials(self, group, members):
+        """Return the members' trials in the group, oldest first, by participant ID."""
         trials = {}
         for trial in GraphChainTrial.query.filter(
             GraphChainTrial.trial_maker_id == self.id,
@@ -1930,25 +2005,20 @@ class GraphChainTrialMaker(ChainTrialMaker):
             GraphChainTrial.participant_id.in_([m.id for m in members]),
         ).order_by(GraphChainTrial.id):
             trials.setdefault(trial.participant_id, []).append(trial)
-        staying, retired = [], []
-        for member in members:
-            mine = trials.get(member.id, [])
-            recent = mine[-seats.max_missed_rounds :] if seats.max_missed_rounds else []
-            if (
-                seats.max_missed_rounds
-                and len(recent) == seats.max_missed_rounds
-                and all(t.time_limit_reached for t in recent)
+        return trials
+
+    def _departure_reason(self, trials):
+        """Return ``"late"`` or ``"finished"`` if a member with these trials must leave, by ``max_missed_rounds`` or ``tenure``."""
+        seats = self.seats
+        if seats.max_missed_rounds:
+            recent = trials[-seats.max_missed_rounds :]
+            if len(recent) == seats.max_missed_rounds and all(
+                t.time_limit_reached for t in recent
             ):
-                reason = "late"
-            elif seats.tenure is not None and len(mine) >= seats.tenure:
-                reason = "finished"
-                retired.append(member)
-            else:
-                staying.append(member)
-                continue
-            group.remove_participant(member, reason=reason)
-            member.current_trial, member.trial_status = None, "exit"
-        return staying, retired
+                return "late"
+        if seats.tenure is not None and len(trials) >= seats.tenure:
+            return "finished"
+        return None
 
     def _previous_seats(self, group):
         """Return the vertex each member answered in the group's last round, by participant ID."""
@@ -2008,6 +2078,395 @@ class GraphChainTrialMaker(ChainTrialMaker):
         ):
             self._start_vertex(experiment, vertex)
         db.session.flush()
+
+    @property
+    def _waits_for_neighbours(self):
+        return self.seats is not None and self.seats.wait_for == "neighbours"
+
+    def _prepare_trial_in_group(self):
+        if not self._waits_for_neighbours:
+            return super()._prepare_trial_in_group()
+        # Only the group's first round goes through the barrier.
+        return conditional(
+            lambda participant: self._started_population_id(participant) is not None,
+            CodeBlock(self._prepare_trial_with_neighbours),
+            super()._prepare_trial_in_group(),
+        )
+
+    def _trial_wait_timeout(self):
+        if not self._waits_for_neighbours:
+            return super()._trial_wait_timeout()
+        timeout = dict(max_loop_time=self._neighbour_wait_limit)
+        if self.sync_group_max_wait_action == "leave_group":
+            timeout.update(fail_on_timeout=False, on_timeout=self._stop_waiting)
+        return timeout
+
+    def _neighbour_wait_limit(self, participant):
+        """Return how long a member may wait for their neighbours; a newcomer waits for a vacancy instead (see :meth:`_claim_vacant_vertex`)."""
+        group = participant.active_sync_groups.get(self.sync_group_type)
+        if group is not None and group._is_pending(participant):
+            return None
+        return self.sync_group_max_wait_time
+
+    def _stop_waiting(self, participant):
+        """Remove a member who waited too long for their neighbours, with ``sync_group_max_wait_action="leave_group"``."""
+        group = participant.active_sync_groups.get(self.sync_group_type)
+        if group is not None:
+            group.remove_participant(participant, reason="waited_too_long")
+        participant.current_trial, participant.trial_status = None, "exit"
+
+    def _started_population_id(self, participant):
+        """Return the ID of the population of the participant's group, once its first round has started."""
+        group = participant.active_sync_groups.get(self.sync_group_type)
+        if group is None:
+            return None
+        return db.session.scalar(
+            select(GraphChainPopulation.id).where(
+                GraphChainPopulation.trial_maker_id == self.id,
+                GraphChainPopulation.sync_group_id == group.id,
+                GraphChainPopulation.generation.is_not(None),
+            )
+        )
+
+    def _prepare_trial_with_neighbours(self, experiment, participant):
+        """With ``Seats(wait_for="neighbours")``, grow what the group can and give the member their next trial, if it is ready."""
+        group = participant.active_sync_groups.get(self.sync_group_type)
+        if group is None:
+            participant.current_trial, participant.trial_status = None, "exit"
+            return
+        # The barrier takes the group's row before the population's, so do too.
+        group = SyncGroup.query.filter_by(id=group.id).with_for_update().one()
+        population = (
+            GraphChainPopulation.query.filter_by(
+                trial_maker_id=self.id, sync_group_id=group.id
+            )
+            .with_for_update()
+            .one()
+        )
+        with forbid_commits(f"{type(self).__name__} seated trial"):
+            self._remove_late_holders(population, group)
+            self._vacate_seats_of_leavers(population, group)
+            trial, status = self._next_seated_trial(
+                experiment, population, group, participant
+            )
+        participant.current_trial, participant.trial_status = trial, status
+
+    def _population_vertices(self, population):
+        return GraphChainVertex.query.filter_by(
+            trial_maker_id=self.id, population=population.number
+        ).all()
+
+    def _population_networks(self, population):
+        return {
+            network.vertex_id: network
+            for network in self.network_class.query.filter_by(
+                trial_maker_id=self.id, population=population.number, failed=False
+            )
+        }
+
+    def _held_vertex(self, population, participant):
+        return GraphChainVertex.query.filter_by(
+            trial_maker_id=self.id,
+            population=population.number,
+            seat_holder_id=participant.id,
+        ).one_or_none()
+
+    def _trial_on(self, node, participant):
+        return (
+            GraphChainTrial.query.filter_by(
+                node_id=node.id, participant_id=participant.id
+            )
+            .order_by(GraphChainTrial.id.desc())
+            .first()
+        )
+
+    def _remove_late_holders(self, population, group):
+        """Apply ``sync_group_late_action`` to holders whose open trial is older than ``sync_group_late_after``."""
+        if self.sync_group_late_after is None:
+            return
+        networks = self._population_networks(population)
+        late = []
+        for vertex in self._population_vertices(population):
+            network = networks.get(vertex.vertex_id)
+            if vertex.seat_holder_id is None or network is None:
+                continue
+            trial = (
+                GraphChainTrial.query.filter_by(
+                    node_id=network.head.id, participant_id=vertex.seat_holder_id
+                )
+                .filter(GraphChainTrial.complete.is_(False))
+                .first()
+            )
+            if (
+                trial is not None
+                and (timenow() - trial.creation_time).total_seconds()
+                > self.sync_group_late_after
+            ):
+                late.append(trial.participant)
+        for participant in _lock_free_participants(late):
+            logger.info(
+                "Trial maker %r: participant %i is late in group %i.",
+                self.id,
+                participant.id,
+                group.id,
+            )
+            group.remove_participant(participant, reason="late")
+            if self.sync_group_late_action == "fail":
+                participant.fail("timeout between barriers")
+            else:
+                for group_type in self.sync_group_also_leave or []:
+                    other = participant.active_sync_groups.get(group_type)
+                    if other is not None:
+                        other.remove_participant(participant, reason="late")
+
+    def _vacate_seats_of_leavers(self, population, group):
+        """Vacate the vertices of holders who left the group or failed."""
+        active = {p.id for p in group.active_participants}
+        for vertex in self._population_vertices(population):
+            if (
+                vertex.seat_holder_id is not None
+                and vertex.seat_holder_id not in active
+            ):
+                self._vacate(population, vertex, keep=self.seats.replace_leavers)
+
+    def _vacate(self, population, vertex, keep):
+        """Leave ``vertex`` without a holder; unless ``keep``, take it out of the network from its next generation."""
+        vertex.seat_holder_id = None
+        network = self._population_networks(population).get(vertex.vertex_id)
+        if keep or network is None or vertex.last_generation is not None:
+            return
+        generation = network.head.degree + 1
+        if generation >= min(self.n_generations, network.target_n_nodes):
+            return
+        change = {"remove_vertices": [vertex.vertex_id]}
+        self._apply_network_structure_change(population.number, generation, change)
+        planned = GraphChainGeneration.query.filter_by(
+            trial_maker_id=self.id, population=population.number, generation=generation
+        ).one_or_none()
+        if planned is not None:
+            planned.change = {
+                **planned.change,
+                "remove_vertices": [
+                    vertex.vertex_id,
+                    *planned.change.get("remove_vertices", []),
+                ],
+            }
+
+    def _next_seated_trial(self, experiment, population, group, participant):
+        """Return the member's next trial and trial status, after growing every vertex that is ready."""
+        vertex = self._held_vertex(population, participant)
+        if vertex is not None:
+            reason = self._own_departure_reason(population, group, participant, vertex)
+            if reason is not None:
+                group.remove_participant(participant, reason=reason)
+                self._vacate(
+                    population,
+                    vertex,
+                    keep=reason == "finished" or self.seats.replace_leavers,
+                )
+                self._grow_seated_population(experiment, population)
+                return None, "exit"
+        else:
+            vertex = self._claim_vacant_vertex(
+                experiment, population, group, participant
+            )
+        self._grow_seated_population(experiment, population)
+        if vertex is None:
+            if (
+                self._population_finished(population)
+                or group._active_link(participant) is None
+            ):
+                return None, "exit"
+            return None, "wait"
+        network = self._population_networks(population).get(vertex.vertex_id)
+        head = network.head if network is not None else None
+        if head is None or head.degree >= min(
+            self.n_generations, network.target_n_nodes
+        ):
+            vertex.seat_holder_id = None
+            return None, "exit"
+        trial = self._trial_on(head, participant)
+        if trial is None:
+            trial = self._create_trial(
+                node=head,
+                participant=participant,
+                experiment=experiment,
+                trial_class=self.trial_class,
+            )
+            _record_sync_group(trial, participant, group)
+            return trial, "available"
+        if not trial.complete:
+            return trial, "available"
+        return None, "wait"
+
+    def _own_departure_reason(self, population, group, participant, vertex):
+        """Return why the member leaves after finishing their trial, by ``tenure`` or ``max_missed_rounds``, or ``None``."""
+        network = self._population_networks(population).get(vertex.vertex_id)
+        trial = None if network is None else self._trial_on(network.head, participant)
+        if trial is None or not trial.complete:
+            return None
+        return self._departure_reason(
+            self._seated_trials(group, [participant]).get(participant.id, [])
+        )
+
+    def _claim_vacant_vertex(self, experiment, population, group, participant):
+        """Give a member without a vertex the first vacant one whose current node nobody has read yet.
+
+        A pending newcomer is admitted when they get one, or turned away once
+        they have waited ``sync_group_newcomer_max_wait``.
+        """
+        networks = self._population_networks(population)
+        for vertex in sorted(
+            self._population_vertices(population), key=lambda v: v.vertex_id
+        ):
+            network = networks.get(vertex.vertex_id)
+            if vertex.seat_holder_id is not None or network is None:
+                continue
+            head = network.head
+            if (
+                head.degree < min(self.n_generations, network.target_n_nodes)
+                and not head.has_output
+            ):
+                vertex.seat_holder_id = participant.id
+                if group._is_pending(participant):
+                    group._admit([participant])
+                if not self._is_initialized(participant):
+                    self.init_participant(experiment, participant)
+                return vertex
+        if group._is_pending(participant) and self.sync_group_newcomer_max_wait:
+            joined = group._active_link(participant).arrival_time
+            if (timenow() - joined).total_seconds() > self.sync_group_newcomer_max_wait:
+                group._turn_away(participant)
+        return None
+
+    def _population_finished(self, population):
+        """Whether no vertex of the population takes any more trials."""
+        return (
+            all(
+                network.head.degree >= min(self.n_generations, network.target_n_nodes)
+                for network in self._population_networks(population).values()
+            )
+            and not self._vertices_without_networks()
+            .filter(GraphChainVertex.population == population.number)
+            .count()
+        )
+
+    def _grow_seated_population(self, experiment, population):
+        """Grow every vertex whose node is done and whose sources are done, planning generations as they are first reached.
+
+        A node is done once its holder has finished their trial on it, or at
+        once if it has no holder. Vacant vertices can grow several
+        generations in one call.
+        """
+        while True:
+            networks = self._population_networks(population)
+            vertices = {v.vertex_id: v for v in self._population_vertices(population)}
+
+            def done(vertex_id, generation):
+                network = networks.get(vertex_id)
+                if network is None or network.head is None:
+                    return False
+                if network.head.degree != generation:
+                    return network.head.degree > generation
+                holder = vertices[vertex_id].seat_holder_id
+                if holder is None:
+                    return True
+                trial = (
+                    GraphChainTrial.query.filter_by(
+                        node_id=network.head.id, participant_id=holder
+                    )
+                    .order_by(GraphChainTrial.id.desc())
+                    .first()
+                )
+                return trial is not None and (
+                    trial.failed or (trial.complete and trial.finalized)
+                )
+
+            structures = {}
+
+            def sources_done(vertex_id, generation):
+                if generation not in structures:
+                    structures[generation] = self.get_network_structure(
+                        generation, population
+                    )
+                return all(
+                    origin not in networks or done(origin, generation - 1)
+                    for origin in self.get_incoming_vertex_ids(
+                        vertex_id, structures[generation]
+                    )
+                )
+
+            grown = False
+            for vertex_id, network in sorted(networks.items()):
+                head = network.head
+                if head.degree >= min(self.n_generations, network.target_n_nodes):
+                    continue
+                if not done(vertex_id, head.degree):
+                    continue
+                if self._plan_generations_up_to(
+                    experiment, population, head.degree + 1
+                ):
+                    # The plan may have changed the structure or removed this vertex.
+                    structures.clear()
+                    network = self._population_networks(population).get(vertex_id)
+                    vertices = {
+                        v.vertex_id: v for v in self._population_vertices(population)
+                    }
+                if network is None or not sources_done(vertex_id, head.degree + 1):
+                    continue
+                self.grow_network(network, experiment, check_readiness=False)
+                db.session.flush()
+                grown = True
+            for vertex in self._vertices_without_networks().filter(
+                GraphChainVertex.population == population.number
+            ):
+                if sources_done(vertex.vertex_id, vertex.first_generation):
+                    self._start_vertex(experiment, vertex)
+                    db.session.flush()
+                    grown = True
+            if not grown:
+                break
+        heads = [
+            min(network.head.degree, self.n_generations)
+            for network in self._population_networks(population).values()
+        ]
+        population.generation = min(heads, default=self.n_generations)
+
+    def _plan_generations_up_to(self, experiment, population, generation):
+        """Plan the population's generations up to ``generation``, recording the vertices already removed from each.
+
+        Returns whether it planned any.
+        """
+        planned = False
+        while True:
+            next_generation = self._next_unplanned_generation(population.number)
+            if next_generation is None or next_generation > generation:
+                return planned
+            planned = True
+            removed = [
+                v.vertex_id
+                for v in self._population_vertices(population)
+                if v.last_generation == next_generation
+            ]
+            change = self.plan_generation(experiment, population, next_generation) or {}
+            self._apply_network_structure_change(
+                population.number, next_generation, change
+            )
+            if removed:
+                change = {
+                    **change,
+                    "remove_vertices": removed
+                    + list(change.get("remove_vertices", [])),
+                }
+            db.session.add(
+                GraphChainGeneration(
+                    trial_maker_id=self.id,
+                    population=population.number,
+                    generation=next_generation,
+                    change=change,
+                )
+            )
+            db.session.flush()
 
     def _n_answers_still_required(self):
         n_answers = super()._n_answers_still_required()

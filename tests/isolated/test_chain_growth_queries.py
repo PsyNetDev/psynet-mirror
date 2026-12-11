@@ -2039,8 +2039,10 @@ def test_seated_graph_needs_content_without_responses():
         )
 
 
-def seated_trial_maker(seats=Seats(), **kwargs):
-    trial_maker = SeatedGraphTrialMaker(
+def seated_trial_maker(
+    seats=Seats(), trial_maker_class=SeatedGraphTrialMaker, **kwargs
+):
+    trial_maker = trial_maker_class(
         **{
             "id_": "seated",
             "node_class": SeatedGraphNode,
@@ -2172,3 +2174,102 @@ def test_seated_graph_newcomers_take_over_seats(db_session):
     assert trial_maker.get_network_structure(3, 0)["vertices"] == [0, 1, 2, 9]
     # Nobody held vertex 2 since c left.
     assert seated_node(2, 2).own_content == "kept"
+
+
+class NeighbourGraphTrialMaker(GrowthQueryGraphTrialMaker):
+    def plan_generation(self, experiment, population, generation):
+        self.planned.append(generation)
+
+
+def neighbour_trial_maker(**seats):
+    trial_maker = seated_trial_maker(
+        Seats(wait_for="neighbours", **seats),
+        NeighbourGraphTrialMaker,
+        network_structure={
+            "vertices": [0, 1, 2],
+            "edges": undirected_edges([(0, 1), (1, 2)]),
+        },
+    )
+    trial_maker.planned = []
+    return trial_maker
+
+
+def ask_for_trial(trial_maker, member):
+    """Run the member's request for their next trial; return the vertex and generation they got, if any."""
+    if member.module_state is None:
+        member.module_state = trial_maker.state_class(trial_maker, member)
+        db.session.add(member.module_state)
+    trial_maker._prepare_trial_with_neighbours(get_experiment(), member)
+    trial = member.current_trial
+    return None if trial is None else (trial.node.vertex_id, trial.node.degree)
+
+
+def answer(member):
+    member.current_trial.answer = member.id
+    member.current_trial.complete = member.current_trial.finalized = True
+    db.session.flush()
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_seated_graph_waits_only_for_neighbours(db_session):
+    # A line: 0 - 1 - 2.
+    trial_maker = neighbour_trial_maker()
+    with pytest.raises(RuntimeError, match="get_outputs"):
+        trial_maker.get_outputs(0)
+    a, b, c = [new_participant() for _ in range(3)]
+    group = seated_group([a, b, c])
+    # The group's first round starts together, and c doesn't answer yet.
+    for member in [a, b, c]:
+        member.module_state = trial_maker.state_class(trial_maker, member)
+        db.session.add(member.module_state)
+    trial_maker._try_to_prepare_trial_group(group, [a, b, c])
+    assert [m.current_trial.node.vertex_id for m in [a, b, c]] == [0, 1, 2]
+    answer(a)
+    answer(b)
+
+    # a only reads from b, so a moves on, and the plan runs when a reaches 1.
+    assert ask_for_trial(trial_maker, a) == (0, 1)
+    assert trial_maker.planned == [1]
+    # b also reads from c, so b waits.
+    assert ask_for_trial(trial_maker, b) is None
+    assert b.trial_status == "wait"
+    answer(a)
+    assert ask_for_trial(trial_maker, a) is None
+
+    # c leaves: vertex 2 leaves after its node at 0, which nobody answered.
+    group.remove_participant(c, reason="left_experiment")
+    assert ask_for_trial(trial_maker, b) == (1, 1)
+    assert seated_node(1, 1).incoming_contents == {0: a.id, 2: "kept"}
+    assert seated_node(1, 2).network.target_n_nodes == 1
+    answer(b)
+    assert ask_for_trial(trial_maker, a) == (0, 2)
+    answer(a)
+    assert ask_for_trial(trial_maker, b) == (1, 2)
+    answer(b)
+    assert ask_for_trial(trial_maker, a) is None
+    assert ask_for_trial(trial_maker, b) is None
+    assert a.trial_status == b.trial_status == "exit"
+    assert trial_maker.planned == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_seated_graph_newcomer_takes_a_vacancy_mid_game(db_session):
+    trial_maker = neighbour_trial_maker(tenure=1, replace_leavers=True)
+    a, b, c, d = [new_participant() for _ in range(4)]
+    group = seated_group([a, b, c])
+    play_seated_round(trial_maker, group, [a, b, c])
+    # Tenure 1: after one trial, a retires, and vertex 0 stays vacant.
+    assert ask_for_trial(trial_maker, a) is None
+    assert a.trial_status == "exit"
+    assert a.sync_group_removal_reason("society") == "finished"
+    # Vertex 0 has nobody to wait for, so it moves on without a holder,
+    # and the newcomer takes its node that nobody has read yet.
+    group.add_participant(d)
+    assert ask_for_trial(trial_maker, d) == (0, 1)
+    assert seated_node(1, 0).own_content == a.id

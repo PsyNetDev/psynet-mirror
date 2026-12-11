@@ -377,6 +377,36 @@ and members without one take the vacant vertices in order. A member it
 leaves out sits out the round. The ``features/graph_seated`` demo runs
 groups of three on a ring of four, so one vertex is always empty.
 
+.. _graph_chains_seated_neighbours:
+
+Waiting only for neighbours
+"""""""""""""""""""""""""""
+
+In a round, everyone waits for the slowest member of the group. In a large
+group, or one whose trials vary in length, pass
+``Seats(wait_for="neighbours")`` instead: the group starts its first round
+together, and then each member gets their next trial as soon as the
+vertices they read from have finished the previous generation. On a ring,
+a member waits for their two neighbours, not the whole group, and parts of
+the network can be a few generations apart, at most one generation per step
+from a slow member. A vacant vertex grows as soon as its neighbours let it.
+
+Some things need the whole group at the same point, so they work
+differently:
+
+- Members keep their vertex, so the trial maker can't override
+  :meth:`~psynet.trial.graph.GraphChainTrialMaker.assign_seats`. A newcomer
+  is admitted as soon as a vertex is vacant and its current node hasn't
+  been read yet, and is turned away after ``sync_group_newcomer_max_wait``.
+- :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation` runs when
+  the first vertex reaches a generation, so it can't read
+  :meth:`~psynet.trial.graph.GraphChainTrialMaker.get_outputs`. Use the
+  default ``wait_for="group"`` when the network changes in response to
+  answers, as in the ``network_cooperation`` demo.
+- ``sync_group_late_after`` counts from when a member's trial started, and
+  ``sync_group_max_wait_time`` limits how long a member waits for their
+  neighbours.
+
 .. _gibbs_participant_groups:
 
 Writing a Gibbs Sampling with People experiment
