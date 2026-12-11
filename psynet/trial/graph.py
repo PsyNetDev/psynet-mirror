@@ -731,6 +731,7 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
                     self.output = self.content_without_responses(experiment)
                     self.output_without_responses = True
             if not self.output_without_responses:
+                self._note_reduced_groups(trials)
                 self.output = self.summarize_trials(trials, experiment, participant)
             self.has_output = True
             db.session.flush()
@@ -872,7 +873,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         round. The node class must then define
         :meth:`~GraphChainNode.content_without_responses`. The group decides
         ``expected_trials_per_participant``, ``max_trials_per_participant``,
-        ``chains_per_participant``, ``trials_per_node`` and ``recruit_mode``,
+        ``chains_per_participant``, ``trials_per_node``, ``groups_per_node`` and
+        ``recruit_mode``,
         so passing them raises an error. See
         :ref:`graph_chains_vertex_holders`.
     """
@@ -888,7 +890,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         expected_trials_per_participant: int | str = NoArgumentProvided,
         max_trials_per_participant: Optional[int | str] = NoArgumentProvided,
         chains_per_participant: Optional[int] = NoArgumentProvided,
-        trials_per_node: int = NoArgumentProvided,
+        trials_per_node: Optional[int] = None,
+        groups_per_node: Optional[int] = None,
         check_performance_at_end: bool,
         check_performance_every_trial: bool,
         recruit_mode: Optional[str] = None,
@@ -950,7 +953,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
             "expected_trials_per_participant": expected_trials_per_participant,
             "max_trials_per_participant": max_trials_per_participant,
             "chains_per_participant": chains_per_participant,
-            "trials_per_node": trials_per_node,
         }
         if vertex_holders is None:
             missing = [k for k, v in per_participant.items() if v is NoArgumentProvided]
@@ -973,7 +975,15 @@ class GraphChainTrialMaker(ChainTrialMaker):
                         for k, v in per_participant.items()
                         if v is not NoArgumentProvided
                     ),
-                    *(["recruit_mode"] if recruit_mode is not None else []),
+                    *(
+                        name
+                        for name, value in [
+                            ("trials_per_node", trials_per_node),
+                            ("groups_per_node", groups_per_node),
+                            ("recruit_mode", recruit_mode),
+                        ]
+                        if value is not None
+                    ),
                     *(
                         ["balance_across_chains"]
                         if balance_across_chains is not None
@@ -989,7 +999,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
             expected_trials_per_participant = n_generations
             max_trials_per_participant = n_generations
             chains_per_participant = None
-            trials_per_node = 1
         self.vertex_holders = vertex_holders
         if vertex_holders is not None and trial_class.live_game_class is not None:
             raise TypeError(
@@ -1029,6 +1038,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             chains_per_participant=chains_per_participant,
             chains_per_experiment=chains_per_experiment,
             trials_per_node=trials_per_node,
+            groups_per_node=groups_per_node,
             block_order=block_order,
             chain_order=chain_order,
             interleave_chains=interleave_chains,
@@ -1189,7 +1199,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             start_node=start_node,
             experiment=experiment,
             chain_type=self.chain_type,
-            trials_per_node=self.trials_per_node,
+            trials_per_node=self.answers_per_node,
             target_n_nodes=(
                 self.n_generations if target_n_nodes is None else target_n_nodes
             ),
@@ -1956,7 +1966,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 if vertex.last_generation is None
                 else vertex.last_generation
             )
-            n_answers += max(0, last - vertex.first_generation) * self.trials_per_node
+            n_answers += max(0, last - vertex.first_generation) * self.answers_per_node
         return n_answers
 
     def get_candidate_network_ids_after_finalized_node(self, finalized_node):

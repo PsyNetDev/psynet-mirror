@@ -142,6 +142,10 @@ Chain length and trials per node
   node is made. Unlike a static ``target_trials_per_node``, this is a hard
   limit: once a node's trials, including those in progress, reach it, no
   other participant is given that node, even if they ask at the same moment.
+- ``groups_per_node`` (default ``1``) replaces ``trials_per_node`` when the
+  trial maker has ``sync_group_type``: each group gives a node one answer,
+  made of a trial from each member. If members drop out, the node keeps the
+  rest of the group and gets ``answered_by_reduced_group``.
 - ``max_nodes_per_chain``: the chain is full after this many nodes.
 - ``expected_trials_per_participant`` and ``max_trials_per_participant``: an
   integer, or ``"n_start_nodes"``.

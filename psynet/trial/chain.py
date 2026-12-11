@@ -810,6 +810,11 @@ class ChainNode(TrialNode):
     viable_trials
         Returns all viable trials associated with the node,
         i.e. all trials that have not failed.
+
+    answered_by_reduced_group
+        With ``groups_per_node``, ``True`` if a group that answered the node
+        had some of its members' trials fail, so that its answer comes from
+        fewer members than it started with.
     """
 
     key = Column(String, index=True)
@@ -823,6 +828,7 @@ class ChainNode(TrialNode):
     participant_group = Column(String, index=True)
     block = Column(String, index=True)
     propagate_failure = Column(Boolean)
+    answered_by_reduced_group = Column(Boolean, default=False)
 
     child = relationship(
         "ChainNode",
@@ -1050,7 +1056,15 @@ class ChainNode(TrialNode):
 
     def create_seed(self, experiment, participant):
         trials = self.completed_and_processed_trials
+        self._note_reduced_groups(trials)
         return self.summarize_trials(trials, experiment, participant)
+
+    def _note_reduced_groups(self, trials):
+        """Set ``answered_by_reduced_group`` if a group answering with ``trials`` lost members' trials."""
+        groups = {t.sync_group_id for t in trials} - {None}
+        self.answered_by_reduced_group = any(
+            t.failed and t.sync_group_id in groups for t in self.all_trials
+        )
 
     @property
     def var(self):
@@ -1443,10 +1457,18 @@ class ChainTrialMaker(NetworkTrialMaker):
     trials_per_node
         Number of satisfactory trials to be received by the last node
         in the chain before another chain will be added.
-        Most paradigms have this equal to 1. With ``sync_group_type``, it
-        counts groups instead: each group gives a node one answer, made of a
-        trial from each member, and a node keeps its group if some members
-        drop out.
+        Most paradigms have this equal to 1, the default. With
+        ``sync_group_type``, pass ``groups_per_node`` instead.
+
+    groups_per_node
+        With ``sync_group_type``, the number of groups that answer each node,
+        1 by default. Each group gives a node one answer, made of a trial
+        from each member, and a node keeps its group if some members drop
+        out; it then gets ``answered_by_reduced_group``. Recruitment with
+        ``recruit_mode="n_trials"`` counts each answer still needed as a
+        trial from each member of a group of the grouper's
+        ``initial_group_size``, so it can overestimate when groups shrink or
+        start smaller.
 
     block_order
         The order in which the participant works through blocks: ``"random"``
@@ -1662,7 +1684,8 @@ class ChainTrialMaker(NetworkTrialMaker):
         max_nodes_per_chain: Optional[int] = None,
         chains_per_participant: Optional[int] = None,
         chains_per_experiment: Optional[int] = None,
-        trials_per_node: int = 1,
+        trials_per_node: Optional[int] = None,
+        groups_per_node: Optional[int] = None,
         n_repeat_trials: int = 0,
         target_n_participants: Optional[int] = None,
         n_participants_completion: Literal["experiment", "trial_maker"] = "experiment",
@@ -1826,7 +1849,20 @@ class ChainTrialMaker(NetworkTrialMaker):
         self.chains_per_participant = chains_per_participant
         self.chains_per_experiment = chains_per_experiment
         self.max_nodes_per_chain = max_nodes_per_chain
+        if sync_group_type is not None and self._answers_are_groups:
+            if trials_per_node is not None:
+                raise ValueError(
+                    f"Trial maker {id_!r} has sync_group_type, so each group "
+                    "gives a node one answer: pass groups_per_node instead of "
+                    "trials_per_node."
+                )
+        elif groups_per_node is not None:
+            raise ValueError(
+                f"Trial maker {id_!r}: groups_per_node needs sync_group_type."
+            )
         self.trials_per_node = trials_per_node
+        self.groups_per_node = groups_per_node
+        self.answers_per_node = trials_per_node or groups_per_node or 1
         self.check_performance_at_end = check_performance_at_end
         self.check_performance_every_trial = check_performance_every_trial
         self.propagate_failure = propagate_failure
@@ -2334,7 +2370,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             start_node=start_node,
             experiment=experiment,
             chain_type=self.chain_type,
-            trials_per_node=self.trials_per_node,
+            trials_per_node=self.answers_per_node,
             target_n_nodes=self.max_nodes_per_chain,
             participant=participant,
             id_within_participant=id_within_participant,
@@ -2679,7 +2715,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             # trial submitted in this same request.
             conditions.append(
                 _viable_trial_count_expression(self.node_class.id, self._counts_groups)
-                < self.trials_per_node
+                < self.answers_per_node
             )
         return and_(*conditions)
 
@@ -2886,10 +2922,14 @@ class ChainTrialMaker(NetworkTrialMaker):
     #: Chains need this to grow correctly; static targets only drive recruitment.
     _enforces_node_capacity = True
 
+    #: Whether, with ``sync_group_type``, a node's answer is a group's
+    #: trials rather than one trial.
+    _answers_are_groups = True
+
     @property
     def _counts_groups(self):
-        """Whether ``trials_per_node`` counts sync groups rather than trials."""
-        return self.sync_group_type is not None
+        """Whether nodes count answers in sync groups rather than trials."""
+        return self._answers_are_groups and self.sync_group_type is not None
 
     _find_hook_name = "find_chains"
     _select_hook_name = "select_chain"
@@ -3181,7 +3221,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             select(Node.id).where(Node.id == node.id).with_for_update(key_share=True)
         )
         n_answers = count_viable_trials_for_node(node.id, self._counts_groups)
-        if n_answers < self.trials_per_node:
+        if n_answers < self.answers_per_node:
             savepoint.commit()
             return True
         savepoint.rollback()

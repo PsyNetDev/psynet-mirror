@@ -109,7 +109,6 @@ def chain_trial_maker(maker_class=ChainTrialMaker, **kwargs):
         max_trials_per_participant=1,
         chains_per_experiment=1,
         max_nodes_per_chain=2,
-        trials_per_node=1,
         recruit_mode="n_trials",
     )
     return maker_class(**{**args, **kwargs})
@@ -124,7 +123,7 @@ def create_chain_network(
         start_node=start_node,
         experiment=experiment,
         chain_type=trial_maker.chain_type,
-        trials_per_node=trial_maker.trials_per_node,
+        trials_per_node=trial_maker.answers_per_node,
         target_n_nodes=trial_maker.max_nodes_per_chain,
         participant=participant,
     )
@@ -383,7 +382,7 @@ def test_only_successful_capacity_claims_keep_their_node_lock(db_session, partic
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_a_sync_group_takes_one_place_on_a_node(db_session, participant):
     trial_maker = chain_trial_maker(
-        sync_group_type="main", trials_per_node=2, max_nodes_per_chain=1
+        sync_group_type="main", groups_per_node=2, max_nodes_per_chain=1
     )
     node = create_chain_network(trial_maker, get_experiment()).head
 
@@ -401,6 +400,21 @@ def test_a_sync_group_takes_one_place_on_a_node(db_session, participant):
     add_group_answer(group_id=2, n_members=1)
     assert not trial_maker._claim_node_capacity(node)
     assert trial_maker.n_trials_still_required == 0
+
+    node.create_seed(get_experiment(), participant)
+    assert node.answered_by_reduced_group
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        (dict(sync_group_type="main", trials_per_node=1), "pass groups_per_node"),
+        (dict(groups_per_node=1), "needs sync_group_type"),
+    ],
+)
+def test_groups_per_node_goes_with_sync_groups(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        chain_trial_maker(**kwargs)
 
 
 def _locked_elsewhere(node):

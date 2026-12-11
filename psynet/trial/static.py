@@ -986,7 +986,7 @@ class StaticTrialMaker(ChainTrialMaker):
 
     _plan_entries_are_single_trials = True
     _enforces_node_capacity = False
-    _counts_groups = False
+    _answers_are_groups = False
     _target_trials_argument = "target_trials_per_node"
     _find_hook_name = "find_nodes"
     _select_hook_name = "select_node"
