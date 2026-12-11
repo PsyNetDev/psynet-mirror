@@ -336,10 +336,7 @@
     }
 
     function lifetime(vertex) {
-        const parts = [];
-        if (vertex.first_generation > 0) parts.push(`joined at ${vertex.first_generation}`);
-        if (vertex.last_generation !== null) parts.push(`left at ${vertex.last_generation}`);
-        return parts.join(", ");
+        return vertex.first_generation > 0 ? `joined at ${vertex.first_generation}` : "";
     }
 
     function renderTable() {
