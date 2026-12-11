@@ -392,9 +392,11 @@ changes.
 **Melodies spreading between villages.** Does the shape of a network decide
 whether a musical culture stays diverse or settles on a few tunes? Each chain
 is a village's singing tradition, and each node a melody. A participant hears
-the last melody of their own village and of the villages linked to it, and
-sings back what they remember; the pitches of their recording become the
-village's next melody. Different people sing at each step, so ordinary online
+the last melody of their own village and of the villages linked to it,
+chooses the one they like best, and sings or plays it back from memory; what
+they produce becomes their village's next melody. Choosing lets the
+melodies people prefer spread, as well as the ones they remember well.
+Different people sing at each step, so ordinary online
 recruitment can fill many populations: some on a lattice, where each village
 hears only its neighbours, and some fully connected, where every village
 hears every other. Each node can take several singers, and the next melody

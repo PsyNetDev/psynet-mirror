@@ -323,6 +323,20 @@ Chains
     their own four-person ring for every round, and the empty vertex keeps
     its estimate. :ref:`graph_chains_seated`.
 
+`experiments/network_melodies <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/network_melodies>`__
+    Melodies spreading between four villages, on a ring and fully
+    connected. Participants hear their own village's melody and its
+    neighbours', choose a favourite and play it back from memory on a
+    keyboard, and each village's next melody is the median of three
+    participants' answers. :doc:`/design/transmission_networks`.
+
+`experiments/network_cooperation <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/network_cooperation>`__
+    Cooperation in groups of four with the same people throughout. Each
+    round, members choose whether to pay to benefit their neighbours, and in
+    half the groups they can also cut links and ask for new ones, which
+    ``plan_generation`` applies to the next round's network.
+    :doc:`/design/transmission_networks`.
+
 `experiments/create_and_rate/basic <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/create_and_rate/basic>`__
     Create and rate: participants describe a dog image, and others rate the
     descriptions or choose the best one. :doc:`/code/trials/create_and_rate`.

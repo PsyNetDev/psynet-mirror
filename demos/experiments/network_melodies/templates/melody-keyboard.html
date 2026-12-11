@@ -1,0 +1,17 @@
+{% macro melody_choice(params) %}
+<div class="melody-choice" data-config='{{ params.config | tojson }}'>
+  <div class="sources"></div>
+</div>
+{% endmacro %}
+
+{% macro melody_keyboard(params) %}
+<div class="melody-keyboard" data-config='{{ params.config | tojson }}'>
+  <div class="slots"></div>
+  <div class="keys"></div>
+  <div class="actions">
+    <button type="button" class="btn btn-outline-secondary undo">Undo</button>
+    <button type="button" class="btn btn-outline-secondary clear">Clear</button>
+    <button type="button" class="btn btn-outline-primary play-own">&#9654; Play my melody</button>
+  </div>
+</div>
+{% endmacro %}
