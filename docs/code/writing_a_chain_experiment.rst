@@ -237,8 +237,10 @@ populations are independent observations; pass ``stay_in_population=False``
 to let them contribute to several. The
 :class:`~psynet.trial.graph.GraphChainPopulation` table in the export records
 each population's number, label and starting structure; networks and nodes
-record their population's number as ``population``, and ``population_label``
-gives its label.
+record their population's number as ``population``. In code,
+``network.population_label`` and ``node.population_label`` give the label;
+in the exported CSV files, join on ``trial_maker_id`` and ``population`` (the
+population table's ``number``) to get it.
 
 To change the network during the experiment, override
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`. PsyNet
@@ -266,7 +268,10 @@ every vertex has finished the one before, so that the change can depend on
 the previous generation's answers. If the changes are fixed in advance, as in
 this demo, pass ``wait_for_previous_generation=False``: then PsyNet plans a
 generation as soon as any vertex is ready to start it, while other vertices
-may still be finishing the previous one.
+may still be finishing the previous one. If ``plan_generation`` raises, the
+error goes to the server log (the clock process) and PsyNet tries again on
+the next poll; that population's next generation waits meanwhile, but other
+populations carry on.
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.get_outputs` returns
 what each node of a generation produced, by vertex ID, so
 ``self.get_outputs(generation - 1, population)`` gives the previous

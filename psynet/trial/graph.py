@@ -184,7 +184,8 @@ class GraphChainGeneration(SQLBase, SQLMixin):
 
     Only used by trial makers that plan generations (see
     :meth:`GraphChainTrialMaker.plan_generation`). ``change`` is the change to
-    the population's network structure that the plan made, if any.
+    the population's network structure that the plan made, or ``{}`` if it
+    made none.
     """
 
     __tablename__ = "graph_chain_generation"
@@ -1247,11 +1248,13 @@ class GraphChainTrialMaker(ChainTrialMaker):
         generation from 1 to ``n_generations - 1``, before the first node of
         that generation is created in that population, so the change applies
         to every node of the generation. The final nodes at ``n_generations``,
-        which take no trials, are built with the last planned structure. By default, PsyNet calls it as soon
-        as any of the population's vertices is ready to start the
-        generation, when others may still be finishing the previous one; set
-        ``wait_for_previous_generation=True`` to call it only once the
-        population's whole previous generation has finished. With
+        which take no trials, are built with the last planned structure. By
+        default, PsyNet calls it once the population's whole previous
+        generation has finished. With ``wait_for_previous_generation=False``,
+        it calls it as soon as any of the population's vertices is ready to
+        start the generation, when others may still be finishing the previous
+        one. If it raises, the error is logged and PsyNet tries again on the
+        next poll, while the population's next generation waits. With
         :class:`HeldGraphChainTrialMaker`, it is called at the start of each round, once the
         whole group has finished the previous one, after the vertices of
         members who left have been removed.
@@ -1327,10 +1330,23 @@ class GraphChainTrialMaker(ChainTrialMaker):
             return
         for population in self.populations:
             generation = self._next_unplanned_generation(population.number)
-            if generation is not None and self._generation_is_due(
+            if generation is None or not self._generation_is_due(
                 population.number, generation
             ):
-                self._plan_generation(experiment, population, generation)
+                continue
+            # One population's failing plan must not hold back the others.
+            try:
+                with db.session.begin_nested():
+                    self._plan_generation(experiment, population, generation)
+            except Exception:
+                logger.exception(
+                    "Trial maker %r could not plan generation %i of population "
+                    "%i (%r); retrying on the next poll.",
+                    self.id,
+                    generation,
+                    population.number,
+                    population.label,
+                )
         self._start_added_vertices(experiment)
 
     def _next_unplanned_generation(self, population):

@@ -1418,17 +1418,28 @@ def test_graph_wait_for_previous_generation(db_session, participant):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-def test_graph_plan_generation_rejects_invalid_changes(db_session, participant):
+def test_graph_invalid_plan_holds_back_only_its_population(
+    db_session, participant, caplog
+):
+    class OneInvalidPlan(GrowthQueryGraphTrialMaker):
+        def plan_generation(self, experiment, population, generation):
+            return {"add_vertices": [2]} if population.label == "bad" else None
+
     trial_maker = make_graph_trial_maker(
-        {"vertices": [1, 2], "edges": []}, maker_class=PlannedGraphTrialMaker
+        [
+            {"vertices": [1], "edges": [], "label": "good"},
+            {"vertices": [2], "edges": [], "label": "bad"},
+        ],
+        maker_class=OneInvalidPlan,
     )
-    trial_maker.planned = []
-    trial_maker.changes = {1: {"add_vertices": [2]}}
     trial_maker.create_networks_across(get_experiment())
     finish_heads(trial_maker, participant, [1, 2])
 
-    with pytest.raises(ValueError, match="can't be reused"):
-        trial_maker.prepare_to_grow(get_experiment())
+    trial_maker.prepare_to_grow(get_experiment())
+
+    planned = GraphChainGeneration.query.filter_by(trial_maker_id=trial_maker.id)
+    assert [g.population for g in planned] == [0]
+    assert "can't be reused" in caplog.text
 
 
 @pytest.mark.parametrize(
