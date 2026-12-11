@@ -14,6 +14,7 @@ vertex can't grow comes from
 shares its conditions with network growth; don't reimplement them here.
 """
 
+from dallinger.models import timenow
 from flask import render_template
 from sqlalchemy import func, select
 
@@ -45,9 +46,10 @@ def graph_chain_dashboard_data(trial_maker):
     -------
     dict
         ``vertices`` and ``edges`` with the generations they apply to,
-        ``generations`` with each planned change, ``nodes`` with one entry
-        per node (and per added vertex that hasn't started) and
-        ``max_generation``.
+        ``planned_generations`` listing the generations that
+        :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation` has
+        decided, ``nodes`` with one entry per node (and per added vertex that
+        hasn't started) and ``max_generation``.
     """
     vertices = (
         GraphChainVertex.query.filter_by(trial_maker_id=trial_maker.id)
@@ -59,11 +61,11 @@ def graph_chain_dashboard_data(trial_maker):
         .order_by(GraphChainEdge.origin_vertex_id, GraphChainEdge.target_vertex_id)
         .all()
     )
-    generations = (
-        GraphChainGeneration.query.filter_by(trial_maker_id=trial_maker.id)
+    generations = db.session.scalars(
+        select(GraphChainGeneration.generation)
+        .where(GraphChainGeneration.trial_maker_id == trial_maker.id)
         .order_by(GraphChainGeneration.generation)
-        .all()
-    )
+    ).all()
     nodes = _node_states(trial_maker)
     started = {node["vertex_id"] for node in nodes}
     for vertex in vertices:
@@ -73,7 +75,7 @@ def graph_chain_dashboard_data(trial_maker):
     max_generation = max(
         [node["generation"] for node in nodes]
         + [vertex.first_generation for vertex in vertices]
-        + [generation.generation for generation in generations]
+        + generations
         + [0]
     )
     return {
@@ -97,10 +99,7 @@ def graph_chain_dashboard_data(trial_maker):
             }
             for edge in edges
         ],
-        "generations": {
-            generation.generation: _summarize_change(generation.change)
-            for generation in generations
-        },
+        "planned_generations": generations,
         "nodes": nodes,
     }
 
@@ -184,6 +183,7 @@ def _by_id(cls, ids):
 
 
 def _trials_by_node(trial_cls, nodes):
+    now = timenow()
     trials = {}
     query = trial_cls.query.filter(trial_cls.node_id.in_(list(nodes))).order_by(
         trial_cls.id
@@ -200,12 +200,17 @@ def _trials_by_node(trial_cls, nodes):
                 "id": trial.id,
                 "participant_id": trial.participant_id,
                 "status": status,
-                "answer": None
-                if trial.answer is None
-                else _truncate(repr(trial.answer)),
+                "seconds_since_start": int((now - trial.creation_time).total_seconds()),
+                "answer": _summarize_answer(trial.answer),
             }
         )
     return trials
+
+
+def _summarize_answer(answer):
+    if answer is None:
+        return None
+    return _truncate(answer if isinstance(answer, str) else repr(answer))
 
 
 def _truncate(text):
@@ -242,21 +247,3 @@ def _summarize_content(node):
         )
         return None
     return None if summary is None else _truncate(str(summary))
-
-
-def _summarize_change(change):
-    """Reduce a planned change to vertex IDs, since seeds may not be JSON-serializable."""
-
-    def vertex_id(spec):
-        return spec["vertex_id"] if isinstance(spec, dict) else spec
-
-    def edge(spec):
-        return [spec["origin"], spec["target"]]
-
-    change = change or {}
-    return {
-        "add_vertices": [vertex_id(spec) for spec in change.get("add_vertices", [])],
-        "remove_vertices": list(change.get("remove_vertices", [])),
-        "add_edges": [edge(spec) for spec in change.get("add_edges", [])],
-        "remove_edges": [edge(spec) for spec in change.get("remove_edges", [])],
-    }

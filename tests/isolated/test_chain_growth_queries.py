@@ -1168,7 +1168,7 @@ def test_graph_dashboard_data_explains_waiting(db_session, participant):
     assert nodes[1, 0]["status"] == "complete"
     assert {nodes[v, 1]["status"] for v in [1, 2, 3]} == {"collecting"}
     data = graph_chain_dashboard_data(trial_maker)
-    assert data["generations"][1]["add_vertices"] == [3]
+    assert data["planned_generations"] == [1]
     assert data["max_generation"] == 1
 
     failed_id = nodes[1, 1]["id"]

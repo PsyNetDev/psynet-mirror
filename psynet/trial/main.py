@@ -2899,7 +2899,10 @@ class TrialMaker(Module):
         fetch :meth:`dashboard_data` from
         ``/dashboard/trial_maker/data?trial_maker_id=<id>`` to refresh itself.
         """
-        raise NotImplementedError
+        raise NotImplementedError(
+            f"{type(self).__name__} sets dashboard_page_title, "
+            "so it must also override dashboard_page."
+        )
 
     def dashboard_data(self) -> dict:
         """Return JSON-serializable data for this trial maker's dashboard page."""

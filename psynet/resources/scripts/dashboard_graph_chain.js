@@ -5,7 +5,7 @@
 
     const STATUS = {
         future: { label: "Not reached yet", color: "#e9ecef", text: "#495057" },
-        not_started: { label: "Added, not started", color: "#ced4da", text: "#212529" },
+        not_started: { label: "Added, not started", color: "#ffd8a8", text: "#212529" },
         collecting: { label: "Collecting trials", color: "#0d6efd", text: "#fff" },
         waiting: { label: "Waiting to grow", color: "#fd7e14", text: "#fff" },
         complete: { label: "Complete", color: "#198754", text: "#fff" },
@@ -222,30 +222,30 @@
             element.textContent = "The initial network.";
             return;
         }
-        const change = data.generations[g];
-        if (change === undefined) {
-            if (data.plans_generations) {
-                element.textContent =
-                    "The changes for this generation haven't been decided yet. plan_generation decides them when the generation is about to start.";
-            } else {
-                element.textContent = isFinalGeneration(g) ? FINAL_TEXT : "No changes at this generation.";
-            }
-            return;
-        }
-        const edges = (list) => list.map(([o, t]) => `${o}→${t}`).join(", ");
+        // Describe what the canvas highlights at this generation.
+        const vertexIds = (list) => list.map((v) => v.id);
+        const vertices = (ids) => `${ids.length === 1 ? "vertex" : "vertices"} ${ids.join(", ")}`;
+        const edges = (list) => list.map((e) => `${e.origin}→${e.target}`).join(", ");
+        const added = vertexIds(data.vertices.filter((v) => v.first_generation === g));
+        const removed = vertexIds(data.vertices.filter((v) => v.last_generation === g));
+        const addedEdges = data.edges.filter((e) => e.first_generation === g);
+        const removedEdges = data.edges.filter((e) => e.last_generation === g - 1);
         // Edges out of an added vertex apply only once it has a node to send.
-        const startsLater = ([o]) => change.add_vertices.includes(o);
-        const addedNow = change.add_edges.filter((e) => !startsLater(e));
-        const addedLater = change.add_edges.filter(startsLater);
-        const vertices = (list) => `${list.length === 1 ? "vertex" : "vertices"} ${list.join(", ")}`;
+        const deferred = added.filter((v) => data.edges.some((e) => e.origin === v && e.first_generation === g + 1));
         const parts = [];
-        if (change.add_vertices.length) parts.push(`added ${vertices(change.add_vertices)}`);
-        if (change.remove_vertices.length) parts.push(`removed ${vertices(change.remove_vertices)}`);
-        if (addedNow.length) parts.push(`added edges ${edges(addedNow)}`);
-        if (addedLater.length) parts.push(`added edges ${edges(addedLater)}, which apply from generation ${g + 1}`);
-        if (change.remove_edges.length) parts.push(`removed edges ${edges(change.remove_edges)}`);
+        if (added.length) parts.push(`added ${vertices(added)}`);
+        if (deferred.length) parts.push(`edges out of ${vertices(deferred)} apply from generation ${g + 1}`);
+        if (removed.length) parts.push(`removed ${vertices(removed)} (no more trials)`);
+        if (addedEdges.length) parts.push(`added edges ${edges(addedEdges)}`);
+        if (removedEdges.length) parts.push(`edges no longer used: ${edges(removedEdges)}`);
+        const undecided = data.plans_generations && !data.planned_generations.includes(g);
         if (parts.length) {
-            element.textContent = `Changes at this generation: ${parts.join("; ")}.`;
+            element.textContent =
+                `Changes at this generation: ${parts.join("; ")}.` +
+                (undecided ? " plan_generation may add more when the generation is about to start." : "");
+        } else if (undecided) {
+            element.textContent =
+                "The changes for this generation haven't been decided yet. plan_generation decides them when the generation is about to start.";
         } else if (isFinalGeneration(g)) {
             element.textContent = FINAL_TEXT;
         } else {
@@ -309,16 +309,22 @@
             html += `<p>${escapeHtml(describeWaiting(node))}</p>`;
         }
         if (node && node.trials.length) {
-            html += `<h3 class="h6">Trials of node ${node.id}</h3><table class="table table-sm">`;
-            html += "<tr><th>Trial</th><th>Participant</th><th>Status</th><th>Answer</th></tr>";
+            html += '<h3 class="h6">Trials</h3><table class="table table-sm">';
+            html += "<tr><th>Trial</th><th>Participant</th><th>Status</th><th>Started</th><th>Answer</th></tr>";
             node.trials.forEach((trial) => {
-                const cells = [trial.id, trial.participant_id ?? "", trial.status, trial.answer ?? ""];
+                const cells = [trial.id, trial.participant_id ?? "", trial.status, ago(trial.seconds_since_start), trial.answer ?? ""];
                 html += `<tr>${cells.map((c) => `<td>${escapeHtml(c)}</td>`).join("")}</tr>`;
             });
             html += "</table>";
         }
         panel.classList.remove("text-muted");
         panel.innerHTML = html;
+    }
+
+    function ago(seconds) {
+        if (seconds < 60) return `${seconds} s ago`;
+        if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+        return `${Math.floor(seconds / 3600)} h ago`;
     }
 
     // What a table cell says, so that states don't differ only by colour.
@@ -387,14 +393,22 @@
             return;
         }
         refreshing = true;
+        const status = document.getElementById("graph-chain-refresh-status");
         try {
-            const response = await fetch(config.dataUrl, { credentials: "same-origin" });
+            // fetch refuses URLs carrying credentials, as in http://user:pass@host/.
+            const url = new URL(config.dataUrl, window.location.origin);
+            const response = await fetch(url, { credentials: "same-origin" });
             // An expired login redirects to the login page instead of returning JSON.
-            if (response.ok && (response.headers.get("content-type") || "").includes("application/json")) {
-                setData(await response.json());
+            if (!response.ok || !(response.headers.get("content-type") || "").includes("application/json")) {
+                throw new Error(`HTTP ${response.status} ${response.url}`);
             }
+            setData(await response.json());
+            status.textContent = `Updated ${new Date().toLocaleTimeString()}`;
+            status.classList.remove("text-danger");
         } catch (error) {
             console.warn("Could not refresh the graph chain dashboard.", error);
+            status.textContent = "Refresh failed: reload the page or log in again. Showing older data.";
+            status.classList.add("text-danger");
         } finally {
             refreshing = false;
         }
