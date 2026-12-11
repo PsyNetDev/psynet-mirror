@@ -100,10 +100,10 @@ Each possibility comes with a further choice:
   it is something done each round, such as a contribution, the round records
   that nothing was done. A member who leaves the group takes their chain with
   them: it leaves the network, and its last response still reaches the
-  chains it was linked to. Letting a **newcomer take over** the leaver's
-  chain, or retiring members after a fixed number of rounds so that the
-  group's culture outlives its founders, as in the ``microsociety`` demo (see
-  :ref:`design-rounds-society`), is planned.
+  chains it was linked to. Instead, you can let a **newcomer take over** the
+  leaver's chain, or retire members after a fixed number of rounds so that
+  the group's culture outlives its founders, as in the ``microsociety`` demo
+  (see :ref:`design-rounds-society`).
 
 To change who learns from whom with the same people throughout, rewire the
 links. Moving people between chains is for designs in which a chain stands

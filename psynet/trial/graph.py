@@ -216,7 +216,39 @@ class Seats:
     and each member holds a vertex. Every generation is a round: each member
     answers their vertex's node, and once the whole group has finished, every
     vertex grows at once. See :ref:`graph_chains_seated`.
+
+    By default, a member who leaves the group takes their vertex out of the
+    network. Newcomers admitted to the group at the start of a round take any
+    vacant vertices (see :meth:`GraphChainTrialMaker.assign_seats`).
+
+    Parameters
+    ----------
+    tenure :
+        If set, members retire after answering this many rounds: they leave
+        the group and move on in the timeline, and their vertex stays, vacant,
+        for a newcomer. Members who joined together retire together.
+
+    replace_leavers :
+        If ``True``, the vertex of a member who leaves the group stays, vacant,
+        for a newcomer, instead of leaving the network.
+
+    max_missed_rounds :
+        If set, a member whose trials ended on their time limit this many
+        rounds in a row is removed from the group, as if late, and their
+        vertex is treated like a leaver's.
     """
+
+    tenure: Optional[int] = None
+    replace_leavers: bool = False
+    max_missed_rounds: Optional[int] = None
+
+    def __post_init__(self):
+        for name in ["tenure", "max_missed_rounds"]:
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, int) or value < 1):
+                raise ValueError(
+                    f"Seats {name} must be a positive integer, got {value!r}."
+                )
 
 
 def undirected_edges(pairs) -> list:
@@ -955,6 +987,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
             chains_per_participant = None
             trials_per_node = 1
         self.seats = seats
+        if seats is not None:
+            # Members who sit out a round wait at the round's barrier, whose
+            # own settings limit the wait.
+            self.max_time_waiting_for_trial = None
         self.network_structure = network_structure
         if callable(network_structure):
             self.network_structures = []
@@ -1369,7 +1405,13 @@ class GraphChainTrialMaker(ChainTrialMaker):
         return None
 
     def assign_seats(
-        self, experiment, population, generation: int, members: list, previous: dict
+        self,
+        experiment,
+        population,
+        generation: int,
+        members: list,
+        previous: dict,
+        vertices: list,
     ) -> dict:
         """
         Choose which vertex each member answers in a round, with :class:`Seats`.
@@ -1400,6 +1442,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
             The previous round's vertices, by participant ID, for the members
             and vertices still there.
 
+        vertices :
+            The vertices taking answers in the round, in order.
+
         Returns
         -------
         dict
@@ -1408,13 +1453,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         """
         seats = dict(previous)
         taken = set(seats.values())
-        vacant = [
-            vertex_id
-            for vertex_id in self.get_network_structure(generation, population)[
-                "vertices"
-            ]
-            if vertex_id not in taken
-        ]
+        vacant = [vertex_id for vertex_id in vertices if vertex_id not in taken]
         for member in members:
             if member.id not in seats and vacant:
                 seats[member.id] = vacant.pop(0)
@@ -1773,9 +1812,14 @@ class GraphChainTrialMaker(ChainTrialMaker):
             previous = {}
         else:
             previous = self._previous_seats(group)
-            self._end_seated_generation(
-                experiment, population, {m.id for m in members}, previous
-            )
+            if population.generation + 1 < self.n_generations:
+                members, retired = self._remove_departing_members(group, members)
+            else:
+                retired = []
+            kept = {m.id for m in members} | {m.id for m in retired}
+            if self.seats.replace_leavers:
+                kept |= set(previous)
+            self._end_seated_generation(experiment, population, kept, previous)
             population.generation += 1
         generation = population.generation
         if generation >= self.n_generations:
@@ -1798,7 +1842,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
             for pid, vertex_id in previous.items()
             if pid in member_ids and vertex_id in heads
         }
-        seats = self.assign_seats(experiment, population, generation, members, previous)
+        seats = self.assign_seats(
+            experiment, population, generation, members, previous, sorted(heads)
+        )
         unknown = {v for v in seats.values() if v not in heads} | (
             set(seats) - member_ids
         )
@@ -1821,6 +1867,41 @@ class GraphChainTrialMaker(ChainTrialMaker):
             _record_sync_group(trial, member, group)
             member.current_trial, member.trial_status = trial, "available"
 
+    def _remove_departing_members(self, group, members):
+        """Retire members whose tenure is over and remove those who missed too many rounds.
+
+        Returns the members staying for the next round and those who retired.
+        """
+        seats = self.seats
+        if seats.tenure is None and seats.max_missed_rounds is None:
+            return members, []
+        trials = {}
+        for trial in GraphChainTrial.query.filter(
+            GraphChainTrial.trial_maker_id == self.id,
+            GraphChainTrial.sync_group_id == group.id,
+            GraphChainTrial.participant_id.in_([m.id for m in members]),
+        ).order_by(GraphChainTrial.id):
+            trials.setdefault(trial.participant_id, []).append(trial)
+        staying, retired = [], []
+        for member in members:
+            mine = trials.get(member.id, [])
+            recent = mine[-seats.max_missed_rounds :] if seats.max_missed_rounds else []
+            if (
+                seats.max_missed_rounds
+                and len(recent) == seats.max_missed_rounds
+                and all(t.time_limit_reached for t in recent)
+            ):
+                reason = "late"
+            elif seats.tenure is not None and len(mine) >= seats.tenure:
+                reason = "finished"
+                retired.append(member)
+            else:
+                staying.append(member)
+                continue
+            group.remove_participant(member, reason=reason)
+            member.current_trial, member.trial_status = None, "exit"
+        return staying, retired
+
     def _previous_seats(self, group):
         """Return the vertex each member answered in the group's last round, by participant ID."""
         last_round = (
@@ -1836,14 +1917,17 @@ class GraphChainTrialMaker(ChainTrialMaker):
             trial.participant_id: trial.node.vertex_id for trial in last_round.trials
         }
 
-    def _end_seated_generation(self, experiment, population, member_ids, previous):
-        """Fix the next generation's structure, then grow every vertex of the population into it."""
+    def _end_seated_generation(self, experiment, population, kept_ids, previous):
+        """Fix the next generation's structure, then grow every vertex of the population into it.
+
+        A vertex stays while any member of ``kept_ids`` held it last round.
+        """
         generation = population.generation + 1
         if generation < self.n_generations:
             # A vertex leaves with the last of its members.
             leavers = sorted(
                 set(previous.values())
-                - {v for pid, v in previous.items() if pid in member_ids}
+                - {v for pid, v in previous.items() if pid in kept_ids}
             )
             self._apply_network_structure_change(
                 population.number, generation, {"remove_vertices": leavers}

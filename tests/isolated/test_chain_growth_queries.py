@@ -2032,54 +2032,79 @@ def test_seated_graph_needs_content_without_responses():
         )
 
 
+def seated_trial_maker(seats=Seats(), **kwargs):
+    return SeatedGraphTrialMaker(
+        **{
+            "id_": "seated",
+            "node_class": SeatedGraphNode,
+            "trial_class": GrowthQueryGraphTrial,
+            "network_structure": {
+                "vertices": [0, 1, 2],
+                "edges": undirected_edges([(0, 1), (1, 2), (2, 0)]),
+            },
+            "check_performance_at_end": False,
+            "check_performance_every_trial": False,
+            "n_generations": 3,
+            "sync_group_type": "society",
+            "seats": seats,
+            **kwargs,
+        }
+    )
+
+
+def seated_group(members):
+    group = SimpleSyncGroup(
+        group_type="society", initial_group_size=len(members), quorum=1
+    )
+    db.session.add(group)
+    for member in members:
+        group.add_participant(member)
+    db.session.flush()
+    return group
+
+
+def play_seated_round(trial_maker, group, members, timed_out=()):
+    """Release the members from the round barrier, then answer their trials."""
+    for member in members:
+        if member.module_state is None:
+            member.module_state = trial_maker.state_class(trial_maker, member)
+            db.session.add(member.module_state)
+    trial_maker._try_to_prepare_trial_group(group, members)
+    seats = {}
+    for member in members:
+        trial = member.current_trial
+        if trial is not None:
+            trial.answer = member.id
+            trial.complete = trial.finalized = True
+            trial.time_limit_reached = member in timed_out
+            seats[member] = trial.node.vertex_id
+    db.session.flush()
+    return seats
+
+
+def seated_node(generation, vertex_id):
+    return SeatedGraphNode.query.filter_by(degree=generation, vertex_id=vertex_id).one()
+
+
 @pytest.mark.parametrize(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_seated_graph_rounds(db_session):
-    experiment = get_experiment()
-    trial_maker = SeatedGraphTrialMaker(
-        id_="seated",
-        node_class=SeatedGraphNode,
-        trial_class=GrowthQueryGraphTrial,
+    trial_maker = seated_trial_maker(
         # A ring with one vertex per member of the group.
         network_structure=lambda group: {
             "vertices": list(range(len(group.participants))),
             "edges": undirected_edges([(0, 1), (1, 2), (2, 0)]),
         },
-        check_performance_at_end=False,
-        check_performance_every_trial=False,
-        n_generations=3,
-        sync_group_type="society",
-        seats=Seats(),
     )
     a, b, c = [new_participant() for _ in range(3)]
-    group = SimpleSyncGroup(group_type="society", initial_group_size=3)
-    db.session.add(group)
-    for member in [a, b, c]:
-        group.add_participant(member)
-    db.session.flush()
-    population = trial_maker._create_group_population(experiment, group)
+    group = seated_group([a, b, c])
 
     def play(members, timed_out=()):
-        """Release the members from the barrier, then answer their trials."""
-        trial_maker._start_seated_round(experiment, group, population, members)
-        trial_maker._start_group_round(group, members)
-        seats = {}
-        for member in members:
-            trial = member.current_trial
-            if trial is not None:
-                trial.answer = member.id
-                trial.complete = trial.finalized = True
-                trial.time_limit_reached = member in timed_out
-                seats[member] = trial.node.vertex_id
-        db.session.flush()
-        return seats
+        return play_seated_round(trial_maker, group, members, timed_out)
 
-    def node(generation, vertex_id):
-        return SeatedGraphNode.query.filter_by(
-            degree=generation, vertex_id=vertex_id
-        ).one()
+    node = seated_node
 
     assert play([a, b, c], timed_out=[b]) == {a: 0, b: 1, c: 2}
     assert play([a, b, c]) == {a: 0, b: 1, c: 2}
@@ -2102,3 +2127,34 @@ def test_seated_graph_rounds(db_session):
     # Nobody held vertex 9, so its final node keeps its content.
     assert node(3, 9).own_content == "kept"
     assert node(3, 0).own_content == a.id
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_seated_graph_newcomers_take_over_seats(db_session):
+    trial_maker = seated_trial_maker(
+        Seats(tenure=2, replace_leavers=True, max_missed_rounds=1), n_generations=4
+    )
+    a, b, c, d, e = [new_participant() for _ in range(5)]
+    group = seated_group([a, b, c])
+
+    def play(members, timed_out=()):
+        return play_seated_round(trial_maker, group, members, timed_out)
+
+    assert play([a, b, c], timed_out=[c]) == {a: 0, b: 1, c: 2}
+    # c missed a round and is removed; b left. Their vertices stay, and the
+    # newcomer d takes the first.
+    group.add_participant(d)
+    assert play([a, c, d]) == {a: 0, d: 1}
+    assert c.trial_status == "exit"
+    assert c.sync_group_removal_reason("society") == "late"
+    # a's tenure is over, so a retires and the newcomer e takes vertex 0.
+    group.add_participant(e)
+    assert play([a, d, e]) == {d: 1, e: 0}
+    assert a.sync_group_removal_reason("society") == "finished"
+    # No vertex left the network; the plan added vertex 9.
+    assert trial_maker.get_network_structure(3, 0)["vertices"] == [0, 1, 2, 9]
+    # Nobody held vertex 2 since c left.
+    assert seated_node(2, 2).own_content == "kept"

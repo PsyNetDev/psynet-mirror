@@ -349,7 +349,22 @@ A member who leaves the group takes their vertex with them: it leaves the
 network at the next generation, and its last node still reaches its
 neighbours. Use ``sync_group_late_after`` with
 ``sync_group_late_action="leave_group"`` to remove members who stop
-answering. :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`
+coming back, which also limits how long members wait for each other at the
+end of a round. Three settings of :class:`~psynet.trial.graph.Seats` change
+who holds the vertices:
+
+- ``Seats(replace_leavers=True)`` keeps a leaver's vertex in the network,
+  vacant for a newcomer;
+- ``Seats(tenure=3)`` retires members after three rounds, so that they move
+  on in the timeline and a newcomer takes their vertex, as in the
+  ``microsociety`` demo;
+- ``Seats(max_missed_rounds=2)`` removes a member whose trials ended on
+  their time limit two rounds in a row, as if they had left, so that their
+  vertex doesn't stay frozen.
+
+Newcomers join at the start of a round, so the grouper must admit them to
+running groups (see :ref:`sync-admission-points`).
+:meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`
 runs at the start of every round, after the leavers' vertices have gone, and
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.assign_seats` then chooses
 each member's vertex for the round. By default members keep their vertex,
