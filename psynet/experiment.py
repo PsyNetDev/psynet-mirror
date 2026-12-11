@@ -17,7 +17,7 @@ import zipfile
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from functools import cache, partial
+from functools import cache, lru_cache, partial
 from importlib import resources
 from os.path import abspath, dirname, exists
 from os.path import join as join_path
@@ -359,6 +359,316 @@ def is_experiment_launched():
     Useful as a guard in scheduled tasks that should not run before launch.
     """
     return redis_vars.get("launch_finished", default=False)
+
+
+_PARTICIPANT_ACTIVITY_REDIS_KEY = "psynet:last_participant_activity"
+_BARRIER_WORK_REDIS_KEY = "psynet:clock_feature:barriers"
+_FAST_FINALIZE_REDIS_KEY = "psynet:fast_finalize"
+_PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS = 10.0
+_CLOCK_HINT_WRITE_TIMEOUT_SECONDS = 0.1
+_CLOCK_IDLE_THRESHOLD_SECONDS = 300.0
+_CLOCK_IDLE_POLL_INTERVAL_SECONDS = 30.0
+_CLOCK_FEATURE_PROBE_INTERVAL_SECONDS = 2.0
+_CLOCK_FEATURE_IDLE_PROBE_INTERVAL_SECONDS = 60.0
+_CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS = 10.0
+_FINALIZE_BACKSTOP_INTERVAL_SECONDS = 5.0
+_BARRIER_ACTIVATION_TTL_SECONDS = 30
+_FAST_FINALIZE_WINDOW_SECONDS = 30
+_REDIS_READ_ERROR = object()
+_PARTICIPANT_ACTIVITY_EXACT_PATHS = frozenset(
+    {
+        "/ad",
+        "/consent",
+        "/start",
+        "/timeline",
+        "/response",
+        "/error-page",
+        "/terminate_participant",
+    }
+)
+_PARTICIPANT_ACTIVITY_PATH_PREFIXES = (
+    "/timeline/",
+    "/media-upload/",
+    "/asset/",
+    "/api/",
+    "/prepare_early_exit_plan/",
+    "/execute_early_exit_plan/",
+    "/participant_status/",
+    "/log/",
+)
+# Per-process monotonic times of throttled clock actions, keyed by action.
+_clock_last = {}
+_clock_feature_enabled = set()
+_barriers_had_pending_work = False
+_running_live_games = False
+
+
+def _clock_redis_get(key, label):
+    """Read a UTF-8 Redis string, returning ``None`` if absent or ``_REDIS_READ_ERROR`` on failure."""
+    try:
+        raw = db.redis_conn.get(key)
+        return raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    except Exception:
+        logger.warning("Could not read %s from Redis.", label, exc_info=True)
+        return _REDIS_READ_ERROR
+
+
+def _clock_redis_set(key, value, label, **kwargs):
+    """Write a best-effort clock hint without waiting on the shared Redis pool."""
+    try:
+        _clock_hint_client(db.redis_conn).set(key, value, **kwargs)
+    except Exception:
+        logger.warning("Could not write %s in Redis.", label, exc_info=True)
+
+
+def _seconds_since(action):
+    """Return seconds since *action* was last recorded in this process."""
+    return time.monotonic() - _clock_last.get(action, float("-inf"))
+
+
+def _clock_throttle(action, interval, force=False):
+    """Return True and record *action* unless it was recorded in the last *interval* seconds.
+
+    Recording happens before the caller's I/O, so concurrent callers coalesce
+    and a Redis outage stays rate-limited.
+    """
+    if not force and _seconds_since(action) < interval:
+        return False
+    _clock_last[action] = time.monotonic()
+    return True
+
+
+def _is_participant_activity_path(path):
+    """Return True if *path* represents participant traffic rather than health/admin checks."""
+    return bool(path) and (
+        path in _PARTICIPANT_ACTIVITY_EXACT_PATHS
+        or path.startswith(_PARTICIPANT_ACTIVITY_PATH_PREFIXES)
+    )
+
+
+@lru_cache(maxsize=1)
+def _clock_hint_client(shared_client):
+    """Keep optional writes from requests and callbacks off Dallinger's waiting pool."""
+    from redis import ConnectionPool, Redis
+    from redis.backoff import NoBackoff
+    from redis.retry import Retry
+
+    shared_pool = shared_client.connection_pool
+    options = {
+        **shared_pool.connection_kwargs,
+        "socket_connect_timeout": _CLOCK_HINT_WRITE_TIMEOUT_SECONDS,
+        "socket_timeout": _CLOCK_HINT_WRITE_TIMEOUT_SECONDS,
+        "retry": Retry(NoBackoff(), 0),
+    }
+    return Redis.from_pool(
+        ConnectionPool(
+            connection_class=shared_pool.connection_class, max_connections=4, **options
+        )
+    )
+
+
+def _record_participant_activity(force=False):
+    """Record a throttled last-activity wall-clock timestamp in Redis."""
+    if not _clock_throttle(
+        "activity", _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS, force
+    ):
+        return
+    _clock_redis_set(
+        _PARTICIPANT_ACTIVITY_REDIS_KEY,
+        str(time.time()),
+        "participant activity timestamp",
+    )
+
+
+def _has_running_live_games():
+    """Return True if a listed Dallinger RealtimeGame session is running.
+
+    Real-time game frames bypass ``Experiment.handle_websocket_message``. Check the
+    same Redis set the runner reads: a stale PostgreSQL row may still say
+    ``running`` after the runner has no session to play.
+    """
+    global _running_live_games
+
+    if not getattr(get_experiment(), "realtime_games", None):
+        return False
+    if _clock_throttle("live_games", _CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS):
+        from dallinger.realtime.store import running_sessions
+
+        try:
+            _running_live_games = bool(running_sessions())
+        except Exception:
+            _running_live_games = True
+            logger.warning(
+                "Could not read running game sessions from Redis.", exc_info=True
+            )
+    return _running_live_games
+
+
+def _is_clock_idle():
+    """Return True when the experiment has had no participant traffic past the idle threshold."""
+    label = "participant activity timestamp"
+    raw = _clock_redis_get(_PARTICIPANT_ACTIVITY_REDIS_KEY, label)
+    if raw is _REDIS_READ_ERROR:
+        return False
+    if raw is None:
+        # In-place --update skips on_launch(); seed NX so the app backs off after the threshold.
+        _clock_redis_set(
+            _PARTICIPANT_ACTIVITY_REDIS_KEY, str(time.time()), label, nx=True
+        )
+        return False
+    try:
+        last_activity = float(raw)
+    except ValueError:
+        logger.warning("Invalid participant activity timestamp in Redis: %r", raw)
+        return False
+    if (time.time() - last_activity) < _CLOCK_IDLE_THRESHOLD_SECONDS:
+        return False
+    return not _has_running_live_games()
+
+
+def _should_run_clock_poller(name, interval=0.0):
+    """Return whether poller *name* is due: every *interval* seconds, or every 30 s when idle."""
+    elapsed = _seconds_since(name)
+    if elapsed < interval or (
+        elapsed < _CLOCK_IDLE_POLL_INTERVAL_SECONDS and _is_clock_idle()
+    ):
+        return False
+    _clock_last[name] = time.monotonic()
+    return True
+
+
+def _open_fast_finalize_window():
+    """Run the finalize backstop every tick for a while, after a finalize re-check gave up."""
+    _clock_redis_set(
+        _FAST_FINALIZE_REDIS_KEY,
+        "1",
+        "fast finalize window",
+        ex=_FAST_FINALIZE_WINDOW_SECONDS,
+    )
+
+
+def _signal_clock_barrier_arrival():
+    """Let the clock discover the first committed arrival without waiting for a probe."""
+    if _clock_throttle("barrier_arrival", _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS):
+        # Only the clock needs to remember activation once it has seen the hint.
+        _clock_redis_set(
+            _BARRIER_WORK_REDIS_KEY,
+            "1",
+            "clock barrier activation",
+            ex=_BARRIER_ACTIVATION_TTL_SECONDS,
+        )
+
+
+def _has_used_clock_feature(feature_name, static_present, db_probe):
+    """Return True if *feature_name* is declared in the timeline or has been used at runtime.
+
+    Runtime use (for example a grouper inside a ``for_loop``) is found by
+    *db_probe*, run at most every 2 s (60 s while idle). Once found, the
+    feature stays enabled for the life of the clock process.
+    """
+    if static_present or feature_name in _clock_feature_enabled:
+        return True
+    interval = (
+        _CLOCK_FEATURE_IDLE_PROBE_INTERVAL_SECONDS
+        if _is_clock_idle()
+        else _CLOCK_FEATURE_PROBE_INTERVAL_SECONDS
+    )
+    if not _clock_throttle(f"probe:{feature_name}", interval) or not db_probe():
+        return False
+    _clock_feature_enabled.add(feature_name)
+    return True
+
+
+def _has_active_barrier_work():
+    """Return True if any working barrier waiter or active sync group exists."""
+    from .sync import ParticipantLinkBarrier
+
+    with transaction(commit=False):
+        has_waiter = (
+            db.session.query(ParticipantLinkBarrier.id)
+            .join(Participant, Participant.id == ParticipantLinkBarrier.participant_id)
+            .filter(
+                ~ParticipantLinkBarrier.released,
+                ~Participant.failed,
+                Participant.status == "working",
+            )
+            .first()
+            is not None
+        )
+        return has_waiter or _has_active_sync_groups()
+
+
+def _has_active_sync_groups():
+    """Return True if any active SyncGroup exists."""
+    from .sync import SyncGroup
+
+    with transaction(commit=False):
+        return db.session.query(SyncGroup.id).filter_by(active=True).first() is not None
+
+
+def _has_active_recording_uploads():
+    """Return True if any in-flight Recording upload or receipt file exists."""
+    from .media_upload import _upload_directory
+
+    directory = _upload_directory()
+    if directory.exists() and any(directory.glob("psynet-upload-*")):
+        return True
+    with transaction(commit=False):
+        return (
+            db.session.query(Recording.id)
+            .filter(
+                Recording.upload_status.in_(
+                    ("pending", "received", "queued", "processing")
+                )
+            )
+            .first()
+            is not None
+        )
+
+
+def _reset_clock_poller_state():
+    """Clear in-process clock poller and activity-throttle state (used in tests)."""
+    global _barriers_had_pending_work, _running_live_games
+    _barriers_had_pending_work = _running_live_games = False
+    _clock_last.clear()
+    _clock_feature_enabled.clear()
+
+
+def _should_poll_grow_networks(exp):
+    """Return True if *exp* needs periodic network growth polling."""
+    return (
+        not isinstance(exp, Experiment)
+        or type(exp).grow_networks is not Experiment.grow_networks
+        or exp.timeline.has_growable_trial_makers
+    )
+
+
+def _should_poll_barriers(exp):
+    """Return True if *exp* defines or has created any barriers or dissolving groups."""
+    if not isinstance(exp, Experiment) or exp.timeline.has_barriers:
+        return True
+    if "barriers" not in _clock_feature_enabled and (
+        _clock_redis_get(_BARRIER_WORK_REDIS_KEY, "clock barrier activation") == "1"
+    ):
+        _clock_feature_enabled.add("barriers")
+    return _has_used_clock_feature("barriers", False, _has_active_barrier_work)
+
+
+def _should_poll_sync_groups(exp):
+    """Return True if *exp* needs periodic sync-group maintenance polling."""
+    if (
+        not isinstance(exp, Experiment)
+        or type(exp).check_sync_groups is not Experiment.check_sync_groups
+    ):
+        return True
+    return _has_used_clock_feature(
+        "sync_groups", exp.timeline.has_sync_groups, _has_active_sync_groups
+    )
+
+
+def _should_poll_recording_uploads():
+    """Return True if any recording upload has been created or is pending."""
+    return _has_used_clock_feature("recordings", False, _has_active_recording_uploads)
 
 
 def json_serial(obj):
@@ -1336,6 +1646,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         db.session.commit()
         redis_vars.set("launch_finished", True)
+        _record_participant_activity(force=True)
         self.notifier.on_launch()
 
         # This log message is used by the testing logic to identify when the experiment has been launched
@@ -1409,6 +1720,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @staticmethod
     def before_request():
         flask_app_globals.request_start_time = time.monotonic()
+        if _is_participant_activity_path(request.path):
+            _record_participant_activity()
         return (
             _refuse_cross_site_dashboard_request() or refuse_new_participant_if_full()
         )
@@ -2124,11 +2437,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         return _get_cpu_time_summary()
 
     def reason_to_stay_awake(self):
-        """Keep a docker-ssh app awake while async jobs are pending.
+        """Keep a docker-ssh app awake while jobs are pending or trials can finalize.
 
-        Idle hibernation stops the workers and the web process, so pending
+        Idle hibernation stops the clock, workers and web process, so pending
         :class:`~psynet.async_job.WorkerAsyncJob` and
-        :class:`~psynet.async_job.LocalAsyncJob` jobs would not finish.
+        :class:`~psynet.async_job.LocalAsyncJob` jobs and trials waiting for
+        the finalization backstop would not finish.
 
         Returns
         -------
@@ -2142,9 +2456,17 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         from .async_job import _describe_pending_jobs, _get_pending_job_summary
 
         summary = _get_pending_job_summary()
-        return (
-            _describe_pending_jobs(summary, precise=False) if summary["total"] else None
+        if summary["total"]:
+            return _describe_pending_jobs(summary, precise=False)
+
+        # Match the backstop's candidates without locking rows. An unowned
+        # trial cannot be finalized by the backstop.
+        ready = Trial.ready_to_finalize_id_select().where(
+            Trial.participant_id.is_not(None)
         )
+        if db.session.query(ready.exists()).scalar():
+            return "trials are ready to finalize"
+        return None
 
     def _test_experiment_serial(self):
         logger.info(f"Testing experiment with {self.test_n_bots} serial bot(s)...")
@@ -2386,12 +2708,16 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @scheduled_task("interval", seconds=2, max_instances=1)
     @log_time_taken
     @staticmethod
-    @with_transaction
     def _grow_networks():
         if not is_experiment_launched():
             return
         exp = get_experiment()
-        exp.grow_networks()
+        if not _should_poll_grow_networks(exp):
+            return
+        if not _should_run_clock_poller("grow_networks"):
+            return
+        with transaction():
+            exp.grow_networks()
 
     @staticmethod
     def _fail_grown_network(network):
@@ -2404,7 +2730,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @staticmethod
     def grow_networks():
-        from psynet.trial.chain import ChainTrialMaker
+        from psynet.timeline import _is_growable_trial_maker
 
         # The poller is the authoritative growth backstop for both across- and
         # within-chain networks. Within-chain trial finalization still attempts
@@ -2416,7 +2742,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         networks = []
         exp = get_experiment()
         for trial_maker in exp.timeline.trial_makers.values():
-            if isinstance(trial_maker, ChainTrialMaker):
+            if _is_growable_trial_maker(trial_maker):
                 networks.extend(trial_maker.get_networks_ready_to_grow())
 
         if len(networks) > 0:
@@ -2440,6 +2766,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         """Resolve received and missing recordings without relying on the browser."""
         if not is_experiment_launched():
             return
+        if not _should_poll_recording_uploads():
+            return
+        if not _should_run_clock_poller("check_recording_uploads"):
+            return
         from .media_upload import _expire_recordings, _queue_received_recordings
 
         _expire_recordings()
@@ -2448,23 +2778,42 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @scheduled_task("interval", seconds=0.5, max_instances=1)
     @log_time_taken
     @staticmethod
-    @with_transaction
     def _finalize_pending_trials():
         if not is_experiment_launched():
             return
         # Event-driven finalize checks remain the fast path. This poller only
-        # recovers trials that became ready without those callbacks running.
-        Trial.finalize_pending_trials()
+        # recovers trials that became ready without those callbacks running:
+        # every 5 s, or every tick while a re-check that gave up has opened
+        # the fast window.
+        fast = _clock_redis_get(_FAST_FINALIZE_REDIS_KEY, "fast finalize window")
+        if fast is None and not _should_run_clock_poller(
+            "finalize_pending_trials", _FINALIZE_BACKSTOP_INTERVAL_SECONDS
+        ):
+            return
+        with transaction():
+            Trial.finalize_pending_trials()
 
     @scheduled_task("interval", seconds=0.5, max_instances=1)
     @log_time_taken
     @staticmethod
     def _check_barriers():
+        global _barriers_had_pending_work
         if not is_experiment_launched():
+            return
+        exp = get_experiment()
+        was_enabled = "barriers" in _clock_feature_enabled
+        if not _should_poll_barriers(exp):
+            return
+        newly_activated = not was_enabled and "barriers" in _clock_feature_enabled
+        if (
+            not _barriers_had_pending_work
+            and not newly_activated
+            and not _should_run_clock_poller("check_barriers")
+        ):
             return
         from .sync import check_barriers
 
-        check_barriers()
+        _barriers_had_pending_work = bool(check_barriers())
 
     @scheduled_task("interval", seconds=2.5, max_instances=1)
     @log_time_taken
@@ -2472,7 +2821,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     def _check_sync_groups():
         if not is_experiment_launched():
             return
-        get_experiment().check_sync_groups()
+        exp = get_experiment()
+        if not _should_poll_sync_groups(exp):
+            return
+        if not _should_run_clock_poller("check_sync_groups"):
+            return
+        exp.check_sync_groups()
 
     @staticmethod
     def check_sync_groups():
@@ -2842,6 +3196,25 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                     elt.handle_message
                 )
 
+    def send(self, raw_message):
+        """Relay ``/chat`` WebSocket frames and record participant activity."""
+        if isinstance(raw_message, str) and ":" in raw_message:
+            _, message_string = raw_message.split(":", 1)
+            try:
+                payload = json.loads(message_string)
+            except Exception:
+                payload = None
+            if isinstance(payload, dict) and (
+                payload.get("sender")
+                or payload.get("participant_id")
+                or (
+                    isinstance(payload.get("client"), dict)
+                    and payload["client"].get("participant_id")
+                )
+            ):
+                _record_participant_activity()
+        return super().send(raw_message)
+
     def receive_message(
         self, message, channel_name=None, participant=None, node=None, receive_time=None
     ):
@@ -2912,9 +3285,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         as the connection's scope.
         """
         participant = Participant.query.get(int(participant_id))
-        return participant is not None and hmac.compare_digest(
+        accepted = participant is not None and hmac.compare_digest(
             (scope or "").encode(), participant.websocket_scope.encode()
         )
+        if accepted:
+            _record_participant_activity()
+        return accepted
 
     def handle_websocket_message(
         self,
@@ -2933,6 +3309,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         don't receive ``/experiment-socket`` messages. Messages on other
         channels go to ``receive_message`` as Dallinger's default does.
         """
+        _record_participant_activity()
         handlers = [
             handler
             for handler in self._websocket_message_handlers.get(channel_name, [])
