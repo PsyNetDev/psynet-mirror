@@ -61,6 +61,7 @@ def test_graph_trial_maker_defaults_target_n_participants_to_none():
         node_class=DummyGraphNode,
         trial_class=DummyGraphTrial,
         network_structure={"vertices": [1], "edges": []},
+        n_generations=1,
         chain_type="across",
         expected_trials_per_participant=1,
         max_trials_per_participant=1,

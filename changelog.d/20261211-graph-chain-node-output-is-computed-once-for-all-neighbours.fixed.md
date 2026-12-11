@@ -1,0 +1,1 @@
+Fixed graph chains summarizing a node's trials separately for every chain that reads it, so a random or expensive `summarize_trials` could give neighbours different versions of the same node. Each node's output is now computed once and stored.

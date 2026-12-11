@@ -92,7 +92,7 @@ def make_graph_trial_maker(id_):
         check_performance_every_trial=False,
         recruit_mode="n_trials",
         target_n_participants=None,
-        max_nodes_per_chain=2,
+        n_generations=2,
     )
 
 

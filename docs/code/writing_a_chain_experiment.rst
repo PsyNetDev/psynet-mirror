@@ -218,7 +218,7 @@ and applies the returned change to every node of that generation and later:
 
 - A removed vertex takes no trials from that generation. Its last trials
   still feed its neighbours, and its chain ends with a final node, like a
-  chain that reaches ``max_nodes_per_chain``.
+  chain that reaches ``n_generations``.
 - An added vertex starts at that generation, from its incoming neighbours'
   previous nodes. Its own starting content is the entry's ``"seed"`` if
   given (for example ``{"vertex_id": 7, "seed": None}`` for a newcomer with

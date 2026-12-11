@@ -24,6 +24,7 @@ from typing import Callable, Literal, Optional, Sequence, Type, Union
 
 from dallinger import db
 from sqlalchemy import (
+    Boolean,
     Column,
     Index,
     Integer,
@@ -39,7 +40,12 @@ from sqlalchemy.orm import aliased
 from ..data import SQLBase, SQLMixin, register_table
 from ..field import PythonObject
 from ..sync import LateAction
-from ..utils import NoArgumentProvided, get_logger, is_method_overridden
+from ..utils import (
+    NoArgumentProvided,
+    get_logger,
+    is_method_overridden,
+    warn_from_caller,
+)
 from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
 
 logger = get_logger()
@@ -55,7 +61,7 @@ class GraphChainVertex(SQLBase, SQLMixin):
 
     A vertex has nodes from degree ``first_generation`` to
     ``last_generation``. ``last_generation`` is ``None`` while the vertex runs
-    until ``max_nodes_per_chain``; a vertex removed at generation ``g`` ends,
+    until ``n_generations``; a vertex removed at generation ``g`` ends,
     like any chain, with a final node at ``g`` that takes no trials.
     """
 
@@ -479,6 +485,26 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         raise NotImplementedError
 
     vertex_id = Column(Integer)
+    output = Column(PythonObject)
+    has_output = Column(Boolean, default=False, nullable=False)
+
+    def create_seed(self, experiment, participant):
+        """
+        Return what this node produced, summarizing its trials only once.
+
+        The next node of this chain and the next nodes of the chains it is
+        linked to all read this, so it is computed the first time any of them
+        needs it and stored, and they all get the same output even when
+        :meth:`summarize_trials` is random or expensive. Trials that fail
+        afterwards don't change it.
+        """
+        if not self.has_output:
+            db.session.refresh(self, with_for_update=True)
+        if not self.has_output:
+            self.output = super().create_seed(experiment, participant)
+            self.has_output = True
+            db.session.flush()
+        return self.output
 
     @property
     def incoming_vertex_ids(self):
@@ -537,6 +563,14 @@ class GraphChainTrialMaker(ChainTrialMaker):
         This is the structure at generation 0. To change it later, override
         :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`.
 
+    n_generations
+        How many generations take responses. Each chain's nodes at generations
+        ``0`` to ``n_generations - 1`` take trials, and its node at generation
+        ``n_generations`` takes none: it holds the chain's final state.
+
+    max_nodes_per_chain
+        Deprecated name for ``n_generations``.
+
     wait_for_previous_generation
         If ``True``, no vertex starts generation ``g`` until every vertex has
         finished generation ``g - 1``, so that
@@ -563,6 +597,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         recruit_mode: Optional[str] = None,
         target_n_participants: Optional[int] = None,
         n_participants_completion: Literal["experiment", "trial_maker"] = "experiment",
+        n_generations: Optional[int] = None,
         max_nodes_per_chain: Optional[int] = None,
         max_trials_per_block: Optional[int] = None,
         block_order="random",
@@ -588,6 +623,23 @@ class GraphChainTrialMaker(ChainTrialMaker):
     ):
         if chain_type == "within":
             raise NotImplementedError  # UNCLEAR TO ME HOW TO UNITE THE ON-DEMAND CREATION OF WITHIN CHAINS AND THE PRE-DFINED GRAPH NETWORK STRUCTURE
+        if max_nodes_per_chain is not None:
+            if n_generations is not None:
+                raise ValueError(
+                    f"Trial maker {id_!r} got both n_generations and "
+                    "max_nodes_per_chain; pass only n_generations."
+                )
+            warn_from_caller(
+                "GraphChainTrialMaker's max_nodes_per_chain is deprecated; "
+                "pass n_generations instead.",
+                DeprecationWarning,
+            )
+            n_generations = max_nodes_per_chain
+        if n_generations is None:
+            raise ValueError(
+                f"Trial maker {id_!r} needs n_generations: how many generations "
+                "take responses."
+            )
         chains_per_experiment = len(network_structure["vertices"])
         self.network_structure = network_structure
         self.wait_for_previous_generation = wait_for_previous_generation
@@ -610,7 +662,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             recruit_mode=recruit_mode,
             target_n_participants=target_n_participants,
             n_participants_completion=n_participants_completion,
-            max_nodes_per_chain=max_nodes_per_chain,
+            max_nodes_per_chain=n_generations,
             max_trials_per_block=max_trials_per_block,
             fail_trials_on_premature_exit=fail_trials_on_premature_exit,
             fail_trials_on_participant_performance_check=fail_trials_on_participant_performance_check,
@@ -628,6 +680,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
             sync_group_waiting_message=sync_group_waiting_message,
             sync_group_newcomer_max_wait=sync_group_newcomer_max_wait,
         )
+
+    @property
+    def n_generations(self):
+        """How many generations take responses."""
+        return self.max_nodes_per_chain
 
     @property
     def default_network_class(self):
@@ -677,7 +734,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             chain_type=self.chain_type,
             trials_per_node=self.trials_per_node,
             target_n_nodes=(
-                self.max_nodes_per_chain if target_n_nodes is None else target_n_nodes
+                self.n_generations if target_n_nodes is None else target_n_nodes
             ),
             participant=participant,
             id_within_participant=id_within_participant,
@@ -804,7 +861,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
         Override this method to add or remove vertices and edges during the
         experiment. PsyNet calls it once for each generation from 1 to
-        ``max_nodes_per_chain``, before the first node of that generation is
+        ``n_generations``, before the first node of that generation is
         created, so the change applies to every node of the generation. By
         default, PsyNet calls it as soon as any vertex is ready to start the
         generation, when other vertices may still be finishing the previous
@@ -887,10 +944,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             )
         )
         generation = 1 if last is None else last + 1
-        if (
-            self.max_nodes_per_chain is not None
-            and generation > self.max_nodes_per_chain
-        ):
+        if generation > self.n_generations:
             return None
         return generation
 
@@ -996,14 +1050,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
                     f"Vertex {vertex_id} already exists in trial maker "
                     f"{self.id!r}; vertex IDs can't be reused."
                 )
-            if (
-                self.max_nodes_per_chain is not None
-                and generation >= self.max_nodes_per_chain
-            ):
+            if generation >= self.n_generations:
                 raise ValueError(
                     f"Can't add vertex {vertex_id} at generation {generation}: "
-                    f"it would take no trials, because max_nodes_per_chain is "
-                    f"{self.max_nodes_per_chain}."
+                    f"it would take no trials, because n_generations is "
+                    f"{self.n_generations}."
                 )
             vertex = GraphChainVertex(
                 trial_maker_id=self.id,
@@ -1131,7 +1182,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 experiment,
                 start_node,
                 target_n_nodes=(
-                    self.max_nodes_per_chain
+                    self.n_generations
                     if vertex.last_generation is None
                     else vertex.last_generation
                 ),
@@ -1148,7 +1199,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         n_trials = super().n_trials_still_required
         for vertex in self._vertices_without_networks():
             last = (
-                self.max_nodes_per_chain
+                self.n_generations
                 if vertex.last_generation is None
                 else vertex.last_generation
             )

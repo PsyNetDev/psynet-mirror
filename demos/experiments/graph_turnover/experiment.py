@@ -129,7 +129,7 @@ class Exp(psynet.experiment.Experiment):
             check_performance_at_end=False,
             check_performance_every_trial=False,
             recruit_mode="n_trials",
-            max_nodes_per_chain=N_GENERATIONS,
+            n_generations=N_GENERATIONS,
             wait_for_networks=True,
             wait_for_previous_generation=True,
         ),

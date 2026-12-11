@@ -65,6 +65,16 @@ class GrowthQueryGraphTrialMaker(GraphChainTrialMaker):
     pass
 
 
+class CountingGraphNode(GrowthQueryGraphNode):
+    """A node whose summary differs on every call, like a random one."""
+
+    n_calls = 0
+
+    def summarize_trials(self, trials, experiment, participant):
+        CountingGraphNode.n_calls += 1
+        return CountingGraphNode.n_calls
+
+
 @pytest.fixture
 def participant(db_session):
     return new_participant()
@@ -630,6 +640,26 @@ def test_grow_network_uses_live_readiness_not_cached_flag(db_session, participan
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_failing_the_final_node_reopens_the_chain(db_session, participant):
+    exp = get_experiment()
+    trial_maker = chain_trial_maker(max_nodes_per_chain=1)
+    network = create_chain_network(trial_maker, exp)
+    add_trial(GrowthQueryTrial, network.head, participant, answer={"x": 1})
+    db.session.commit()
+    assert trial_maker.grow_network(network, exp) is True
+    assert network.full
+
+    network.head.fail(reason="test")
+
+    assert not network.full
+    assert trial_maker.grow_network(network, exp) is True
+    assert network.full and network.head.degree == 1
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_node_grown_from_an_expired_network_uses_its_seed(db_session):
     """Refreshing the network autoflushes the new node, which fills in the
     column default ``definition={}``; that must not count as a definition."""
@@ -915,7 +945,7 @@ def make_graph_trial_maker(
         check_performance_every_trial=False,
         recruit_mode="n_trials",
         target_n_participants=None,
-        max_nodes_per_chain=2,
+        n_generations=2,
     )
     return maker_class(**{**args, **kwargs})
 
@@ -1022,6 +1052,40 @@ def test_graph_failed_source_chain_does_not_block_its_targets(db_session, partic
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_n_generations_replaces_max_nodes_per_chain(db_session):
+    structure = graph_trial_maker().network_structure
+    with pytest.warns(DeprecationWarning, match="n_generations"):
+        trial_maker = make_graph_trial_maker(
+            structure, n_generations=None, max_nodes_per_chain=3
+        )
+    assert trial_maker.n_generations == 3
+    with pytest.raises(ValueError, match="needs n_generations"):
+        make_graph_trial_maker(structure, n_generations=None)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_node_output_is_the_same_for_every_reader(db_session, participant):
+    trial_maker = make_graph_trial_maker(
+        graph_trial_maker().network_structure, node_class=CountingGraphNode
+    )
+    trial_maker.create_networks_across(get_experiment())
+    networks = graph_networks(trial_maker)
+    finish_heads(trial_maker, participant, [1, 2, 3])
+    db.session.commit()
+
+    for vertex_id in [1, 3]:
+        trial_maker.grow_network(networks[vertex_id], get_experiment())
+
+    assert networks[1].head.own_content == networks[3].head.incoming_contents[1]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_finalization_fast_path_is_scoped(db_session, participant, monkeypatch):
     trial_maker = make_graph_trial_maker(
         {
@@ -1113,7 +1177,7 @@ def test_graph_plan_generation_adds_and_removes_vertices(db_session, participant
             "edges": [{"origin": 1, "target": 3}, {"origin": 2, "target": 3}],
         },
         maker_class=PlannedGraphTrialMaker,
-        max_nodes_per_chain=3,
+        n_generations=3,
     )
     trial_maker.planned = []
     trial_maker.changes = {

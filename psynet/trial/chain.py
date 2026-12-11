@@ -1105,6 +1105,7 @@ class ChainNode(TrialNode):
     def fail(self, reason=None):
         if self.network.head == self:
             self.network.head = self.parent
+            self.network.full = False
         if self.is_start_node:
             self.network.fail(reason=f"Start node failed (reason: {reason})")
         super().fail(reason)
