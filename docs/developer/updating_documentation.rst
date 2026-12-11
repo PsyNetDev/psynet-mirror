@@ -28,6 +28,14 @@ commit, otherwise an install of that exact commit from GitLab. Other install
 lines, such as ones with extras, are left unchanged. The replacement is
 ``_pin_install_commands`` in ``docs/conf.py``.
 
+The design pages in ``docs/design`` explain concepts in plain language
+rather than code. Where a page introduces a concept that has a key name in
+the API, name it once there and link it with a Sphinx role, for example
+"In code, pass ``vertex_holders=VertexHolders()`` to the trial maker (see
+:class:`~psynet.trial.graph.VertexHolders`)", so that readers can go from
+the concept to the API. Keep it to one name per concept, not a code
+walkthrough.
+
 Once you have made changes to one or more `rst` files compile them into `html` files by executing:
 
 .. code-block:: console
