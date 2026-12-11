@@ -26,7 +26,7 @@ from psynet.trial.graph import (
     GraphChainTrial,
     GraphChainTrialMaker,
     GraphChainVertex,
-    Seats,
+    VertexHolders,
     undirected_edges,
 )
 from psynet.trial.main import TrialNode
@@ -2007,12 +2007,12 @@ def test_nodes_on_deploy_marks_nodes_and_queues_only_pending_async_work(
     assert complete == {node_id: True for node_id in ids}
 
 
-class SeatedGraphNode(GrowthQueryGraphNode):
+class HeldGraphNode(GrowthQueryGraphNode):
     def content_without_responses(self, experiment):
         return "kept"
 
 
-class SeatedGraphTrialMaker(GrowthQueryGraphTrialMaker):
+class HeldGraphTrialMaker(GrowthQueryGraphTrialMaker):
     def plan_generation(self, experiment, population, generation):
         self.outputs_seen[generation] = self.get_outputs(generation - 1, population)
         if generation == 2:
@@ -2025,10 +2025,10 @@ def test_graph_outputs_need_a_finished_generation():
         trial_maker.get_outputs(0)
 
 
-def test_seated_graph_needs_content_without_responses():
+def test_vertex_holders_needs_content_without_responses():
     with pytest.raises(TypeError, match="content_without_responses"):
         GraphChainTrialMaker(
-            id_="seated",
+            id_="held",
             node_class=GrowthQueryGraphNode,
             trial_class=GrowthQueryGraphTrial,
             network_structure={"vertices": [0], "edges": []},
@@ -2036,15 +2036,15 @@ def test_seated_graph_needs_content_without_responses():
             check_performance_every_trial=False,
             n_generations=2,
             sync_group_type="society",
-            seats=Seats(),
+            vertex_holders=VertexHolders(),
         )
 
 
-def seated_trial_maker(seats=Seats(), **kwargs):
-    trial_maker = SeatedGraphTrialMaker(
+def held_trial_maker(vertex_holders=VertexHolders(), **kwargs):
+    trial_maker = HeldGraphTrialMaker(
         **{
-            "id_": "seated",
-            "node_class": SeatedGraphNode,
+            "id_": "held",
+            "node_class": HeldGraphNode,
             "trial_class": GrowthQueryGraphTrial,
             "network_structure": {
                 "vertices": [0, 1, 2],
@@ -2054,7 +2054,7 @@ def seated_trial_maker(seats=Seats(), **kwargs):
             "check_performance_every_trial": False,
             "n_generations": 3,
             "sync_group_type": "society",
-            "seats": seats,
+            "vertex_holders": vertex_holders,
             **kwargs,
         }
     )
@@ -2062,7 +2062,7 @@ def seated_trial_maker(seats=Seats(), **kwargs):
     return trial_maker
 
 
-def seated_group(members):
+def holders_group(members):
     group = SimpleSyncGroup(
         group_type="society", initial_group_size=len(members), quorum=1
     )
@@ -2073,35 +2073,35 @@ def seated_group(members):
     return group
 
 
-def play_seated_round(trial_maker, group, members, timed_out=()):
+def play_round(trial_maker, group, members, timed_out=()):
     """Release the members from the round barrier, then answer their trials."""
     for member in members:
         if member.module_state is None:
             member.module_state = trial_maker.state_class(trial_maker, member)
             db.session.add(member.module_state)
     trial_maker._try_to_prepare_trial_group(group, members)
-    seats = {}
+    holders = {}
     for member in members:
         trial = member.current_trial
         if trial is not None:
             trial.answer = member.id
             trial.complete = trial.finalized = True
             trial.time_limit_reached = member in timed_out
-            seats[member] = trial.node.vertex_id
+            holders[member] = trial.node.vertex_id
     db.session.flush()
-    return seats
+    return holders
 
 
-def seated_node(generation, vertex_id):
-    return SeatedGraphNode.query.filter_by(degree=generation, vertex_id=vertex_id).one()
+def held_node(generation, vertex_id):
+    return HeldGraphNode.query.filter_by(degree=generation, vertex_id=vertex_id).one()
 
 
 @pytest.mark.parametrize(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-def test_seated_graph_rounds(db_session):
-    trial_maker = seated_trial_maker(
+def test_vertex_holders_rounds(db_session):
+    trial_maker = held_trial_maker(
         # A ring with one vertex per member of the group.
         network_structure=lambda group, population_number: {
             "label": f"population {population_number}",
@@ -2110,12 +2110,12 @@ def test_seated_graph_rounds(db_session):
         },
     )
     a, b, c = [new_participant() for _ in range(3)]
-    group = seated_group([a, b, c])
+    group = holders_group([a, b, c])
 
     def play(members, timed_out=()):
-        return play_seated_round(trial_maker, group, members, timed_out)
+        return play_round(trial_maker, group, members, timed_out)
 
-    node = seated_node
+    node = held_node
 
     assert play([a, b, c], timed_out=[b]) == {a: 0, b: 1, c: 2}
     assert play([a, b, c]) == {a: 0, b: 1, c: 2}
@@ -2131,7 +2131,7 @@ def test_seated_graph_rounds(db_session):
     assert play([a, c]) == {a: 0, c: 2}
     assert node(2, 1).network.target_n_nodes == 2
     (generation,) = GraphChainGeneration.query.filter_by(
-        trial_maker_id="seated", generation=2
+        trial_maker_id="held", generation=2
     )
     assert generation.change["remove_vertices"] == [1]
     assert trial_maker.outputs_seen[2] == {0: a.id, 1: b.id, 2: c.id}
@@ -2148,15 +2148,15 @@ def test_seated_graph_rounds(db_session):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-def test_seated_graph_newcomers_take_over_seats(db_session):
-    trial_maker = seated_trial_maker(
-        Seats(tenure=2, replace_leavers=True), n_generations=4
+def test_vertex_holders_newcomers_take_vacant_vertices(db_session):
+    trial_maker = held_trial_maker(
+        VertexHolders(tenure=2, replace_leavers=True), n_generations=4
     )
     a, b, c, d, e = [new_participant() for _ in range(5)]
-    group = seated_group([a, b, c])
+    group = holders_group([a, b, c])
 
     def play(members):
-        return play_seated_round(trial_maker, group, members)
+        return play_round(trial_maker, group, members)
 
     assert play([a, b, c]) == {a: 0, b: 1, c: 2}
     # b and c left. Their vertices stay, and the newcomer d takes the first.
@@ -2169,7 +2169,7 @@ def test_seated_graph_newcomers_take_over_seats(db_session):
     # No vertex left the network; the plan added vertex 9.
     assert trial_maker.get_network_structure(3, 0)["vertices"] == [0, 1, 2, 9]
     # Nobody held vertex 2 since c left.
-    assert seated_node(2, 2).own_content == "kept"
+    assert held_node(2, 2).own_content == "kept"
 
 
 class NetworkGame(LiveGame):
@@ -2189,6 +2189,6 @@ class LiveGameGraphTrial(GrowthQueryGraphTrial):
     live_game_class = NetworkGame
 
 
-def test_seated_graph_refuses_live_games():
+def test_vertex_holders_refuses_live_games():
     with pytest.raises(TypeError, match="influence passes only along edges"):
-        seated_trial_maker(trial_class=LiveGameGraphTrial)
+        held_trial_maker(trial_class=LiveGameGraphTrial)

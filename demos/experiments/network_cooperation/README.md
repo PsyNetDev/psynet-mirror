@@ -2,7 +2,7 @@
 
 Cooperation when people choose their partners, one of the example studies
 on the social transmission networks design page. Groups of four play
-several rounds with the same people (`seats=Seats()`), each member holding
+several rounds with the same people (`vertex_holders=VertexHolders()`), each member holding
 one vertex of a ring.
 
 Each round, a member sees how many points they earned last round and what

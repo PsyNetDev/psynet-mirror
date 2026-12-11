@@ -13,7 +13,7 @@ from psynet.trial.graph import (
     GraphChainPopulation,
     GraphChainTrial,
     GraphChainTrialMaker,
-    Seats,
+    VertexHolders,
     undirected_edges,
 )
 
@@ -55,7 +55,7 @@ def get_timeline():
             check_performance_every_trial=False,
             n_generations=N_ROUNDS,
             sync_group_type="society",
-            seats=Seats(),
+            vertex_holders=VertexHolders(),
         ),
         InfoPage("Thank you, you finished the experiment!", time_estimate=0),
     )

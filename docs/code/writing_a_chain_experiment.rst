@@ -273,12 +273,12 @@ The ``features/graph_network_changes`` demo grows and shrinks a grid on a
 fixed schedule. The ``experiments/graph_turnover`` demo ends the most
 deviant lineage each generation and starts a newcomer.
 
-.. _graph_chains_seated:
+.. _graph_chains_vertex_holders:
 
 The same people throughout
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Pass ``seats=Seats()`` and a ``sync_group_type`` to run the network with the
+Pass ``vertex_holders=VertexHolders()`` and a ``sync_group_type`` to run the network with the
 same people throughout (see :ref:`concept_transmission_networks`). Each
 group that reaches the trial maker gets its own population, built from
 ``network_structure``. It can also be a function that takes ``group`` or
@@ -299,20 +299,20 @@ groups alternate between conditions:
 Each member holds a vertex,
 and every generation is a round: each member answers their vertex's node,
 and once the whole group has finished, every vertex grows at once. The
-trials, participants and chains are decided by the seats, so leave out
+trials, participants and chains are decided by the group, so leave out
 ``expected_trials_per_participant``, ``max_trials_per_participant``,
 ``chains_per_participant``, ``trials_per_node`` and ``recruit_mode``.
 Members influence each other only along edges, from one round to the next,
 so the trial class can't play a live game (see
 :ref:`concept_transmission_networks`).
 
-.. literalinclude:: ../../demos/features/graph_seated/experiment.py
+.. literalinclude:: ../../demos/features/graph_vertex_holders/experiment.py
    :language: python
    :pyobject: EstimateNode
 
 The node class must define ``content_without_responses``: what a node
 becomes when nobody answered it, because its member's trial ended on its
-time limit or nobody was seated at its vertex. Return ``self.own_content``
+time limit or nobody held its vertex. Return ``self.own_content``
 when the content is a state that persists, such as an estimate, and a "no
 action" value, such as ``None``, when it is something done each round, such
 as a contribution. Either way the node is marked
@@ -323,12 +323,12 @@ network at the next generation, and its last node still reaches its
 neighbours. Use ``sync_group_late_after`` with
 ``sync_group_late_action="leave_group"`` to remove members who stop
 coming back, which also limits how long members wait for each other at the
-end of a round. Two settings of :class:`~psynet.trial.graph.Seats` keep
+end of a round. Two settings of :class:`~psynet.trial.graph.VertexHolders` keep
 the vertex for a newcomer instead:
 
-- ``Seats(replace_leavers=True)`` keeps a leaver's vertex in the network,
+- ``VertexHolders(replace_leavers=True)`` keeps a leaver's vertex in the network,
   vacant for a newcomer;
-- ``Seats(tenure=3)`` retires members after three rounds, so that they move
+- ``VertexHolders(tenure=3)`` retires members after three rounds, so that they move
   on in the timeline and a newcomer takes their vertex.
 
 Newcomers join at the start of a round, so the grouper must admit them to
@@ -337,7 +337,7 @@ running groups (see :ref:`sync-admission-points`).
 runs at the start of every round, after the leavers' vertices have gone.
 Members keep their vertex, and members without one take the vacant vertices
 in order. A member left without a vertex sits out the round. The
-``features/graph_seated`` demo runs groups of three on a ring of four, so
+``features/graph_vertex_holders`` demo runs groups of three on a ring of four, so
 one vertex is always empty.
 
 .. _gibbs_participant_groups:

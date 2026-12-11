@@ -13,7 +13,7 @@ from psynet.trial.graph import (
     GraphChainPopulation,
     GraphChainTrial,
     GraphChainTrialMaker,
-    Seats,
+    VertexHolders,
     undirected_edges,
 )
 
@@ -58,7 +58,7 @@ class EstimateTrial(GraphChainTrial):
 
 
 class Exp(psynet.experiment.Experiment):
-    label = "Seated graph chain demo"
+    label = "Graph chain vertex holders demo"
     test_n_bots = GROUP_SIZE * N_GROUPS
     test_mode = "parallel"
 
@@ -78,7 +78,7 @@ class Exp(psynet.experiment.Experiment):
             check_performance_every_trial=False,
             n_generations=N_GENERATIONS,
             sync_group_type="society",
-            seats=Seats(),
+            vertex_holders=VertexHolders(),
         ),
         InfoPage("You finished the experiment!", time_estimate=0),
     )
@@ -93,14 +93,14 @@ class Exp(psynet.experiment.Experiment):
         assert sorted(p.number for p in populations) == list(range(N_GROUPS))
 
         trials = EstimateTrial.query.filter_by(failed=False).all()
-        # Every member answers one vertex in every round, keeping their seat.
-        seats = {}
+        # Every member answers one vertex in every round, keeping their vertex.
+        vertices = {}
         for trial in trials:
-            seats.setdefault(trial.participant_id, set()).add(
+            vertices.setdefault(trial.participant_id, set()).add(
                 (trial.node.population, trial.node.vertex_id)
             )
-        assert len(seats) == len(bots)
-        assert all(len(s) == 1 for s in seats.values())
+        assert len(vertices) == len(bots)
+        assert all(len(s) == 1 for s in vertices.values())
         assert Counter(t.participant_id for t in trials) == {
             bot.id: N_GENERATIONS for bot in bots
         }

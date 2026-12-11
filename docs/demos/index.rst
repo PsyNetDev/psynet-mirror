@@ -318,10 +318,10 @@ Chains
     live game, and each team's estimate passes to the next team down its
     chain and along its link. :doc:`/design/transmission_networks`.
 
-`features/graph_seated <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/graph_seated>`__
+`features/graph_vertex_holders <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/graph_vertex_holders>`__
     The same people throughout: groups of three each hold three vertices of
     their own four-person ring for every round, and the empty vertex keeps
-    its estimate. :ref:`graph_chains_seated`.
+    its estimate. :ref:`graph_chains_vertex_holders`.
 
 `experiments/network_melodies <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/network_melodies>`__
     Melodies spreading between four villages, on a ring and fully

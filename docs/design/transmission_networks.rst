@@ -28,7 +28,7 @@ variant of new people at each step:
   ``network_melodies``;
 - **New teams at each step**, each answering a node together:
   ``graph_live_game`` (teams that play a live game);
-- **The same people throughout**, each holding one chain: ``graph_seated``
+- **The same people throughout**, each holding one chain: ``graph_vertex_holders``
   and ``network_cooperation``.
 
 To see how the choices on this page combine in a real study, see the
