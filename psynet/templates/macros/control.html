@@ -1802,6 +1802,7 @@
     <script>
         let sliderVideoAnimationFrame = null;
         let sliderVideoActive = true;
+        let lastSliderVideoTime = null;
 
         function stopSliderVideoAnimation() {
             sliderVideoActive = false;
@@ -1821,9 +1822,13 @@
                 return;
             }
 
-            let slider_value = slider.value;
             if (Number.isFinite(video.duration)) {
-                video.currentTime = slider_value * video.duration;
+                let targetTime = slider.value * video.duration;
+                // Reassigning currentTime every frame can prevent the seek from finishing.
+                if (targetTime !== lastSliderVideoTime) {
+                    video.currentTime = targetTime;
+                    lastSliderVideoTime = targetTime;
+                }
             }
             sliderVideoAnimationFrame = window.requestAnimationFrame(updateVideoFromSlider);
         };
