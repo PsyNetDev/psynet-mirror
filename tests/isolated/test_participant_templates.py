@@ -1130,10 +1130,23 @@ def test_browser_detect_handles_detectIncognito_rejection():
     rejection is unhandled, browser.isValidated stays undefined, and Firefox
     slips through force_google_chrome=True."""
     html = _render_browser_detect()
-    after_then = html[html.index("detectIncognito().then(") :]
+    after_then = html[html.index("detectIncognitoPromise.then(") :]
     assert ".catch(" in after_then, (
         "detectIncognito() promise has no .catch — an unhandled rejection leaves "
         "browser.isValidated undefined and admits any browser silently."
+    )
+
+
+def test_browser_detect_guards_missing_detectIncognito():
+    """Content blockers can prevent detectIncognito.min.js from loading.
+    Calling detectIncognito() without a typeof guard throws ReferenceError
+    and prevents runBrowserCheck() from firing."""
+    html = _render_browser_detect()
+    validate_start = html.index("browser.validate = function")
+    validate_fn = html[validate_start : html.index("return browser;")]
+    assert 'typeof detectIncognito === "function"' in validate_fn, (
+        "detectIncognito() is called without checking typeof detectIncognito === "
+        '"function"; blocked script loads will throw ReferenceError.'
     )
 
 
