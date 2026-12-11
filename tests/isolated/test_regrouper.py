@@ -8,6 +8,7 @@ import pytest
 from dallinger import db
 from dallinger.models import timenow
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from psynet import sync, timeline_hold
@@ -243,31 +244,6 @@ def test_waiter_timeline_get_splits_a_due_every_regrouper_pool(
         exp.timeline = original
 
 
-@in_consents_experiment
-def test_regrouper_countdown_after_a_concurrent_release(
-    in_experiment_directory, db_session, monkeypatch
-):
-    """Another request can put a waiter into a group while their countdown is drawn."""
-    exp = get_experiment()
-    rooms = Regrouper("room", group_size=3, deadline=30, left_over="sit_out")
-    participants = _working_participants(exp, 2)
-    _arrive(exp, rooms, participants)
-    populate = sync._populate_active_barriers
-
-    def release_first_then_populate(waiters):
-        db.session.execute(
-            text(
-                "UPDATE participant_link_barrier SET released = true"
-                " WHERE participant_id = :id"
-            ),
-            {"id": participants[0].id},
-        )
-        populate(waiters)
-
-    monkeypatch.setattr(sync, "_populate_active_barriers", release_first_then_populate)
-    assert rooms.expected_release_time(participants[0]) is None
-
-
 def _put_first_member_in_two_groups(members, **_):
     return [members, members[:1]]
 
@@ -313,6 +289,111 @@ def test_regrouper_cohorts_have_their_own_deadlines(
         _arrive(exp, pairs, cohort[:2])
         _backdate_arrivals(pairs, cohort[:2], 31)
         assert len(pairs.choose_who_to_release(cohort[:2])) == 2
+
+
+@in_consents_experiment
+@pytest.mark.parametrize(
+    "make_barrier, unknown_countdown",
+    [
+        (
+            lambda: Regrouper(
+                "pair",
+                group_size=2,
+                deadline=30,
+                waiting_message="Next round in {SECONDS} s",
+            ),
+            'countdown">…<',
+        ),
+        (
+            lambda: SimpleGrouper(
+                "lobby",
+                initial_group_size=4,
+                start_short_after=10,
+                start_short_with=2,
+                below_quorum="fail",
+                waiting_message="Starting in {SECONDS} s",
+            ),
+            "Waiting for other participants…",
+        ),
+    ],
+    ids=["Regrouper", "SimpleGrouper"],
+)
+def test_countdown_is_unknown_after_a_concurrent_release(
+    in_experiment_directory, db_session, monkeypatch, make_barrier, unknown_countdown
+):
+    exp = get_experiment()
+    barrier = make_barrier()
+    participants = _working_participants(exp, 3)
+    _arrive(exp, barrier, participants)
+    participant = participants[0]
+    populate = sync._populate_active_barriers
+
+    def release_by_another_request(waiters):
+        with Session(bind=db.engine) as other_request:
+            other_request.execute(
+                text(
+                    "UPDATE participant_link_barrier SET released = true "
+                    "WHERE participant_id = :id"
+                ),
+                {"id": participant.id},
+            )
+            other_request.commit()
+        populate(waiters)
+
+    monkeypatch.setattr(sync, "_populate_active_barriers", release_by_another_request)
+    overlay = barrier.waiting_logic.overlay_html(participant)
+    assert "data-release-in-ms" not in overlay
+    assert unknown_countdown in overlay
+    assert barrier.expected_release_time(participant) is None
+
+
+def _pairs_with_failing_estimate(monkeypatch, error):
+    def estimate(participant):
+        raise error
+
+    pairs = Regrouper(
+        "pair", group_size=2, deadline=30, waiting_message="Next in {SECONDS} s"
+    )
+    monkeypatch.setattr(pairs, "expected_release_time", estimate)
+    (participant,) = _working_participants(get_experiment(), 1)
+    return pairs, participant
+
+
+def _run_as_sandbox_deployment(monkeypatch):
+    # pytest sets this again before each test phase, so unset it in the test body.
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    monkeypatch.setattr("psynet.utils._deployment_mode", lambda: "sandbox")
+
+
+@in_consents_experiment
+def test_a_failing_release_estimate_shows_an_unknown_countdown_when_deployed(
+    in_experiment_directory, db_session, monkeypatch, caplog
+):
+    pairs, participant = _pairs_with_failing_estimate(
+        monkeypatch, KeyError("pair_regrouper")
+    )
+    _run_as_sandbox_deployment(monkeypatch)
+    assert 'countdown">…<' in pairs.waiting_logic.overlay_html(participant)
+    assert "Could not estimate when barrier 'pair_regrouper'" in caplog.text
+
+
+@in_consents_experiment
+@pytest.mark.parametrize(
+    "error, deployed",
+    [
+        (KeyError("pair_regrouper"), False),
+        (OperationalError("SELECT 1", {}, Exception("connection lost")), True),
+    ],
+    ids=["other error in tests", "database error when deployed"],
+)
+def test_a_failing_release_estimate_raises(
+    in_experiment_directory, db_session, monkeypatch, error, deployed
+):
+    pairs, participant = _pairs_with_failing_estimate(monkeypatch, error)
+    if deployed:
+        _run_as_sandbox_deployment(monkeypatch)
+    with pytest.raises(type(error)):
+        pairs.waiting_logic.overlay_html(participant)
 
 
 def _lobby_message(seconds_left):

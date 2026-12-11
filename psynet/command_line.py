@@ -2,7 +2,6 @@ import collections
 import datetime
 import difflib
 import functools
-import glob
 import hashlib
 import importlib
 import itertools
@@ -1391,6 +1390,50 @@ def _develop_path(config):
         raise click.ClickException(" ".join(str(err).split())) from err
 
 
+#: Parent of PsyNet's default development folder. Flask puts a development
+#: folder's parent on ``sys.path``, and its reloader then watches every
+#: ``.py`` file under it, so this folder should hold that folder only.
+DEFAULT_DEVELOP_PARENT = "/tmp/psynet_develop"
+
+
+def _ensure_default_develop_parent(path):
+    """Create the parent of the default development folder so any user can use it.
+
+    Like ``/tmp``, it is world-writable with the sticky bit set, so whichever
+    user runs the default debug server can create the development folder in
+    it, and users can't remove each other's folders. Otherwise the first user
+    to create it would own it with mode ``0755`` and other users couldn't
+    start a debug server.
+
+    Raises
+    ------
+    click.ClickException
+        If ``path`` isn't a directory (for example a symlink, which a
+        ``chmod`` would follow) or another user owns it without letting
+        others write to it.
+    """
+    import stat
+
+    try:
+        os.mkdir(path)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise click.ClickException(
+            f"{path} is a symlink or not a directory. Remove it, or set "
+            "dallinger_develop_directory to a folder elsewhere."
+        )
+    if info.st_uid == os.getuid():
+        os.chmod(path, 0o1777)
+    elif not os.access(path, os.W_OK | os.X_OK):
+        raise click.ClickException(
+            f"Another user owns {path} and hasn't let others write to it. "
+            f"Ask them to run 'chmod 1777 {path}', or set "
+            "dallinger_develop_directory to a folder elsewhere."
+        )
+
+
 def run_pre_auto_reload_checks():
     config = get_config()
     if not config.ready:
@@ -1404,8 +1447,10 @@ def run_pre_auto_reload_checks():
             f'The dallinger_develop_directory setting "{develop_path}" contains '
             "a period, which Dallinger doesn't support. Set another folder in "
             "~/.dallingerconfig, for example "
-            "dallinger_develop_directory = /tmp/dallinger_develop"
+            "dallinger_develop_directory = /tmp/psynet_develop/dallinger_develop"
         )
+    if str(develop_path.parent) == DEFAULT_DEVELOP_PARENT:
+        _ensure_default_develop_parent(DEFAULT_DEVELOP_PARENT)
 
     if get_editable_psynet_source() is not None:
         root_dir = str(psynet_dir())
@@ -1586,9 +1631,10 @@ def _launch_app_and_report(port, auth=None):
 
 def _isolated_session_export_line(env):
     """Return the ``export`` command that points another terminal at an isolated session."""
+    from .testing.locks import ISOLATED_SESSION_VARIABLES
+
     return "export " + " ".join(
-        f"{key}={shlex.quote(env[key])}"
-        for key in ("DATABASE_URL", "REDIS_URL", "base_port")
+        f"{key}={shlex.quote(env[key])}" for key in ISOLATED_SESSION_VARIABLES
     )
 
 
@@ -1658,28 +1704,21 @@ def _is_multiprocessing_helper(process):
 
 
 def _reloader_exclude_patterns():
-    """Return reloader exclusions for checkout demos, tests and docs and other debug servers.
+    """Return reloader exclusions for checkout demos, tests and docs.
 
     Flask's reloader watches every ``.py`` file under each non-system
     ``sys.path`` entry, and an editable install puts the whole PsyNet (or
     Dallinger) checkout there. Without these patterns, editing a test or
     scaffolding a demo restarts every debug server. The served experiment is
-    watched through Dallinger's development folder, so it is unaffected, but
-    other debug servers' development folders are excluded.
+    watched through Dallinger's development folder, so it is unaffected.
+    Other debug servers need no patterns: each development folder has a
+    parent of its own, and that parent is the ``sys.path`` entry Flask adds.
     """
     import dallinger
 
     import psynet
 
-    config = get_config()
-    if not config.ready:
-        config.load()
-    develop_path = _develop_path(config)
-    # The reloader may watch the resolved path, e.g. /private/tmp on macOS.
-    own_paths = list(dict.fromkeys([develop_path, develop_path.resolve()]))
     patterns = []
-    for path in own_paths:
-        patterns += _other_develop_folder_patterns(path)
     for package in (psynet, dallinger):
         root = Path(package.__file__).resolve().parent.parent
         if not (root / "pyproject.toml").exists():
@@ -1687,30 +1726,6 @@ def _reloader_exclude_patterns():
         for folder in ("demos", "tests", "docs"):
             if (root / folder).is_dir():
                 patterns.append(f"{root / folder}{os.sep}*")
-    return patterns
-
-
-def _other_develop_folder_patterns(develop_path):
-    """Return reloader exclusions for the other debug servers' development folders.
-
-    ``flask run`` puts the parent of the development folder (usually ``/tmp``)
-    on ``sys.path``, so without these patterns each debug server would also
-    watch, and restart for, the folders that other debug servers write next
-    to it. ``fnmatch`` has no negation, so the patterns match every
-    ``dallinger_develop*`` name that differs from this server's own folder
-    at some character, plus every longer name.
-    """
-    develop_path = Path(develop_path)
-    parent = glob.escape(str(develop_path.parent)) + os.sep
-    prefix = "dallinger_develop"
-    name = develop_path.name
-    if not name.startswith(prefix):
-        return [f"{parent}{prefix}*"]
-    patterns = [
-        f"{parent}{glob.escape(name[:i])}[!{name[i]}]*"
-        for i in range(len(prefix), len(name))
-    ]
-    patterns.append(f"{parent}{glob.escape(name)}[!{os.sep}]*")
     return patterns
 
 
@@ -1763,7 +1778,7 @@ def _debug_auto_reload(ctx, archive, no_browsers):
     # Lets `psynet services list` see the port in the Flask and worker processes.
     os.environ["base_port"] = str(port)
     # Replaced rather than extended: an inherited value can come from another
-    # debug server and exclude this one's development folder.
+    # server's environment and exclude files this server should watch.
     os.environ["FLASK_RUN_EXCLUDE_PATTERNS"] = os.pathsep.join(
         _reloader_exclude_patterns()
     )
@@ -2131,6 +2146,8 @@ def _read_running_deployment_info(server, app):
         raise_=False,
     )
     text = output or ""
+    if "{" not in text:
+        raise ValueError("its web container returned no deployment record")
     return deployment_info.loads(text[text.find("{") : text.rfind("}") + 1])
 
 
@@ -2378,7 +2395,7 @@ def _check_ssh_deploy_credentials(server, ingress):
 def _forget_tables_defined_in_experiment_directory():
     # We need to instruct SQLAlchemy to forget tables defined in the experiment directory,
     # because otherwise SQLAlchemy will get confused and throw errors when we run subsequent commands
-    # that import the same experiment from other locations (e.g. /tmp/dallinger_develop).
+    # that import the same experiment from other locations (e.g. the development folder).
 
     from dallinger.db import Base
 
@@ -5956,6 +5973,7 @@ def _rerun_in_isolated_environment(mode="test"):
     """
     from .isolated_environment import IsolatedEnvironment
     from .services import SERVICES_CHECKED_ENV_VAR, ensure_local_services
+    from .testing.locks import record_isolated_server
 
     _check_no_server_here()
     # Before creating the database and Redis, so that an experiment that isn't
@@ -5967,9 +5985,12 @@ def _rerun_in_isolated_environment(mode="test"):
     except RuntimeError as e:
         raise click.ClickException(str(e)) from e
     env = {**environment.env, SERVICES_CHECKED_ENV_VAR: "1"}
+    record = (
+        record_isolated_server(os.getcwd(), env) if mode == "debug" else nullcontext()
+    )
     exit_code = 130
     interrupted = None
-    with _exit_on_termination_signal(), environment:
+    with _exit_on_termination_signal(), environment, record:
         log(environment.describe())
         # On macOS framework builds, sys.orig_argv[0] is the framework's own
         # interpreter, which runs outside the virtual environment.
@@ -6196,6 +6217,13 @@ def _remote_failure_summary(status, recent_lines):
 @_test_options["serial"]
 @_test_options["stagger"]
 @_test_options["time_factor"]
+@click.option(
+    "--allow-live",
+    is_flag=True,
+    help="Run the bots even against an app deployed with `psynet deploy ssh`, "
+    "or one whose deployment mode can't be read. They join its live data and "
+    "can take recruitment places.",
+)
 @click.pass_context
 def test__docker_ssh(
     ctx,
@@ -6206,10 +6234,12 @@ def test__docker_ssh(
     serial=None,
     stagger=None,
     time_factor=None,
+    allow_live=False,
 ):
     """
     Runs experiment tests on the remote server.
     Assumes that the app has already been launched on the remote server using ``psynet debug ssh``.
+    An app deployed with ``psynet deploy ssh`` is refused unless ``--allow-live`` is given.
 
     Running this command will not reset the database to a vanilla state, but will instead just use the state
     that exists already. This may cause strange results if the tests are run multiple times.
@@ -6233,7 +6263,36 @@ def test__docker_ssh(
     if time_factor:
         cmd += f" --time-factor {time_factor}"
 
+    if not allow_live:
+        _refuse_testing_a_live_ssh_app(server, app)
     run_remote_experiment_command(_ssh_executor(server), app, cmd)
+
+
+def _refuse_testing_a_live_ssh_app(server, app):
+    """Refuse to run bots against an app that isn't known to be a debug deployment.
+
+    Bot participants of a live app join its data and can take recruitment places.
+    Only the mode that ``psynet debug ssh`` records passes, so a missing or
+    unrecognized mode is refused too.
+    """
+    try:
+        mode = _read_running_deployment_info(server, app)["mode"]
+    except Exception as err:
+        raise click.ClickException(
+            f"Could not read how {app} on {server} was deployed ({err!r}). Check "
+            "that it is running, or pass --allow-live to run the bots anyway."
+        ) from err
+    if mode == "live":
+        raise click.ClickException(
+            f"{app} was deployed with `psynet deploy ssh`, so the bots would join "
+            "its live data and could take recruitment places. Pass --allow-live "
+            "to run them anyway."
+        )
+    if mode != "sandbox":
+        raise click.ClickException(
+            f"Could not tell how {app} on {server} was deployed (its deployment "
+            f"mode is {mode!r}). Pass --allow-live to run the bots anyway."
+        )
 
 
 def _validate_performance_n_bots(ctx, param, value):
