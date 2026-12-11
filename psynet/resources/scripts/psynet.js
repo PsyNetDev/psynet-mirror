@@ -2534,11 +2534,15 @@
             try {
               await handler.func(info);
             } catch (error) {
+              // Only V8 starts error.stack with the message.
+              let details = String(error);
+              if (error && error.stack) {
+                details = error.stack.includes(details)
+                  ? error.stack
+                  : details + "\n" + error.stack;
+              }
               psynet.log.error(
-                "Error in trial handler for event " +
-                  id +
-                  ": " +
-                  (error && error.stack ? error.stack : String(error)),
+                "Error in trial handler for event " + id + ": " + details,
               );
               throw error;
             } finally {
@@ -4081,11 +4085,51 @@
             stimulusId +
             "' with the player of the same name.'",
         );
-        data = new Blob([data]); // convert to blob
-        player.src = psynet.media.registerObjectUrl(URL.createObjectURL(data));
+        let blob = data instanceof Blob ? data : new Blob([data]);
+        player.preload = "auto";
+        let cleanup;
+        let ready = new Promise((resolve, reject) => {
+          cleanup = () => {
+            player.removeEventListener("loadeddata", onReady);
+            player.removeEventListener("canplay", onReady);
+            player.removeEventListener("canplaythrough", onReady);
+            player.removeEventListener("error", onError);
+          };
+          let onReady = () => {
+            cleanup();
+            resolve();
+          };
+          let onError = () => {
+            cleanup();
+            // A page swap revokes the object URL of a video still loading.
+            if (!psynet.media.isCurrentLoadGeneration(args.loadGeneration)) {
+              resolve();
+              return;
+            }
+            reject(
+              new Error(
+                "Failed to load video '" +
+                  stimulusId +
+                  "' (MediaError " +
+                  player.error?.code +
+                  (player.error?.message ? ": " + player.error.message : "") +
+                  ").",
+              ),
+            );
+          };
+          player.addEventListener("loadeddata", onReady, { once: true });
+          player.addEventListener("canplay", onReady, { once: true });
+          player.addEventListener("canplaythrough", onReady, { once: true });
+          player.addEventListener("error", onError, { once: true });
+        });
+        player.src = psynet.media.registerObjectUrl(URL.createObjectURL(blob));
         player.classList.remove("loader");
         player.load();
-        await psynet.waitForEventListener(player, "canplaythrough");
+        if (player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+          cleanup();
+        } else {
+          await ready;
+        }
       }
 
       if (!psynet.media.isCurrentLoadGeneration(args.loadGeneration)) {
@@ -4367,6 +4411,27 @@
     // loads, before the next is sent, so answers given in advance are sent
     // before whatever the participant does next.
     let queueSubmission = serialQueue();
+
+    // Record the first click before a control can swap out its page. The
+    // window listener survives in-place swaps, and the browser's click count
+    // identifies the rest of the sequence without a separate timer.
+    let clickSequencePageUuid;
+    window.addEventListener(
+      "click",
+      function (event) {
+        if (event.detail === 1) {
+          clickSequencePageUuid = window.pageUuid;
+        }
+      },
+      { capture: true },
+    );
+    psynet.isCarryoverDoubleClick = function (event) {
+      return (
+        event?.detail > 1 &&
+        clickSequencePageUuid !== undefined &&
+        clickSequencePageUuid !== window.pageUuid
+      );
+    };
 
     psynet.nextPage = async function (
       rawAnswer,
