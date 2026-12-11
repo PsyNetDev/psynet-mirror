@@ -20,7 +20,8 @@ Start nodes are built in a function, like the nodes of a static experiment:
 
 The rule for making the next node is the node class's
 :meth:`~psynet.trial.chain.ChainNode.make_next_definition` method. PsyNet calls
-it on the current node once that node has ``trials_per_node`` usable trials,
+it on the current node once that node has all its usable trials (see
+``trials_per_node`` and ``groups_per_node`` below),
 and uses the returned dictionary as the next node's definition. In the demo,
 the next story is the previous participant's retelling:
 
@@ -144,8 +145,14 @@ Chain length and trials per node
   other participant is given that node, even if they ask at the same moment.
 - ``groups_per_node`` (default ``1``) replaces ``trials_per_node`` when the
   trial maker has ``sync_group_type``: each group gives a node one answer,
-  made of a trial from each member. If members drop out, the node keeps the
-  rest of the group and gets ``answered_by_reduced_group``.
+  made of a trial from each member. The node's ``summarize_trials`` or
+  ``make_next_definition`` sees every member's trial, from every group, so
+  group them by ``trial.sync_group_id`` to combine each group's answer
+  first. If members' trials fail, for example because they leave mid-trial,
+  the node keeps the rest of the group and gets
+  ``answered_by_reduced_group``. A group that was already smaller when it
+  reached the node isn't marked; compare the number of trials per group with
+  the grouper's ``initial_group_size`` to find those.
 - ``max_nodes_per_chain``: the chain is full after this many nodes.
 - ``expected_trials_per_participant`` and ``max_trials_per_participant``: an
   integer, or ``"n_start_nodes"``.

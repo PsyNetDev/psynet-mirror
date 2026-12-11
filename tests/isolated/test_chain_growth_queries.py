@@ -401,7 +401,7 @@ def test_a_sync_group_takes_one_place_on_a_node(db_session, participant):
     assert not trial_maker._claim_node_capacity(node)
     assert trial_maker.n_trials_still_required == 0
 
-    node.create_seed(get_experiment(), participant)
+    trial_maker.grow_network(node.network, get_experiment(), check_readiness=False)
     assert node.answered_by_reduced_group
 
 
