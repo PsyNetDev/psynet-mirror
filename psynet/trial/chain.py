@@ -1049,7 +1049,7 @@ class ChainNode(TrialNode):
     def _note_reduced_groups(self, trials):
         """Set ``answered_by_reduced_group`` if a group answering with ``trials`` lost members' trials."""
         groups = {t.sync_group_id for t in trials} - {None}
-        self.answered_by_reduced_group = any(
+        self.answered_by_reduced_group = bool(groups) and any(
             t.failed and t.sync_group_id in groups for t in self.all_trials
         )
 
@@ -3369,13 +3369,18 @@ class ChainTrialMaker(NetworkTrialMaker):
         """
         if node_cls is None:
             node_cls = self.node_class
-        completed_count = self._completed_trial_count_for_node(node_cls)
         return and_(
             node_cls.can_spawn.is_(True),
-            node_cls.target_n_trials.is_not(None),
-            completed_count >= node_cls.target_n_trials,
+            self._head_answered_condition(node_cls),
             ~self._has_pending_trials_for_node(node_cls),
             node_cls.async_on_deploy_pending.is_(False),
+        )
+
+    def _head_answered_condition(self, node_cls):
+        """SQL condition for a node having all the answers it needs."""
+        return and_(
+            node_cls.target_n_trials.is_not(None),
+            self._completed_trial_count_for_node(node_cls) >= node_cls.target_n_trials,
         )
 
     def network_ready_to_grow_condition(self, network_cls=None, node_cls=None):
@@ -3471,7 +3476,8 @@ class ChainTrialMaker(NetworkTrialMaker):
         participant = None
         if not check_readiness or self.network_is_ready_to_grow(network):
             head = network.head
-            head._note_reduced_groups(head.completed_and_processed_trials)
+            if self.sync_group_type is not None:
+                head._note_reduced_groups(head.completed_and_processed_trials)
 
             if is_method_overridden(head, ChainNode, "make_next_definition"):
                 # make_next_definition is a more recent interface for creating definitions,

@@ -668,6 +668,8 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         :meth:`content_without_responses` instead.
         """
         if not self.has_output:
+            # Refreshing would discard the node's unflushed changes.
+            db.session.flush()
             db.session.refresh(self, with_for_update=True)
         if not self.has_output:
             trials = self.completed_and_processed_trials
@@ -1820,11 +1822,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
                     incoming_head.network_id == incoming_network.id,
                     incoming_head.degree == generation - 1,
                     incoming_head.failed.is_(False),
-                    # Once read, an output stays, even if its trials fail.
-                    or_(
-                        incoming_head.has_output.is_(True),
-                        self.local_head_ready_condition(incoming_head),
-                    ),
+                    self.local_head_ready_condition(incoming_head),
                 ),
             )
             .where(
@@ -1838,6 +1836,18 @@ class GraphChainTrialMaker(ChainTrialMaker):
                     incoming_network.failed.is_(False),
                 ),
             )
+        )
+
+    def _head_answered_condition(self, node_cls):
+        # Once computed, a node's output stays even if its trials fail, so
+        # the node needs no more answers.
+        return or_(
+            node_cls.has_output.is_(True), super()._head_answered_condition(node_cls)
+        )
+
+    def _candidate_is_available(self):
+        return and_(
+            super()._candidate_is_available(), self.node_class.has_output.is_(False)
         )
 
     def network_ready_to_grow_condition(self, network_cls=None, node_cls=None):
@@ -2057,6 +2067,10 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
     def network_ready_to_grow_condition(self, network_cls=None, node_cls=None):
         """Never grow from the poller: a population grows when its group finishes a round."""
         return false()
+
+    def get_networks_ready_to_grow(self, network_ids=None):
+        """Return no networks: a population grows when its group finishes a round."""
+        return []
 
     def _grow_after_finalized(self, node):
         """Do nothing: a population grows when its group finishes a round."""
