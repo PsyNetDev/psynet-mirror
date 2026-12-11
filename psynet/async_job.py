@@ -642,6 +642,9 @@ class AsyncJob(SQLBase, SQLMixin):
                     exc_info=True,
                 )
                 db.session.rollback()
+                from .experiment import _open_fast_finalize_window
+
+                _open_fast_finalize_window()
 
     @staticmethod
     def _get_trial_id(job):

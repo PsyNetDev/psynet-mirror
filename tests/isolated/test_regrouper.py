@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from psynet import experiment as experiment_module
 from psynet import sync, timeline_hold
 from psynet.bot import _backdate_arrivals, _backdate_splits, regroup_now
 from psynet.db import _set_transaction_lock_timeout
@@ -25,7 +26,7 @@ from psynet.sync import (
     SimpleGrouper,
     _latest_tick,
 )
-from psynet.timeline import Timeline
+from psynet.timeline import Timeline, for_loop
 from psynet.utils import get_psynet_root
 
 _ISOLATED_DIR = Path(__file__).resolve().parent
@@ -177,6 +178,53 @@ def test_every_regrouper_leaves_the_split_to_the_poller(
     loner = _working_participants(exp, 1)
     _arrive(exp, pairs, loner)
     assert _waiting(pairs, loner) == []
+
+
+@in_consents_experiment
+def test_first_every_regrouper_in_a_loop_is_polled_before_timeout(
+    in_experiment_directory, db_session, monkeypatch, request
+):
+    """The first pool created at runtime must not wait for another database probe."""
+    exp = get_experiment()
+    rooms = Regrouper("room", group_size=2, every=1, max_wait_time=1.75)
+    monkeypatch.setattr(
+        exp,
+        "timeline",
+        Timeline(
+            for_loop(
+                iterate_over=lambda: [0],
+                logic=lambda _: rooms,
+                time_estimate_per_iteration=2,
+                expected_repetitions=1,
+            )
+        ),
+    )
+    assert not exp.timeline.has_barriers
+    set_clock = _freeze_clocks(monkeypatch, start=int(time.time()))
+    monkeypatch.setattr(
+        experiment_module, "time", SimpleNamespace(time=time.time, monotonic=time.time)
+    )
+    monkeypatch.setattr(experiment_module, "is_experiment_launched", lambda: True)
+    experiment_module._reset_clock_poller_state()
+    request.addfinalizer(experiment_module._reset_clock_poller_state)
+    barrier_key = experiment_module._BARRIER_WORK_REDIS_KEY
+    db.redis_conn.delete(barrier_key)
+    request.addfinalizer(lambda: db.redis_conn.delete(barrier_key))
+
+    experiment_module.Experiment._check_barriers()  # A cold probe finds no work.
+    set_clock(0.1)
+    players = _working_participants(exp, 2)
+    for player in players:
+        _arrive_at_group_barrier(exp, rooms, player)
+    assert db.redis_conn.get(barrier_key) is None  # The arrivals aren't committed yet.
+    _commit_barrier_arrivals()
+    assert db.redis_conn.ttl(barrier_key) > 0
+    assert _waiting(rooms, players) == players
+
+    set_clock(1.5)  # The first regrouping tick has come, but neither waiter is overdue.
+    experiment_module.Experiment._check_barriers()
+    db_session.expire_all()
+    assert all("room" in player.active_sync_groups for player in players)
 
 
 @pytest.mark.parametrize("timing", [dict(deadline=30), dict(every=45)])
