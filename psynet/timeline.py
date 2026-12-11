@@ -3410,7 +3410,13 @@ class Timeline:
         for elt in self.all_elts:
             elt.id = None
         self.elts["main"] = join(*elts, self.elts["main"])
-        self.__dict__.pop("trial_makers", None)
+        for attr in (
+            "trial_makers",
+            "has_growable_trial_makers",
+            "has_barriers",
+            "has_sync_groups",
+        ):
+            self.__dict__.pop(attr, None)
         self._compile()
 
     @property
@@ -3550,6 +3556,28 @@ class Timeline:
             for e in self.all_elts
             if isinstance(e, RegisterTrialMaker)
         }
+
+    @cached_property
+    def has_growable_trial_makers(self):
+        """Return whether any registered trial maker can grow chain networks."""
+        return any(
+            _is_growable_trial_maker(trial_maker)
+            for trial_maker in self.trial_makers.values()
+        )
+
+    @cached_property
+    def has_barriers(self):
+        """Return whether the timeline defines any synchronization barriers."""
+        return any(self._barriers())
+
+    @cached_property
+    def has_sync_groups(self):
+        """Return whether the timeline defines any sync-group barriers or groupers."""
+        from .sync import GroupBarrier, Grouper
+
+        return any(
+            isinstance(barrier, (Grouper, GroupBarrier)) for barrier in self._barriers()
+        )
 
     def get_trial_maker(self, trial_maker_id):
         try:
@@ -3924,6 +3952,28 @@ def estimate_duration(logic):
     # This join ensures that any modules are resolved into lists of Elts.
     elts = join(logic)
     return CreditEstimate(elts).get_max("time")
+
+
+def _is_growable_trial_maker(trial_maker):
+    """Return True if *trial_maker* is a chain trial maker whose networks can grow."""
+    from .trial.chain import ChainTrialMaker
+    from .trial.static import StaticNetwork
+
+    if not isinstance(trial_maker, ChainTrialMaker):
+        return False
+    if trial_maker.network_class is not StaticNetwork:
+        return True
+    # The standard selector requires head.can_spawn, which StaticNetwork
+    # clears. An override at any stage can select different candidates.
+    return any(
+        getattr(type(trial_maker), method) is not getattr(ChainTrialMaker, method)
+        for method in (
+            "get_networks_ready_to_grow",
+            "ready_to_grow_network_id_select",
+            "network_ready_to_grow_condition",
+            "local_head_ready_condition",
+        )
+    )
 
 
 def _page_trial(page, participant):
