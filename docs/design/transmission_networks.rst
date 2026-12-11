@@ -18,12 +18,20 @@ Cultural evolution researchers also call these networked transmission
 chains.
 
 In PsyNet you build one with a graph chain trial maker (:ref:`graph_chains`).
-The demos include examples (see :doc:`/demos/index`): ``graph`` (a lattice),
-``graph_network_changes`` (a grid that grows and shrinks on a schedule),
-``graph_turnover`` (chains that end and are replaced),
-``graph_live_game`` (teams that answer each node by playing a live game) and
-``graph_seated`` (the same people throughout, one vertex each). To see how
-the choices on this page combine in a real study, see the
+The demos (see :doc:`/demos/index`) cover the three kinds of network it
+supports. `Two ways to run a network`_ explains them, with teams as a
+variant of new people at each step:
+
+- **New people at each step**: ``graph`` (a lattice),
+  ``graph_network_changes`` (a grid that grows and shrinks on a schedule),
+  ``graph_turnover`` (chains that end and are replaced) and
+  ``network_melodies``;
+- **New teams at each step**, each answering a node together:
+  ``graph_live_game`` (teams that play a live game);
+- **The same people throughout**, each holding one chain: ``graph_seated``
+  and ``network_cooperation``.
+
+To see how the choices on this page combine in a real study, see the
 `Two example studies`_ at the end.
 
 From chains to networks
@@ -53,6 +61,17 @@ nodes is made from the previous nodes of its sources as well as its own.
 
 A participant at a node sees what came down the chain and what came in along
 the links, and responds; how they combine the two is what you study.
+
+Links are the only route between chains: content travels along them, from
+one generation to the next, and in no other way. The links therefore say
+whose responses each participant saw, and each node can be analysed on its
+own record. Much of this page follows from this rule. Participants interact
+live only inside a node (see `Groups and live games`_). A participant who
+answers several chains would carry content between them (see `What
+participants know about their sources`_). Your rules for changing the
+network may look at the whole previous generation: those changes are the
+experimenter's, not the participants', and each one is recorded (see
+`Changing the network`_).
 
 Networks are drawn as graphs, with a circle for each chain and an arrow for
 each link. In code, each chain is a *vertex* and each link an *edge*. Beware
@@ -95,7 +114,9 @@ Each possibility comes with a further choice:
 - With different people at each step, each node can take **several
   responses**, which the rule combines, for example by averaging. Several
   people answering one node independently are like a committee whose members
-  vote. For a committee that deliberates, see `Groups and live games`_.
+  vote. They can instead answer it together, as a **team** that deliberates
+  or plays a live game, so that the chain stands for a lineage of teams (see
+  `Groups and live games`_).
 - With the same people throughout, you decide what a round without a
   response means for a chain, and the node records that nobody answered it.
   When the content is a state, such as an opinion, the member keeps it; when
@@ -244,19 +265,14 @@ the teams linked to theirs in the next generation, works this way. This
 combines the two timescales of cultural change: live interaction within a
 community, and slower transmission between communities and generations.
 
-Live interaction belongs inside a node. Between nodes, content travels
-only along the network's links, from one generation to the next, so the
-links say whose responses each participant saw and each node's record
-stands on its own. Your rules for changing the network may look at the
-whole previous generation, as in the cooperation study below, and each
-change they make is recorded. A group whose members interact live with their neighbours in a
-network, each seeing their neighbours' moves while the game runs, breaks
-both rules: it has no generations, and members who aren't linked can still
-affect each other through the ones in between. That isn't a social
+A group whose members play live with their neighbours in a network, each
+seeing their neighbours' moves while the game runs, breaks the rule in
+`From chains to networks`_: content moves within a generation, and between
+members who aren't linked, through the ones in between. That isn't a social
 transmission network, and a graph chain with the same people throughout
-refuses a trial class that plays a live game. Such a study is one live game
-whose state holds the network and which shows each player only their
-neighbours (see :doc:`live_games`).
+refuses a trial class that plays a live game. Build such a study as one
+live game whose state holds the network and which shows each player only
+their neighbours (see :doc:`live_games`).
 
 When a trial fails
 ------------------
