@@ -373,6 +373,32 @@ def test_only_successful_capacity_claims_keep_their_node_lock(db_session, partic
     assert _locked_elsewhere(free)
 
 
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_a_sync_group_takes_one_place_on_a_node(db_session, participant):
+    trial_maker = chain_trial_maker(
+        sync_group_type="main", trials_per_node=2, max_nodes_per_chain=1
+    )
+    node = create_chain_network(trial_maker, get_experiment()).head
+
+    def add_group_answer(group_id, n_members):
+        for _ in range(n_members):
+            add_trial(GrowthQueryTrial, node, participant).sync_group_id = group_id
+        db.session.flush()
+        return node.alive_trials[-1]
+
+    dropout = add_group_answer(group_id=1, n_members=3)
+    assert trial_maker._claim_node_capacity(node)
+    assert trial_maker.n_trials_still_required == 1
+
+    dropout.fail(reason="left")
+    add_group_answer(group_id=2, n_members=1)
+    assert not trial_maker._claim_node_capacity(node)
+    assert trial_maker.n_trials_still_required == 0
+
+
 def _locked_elsewhere(node):
     """Whether another connection would fail to lock the node's row right now."""
     with db.engine.connect() as other, other.begin():

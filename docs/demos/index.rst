@@ -313,6 +313,11 @@ Chains
     ``GraphChainTrialMaker.plan_generation`` adding a row to a grid and
     then removing a corner, on a fixed schedule. :ref:`graph_chains`.
 
+`features/graph_live_game <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/graph_live_game>`__
+    Teams of two answer each node of a ``GraphChainTrialMaker`` by playing a
+    live game, and each team's estimate passes to the next team down its
+    chain and along its link. :doc:`/design/transmission_networks`.
+
 `experiments/create_and_rate/basic <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/create_and_rate/basic>`__
     Create and rate: participants describe a dog image, and others rate the
     descriptions or choose the best one. :doc:`/code/trials/create_and_rate`.

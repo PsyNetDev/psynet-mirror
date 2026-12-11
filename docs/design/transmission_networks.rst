@@ -19,8 +19,9 @@ chains.
 
 In PsyNet you build one with a graph chain trial maker (:ref:`graph_chains`).
 The demos include examples (see :doc:`/demos/index`): ``graph`` (a lattice),
-``graph_network_changes`` (a grid that grows and shrinks on a schedule) and
-``graph_turnover`` (chains that end and are replaced).
+``graph_network_changes`` (a grid that grows and shrinks on a schedule),
+``graph_turnover`` (chains that end and are replaced) and
+``graph_live_game`` (teams that answer each node by playing a live game).
 
 From chains to networks
 -----------------------

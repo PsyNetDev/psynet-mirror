@@ -1194,17 +1194,16 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 generation,
             )
 
-    @property
-    def n_trials_still_required(self):
-        n_trials = super().n_trials_still_required
+    def _n_answers_still_required(self):
+        n_answers = super()._n_answers_still_required()
         for vertex in self._vertices_without_networks():
             last = (
                 self.n_generations
                 if vertex.last_generation is None
                 else vertex.last_generation
             )
-            n_trials += max(0, last - vertex.first_generation) * self.trials_per_node
-        return n_trials
+            n_answers += max(0, last - vertex.first_generation) * self.trials_per_node
+        return n_answers
 
     def get_candidate_network_ids_after_finalized_node(self, finalized_node):
         """
