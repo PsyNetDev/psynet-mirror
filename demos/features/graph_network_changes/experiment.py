@@ -77,7 +77,7 @@ class AverageTrial(GraphChainTrial):
 
 
 class GrowingGridTrialMaker(GraphChainTrialMaker):
-    def plan_generation(self, experiment, generation):
+    def plan_generation(self, experiment, population, generation):
         return CHANGES.get(generation)
 
 

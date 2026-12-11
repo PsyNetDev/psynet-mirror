@@ -207,10 +207,20 @@ vertex its starting content. For an undirected graph,
 :func:`~psynet.trial.graph.undirected_edges` turns vertex pairs into edges
 in both directions.
 
+To run several independent populations, pass a list of structures, one per
+population. Populations are numbered from 0 in list order, never exchange
+content, and can reuse vertex IDs. For example,
+``network_structure=[CENTRALIZED] * 10 + [DECENTRALIZED] * 10`` compares two
+networks with ten populations each. Each participant stays in the population
+of their first chain, so that populations are independent observations; pass
+``stay_in_population=False`` to let them contribute to several. Networks and
+nodes record their ``population`` in the export.
+
 To change the network during the experiment, override
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`. PsyNet
-calls it once per generation, before the generation's first node is created,
-and applies the returned change to every node of that generation and later:
+calls it once per population and generation, before the generation's first
+node is created in that population, and applies the returned change to every
+node of that generation and later:
 
 .. literalinclude:: ../../demos/features/graph_network_changes/experiment.py
    :start-at: CHANGES = {
@@ -232,10 +242,12 @@ the previous one. If the change depends on the previous generation's answers,
 pass ``wait_for_previous_generation=True``: then no vertex starts a
 generation until every vertex has finished the one before.
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.get_nodes` returns the nodes
-at a given generation by vertex ID, so ``self.get_nodes(generation - 1)``
-gives the previous generation's answers.
+at a given generation by vertex ID, so
+``self.get_nodes(generation - 1, population)`` gives the previous
+generation's answers.
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.get_network_structure`
-returns the structure at a given generation, and the
+returns the structure at a given generation. Both can leave out
+``population`` when there is only one. The
 :class:`~psynet.trial.graph.GraphChainVertex`,
 :class:`~psynet.trial.graph.GraphChainEdge` and
 :class:`~psynet.trial.graph.GraphChainGeneration` tables in the export record which generations each
