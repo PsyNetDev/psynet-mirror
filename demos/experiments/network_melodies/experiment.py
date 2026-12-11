@@ -1,6 +1,5 @@
 import random
 from collections import Counter
-from statistics import median_low
 from typing import List
 
 from markupsafe import Markup
@@ -24,8 +23,6 @@ NOTE_NAMES = ["C", "D", "E", "F", "G", "A", "B", "C'"]
 MELODY_LENGTH = 5
 VILLAGES = ["A", "B", "C", "D"]
 N_GENERATIONS = 3
-SINGERS_PER_MELODY = 3
-TRIALS_PER_PARTICIPANT = len(VILLAGES)
 
 # Two populations of four villages: on the ring each village hears two
 # others, and in the fully connected population it hears all three.
@@ -58,10 +55,12 @@ def get_timeline():
             trial_class=MelodyTrial,
             network_structure=POPULATIONS,
             chain_type="across",
-            expected_trials_per_participant=TRIALS_PER_PARTICIPANT,
-            max_trials_per_participant=TRIALS_PER_PARTICIPANT,
-            chains_per_participant=None,
-            trials_per_node=SINGERS_PER_MELODY,
+            # One trial each, so that what a participant heard reaches other
+            # villages only through the melody they sing.
+            expected_trials_per_participant=1,
+            max_trials_per_participant=1,
+            chains_per_participant=1,
+            trials_per_node=1,
             chain_order="balanced",
             check_performance_at_end=False,
             check_performance_every_trial=False,
@@ -84,11 +83,7 @@ class MelodyNode(GraphChainNode):
         return random_melody()
 
     def summarize_trials(self, trials: list, experiment, participant):
-        # Each note of the next melody is the median of the players' notes.
-        return [
-            median_low(trial.answer["melody"][i] for trial in trials)
-            for i in range(MELODY_LENGTH)
-        ]
+        return trials[0].answer["melody"]
 
 
 class MelodyTrial(GraphChainTrial):
@@ -209,13 +204,7 @@ class Exp(psynet.experiment.Experiment):
 
     timeline = get_timeline()
 
-    test_n_bots = (
-        len(POPULATIONS)
-        * len(VILLAGES)
-        * N_GENERATIONS
-        * SINGERS_PER_MELODY
-        // TRIALS_PER_PARTICIPANT
-    )
+    test_n_bots = len(POPULATIONS) * len(VILLAGES) * N_GENERATIONS
     test_time_factor = 0.02
 
     def test_check_bots(self, bots: List[Bot]):
@@ -228,6 +217,10 @@ class Exp(psynet.experiment.Experiment):
 
         nodes = MelodyNode.query.filter_by(trial_maker_id="melodies").all()
         trials = Counter(t.node_id for t in MelodyTrial.query.filter_by(failed=False))
+        participants = Counter(
+            t.participant_id for t in MelodyTrial.query.filter_by(failed=False)
+        )
+        assert set(participants.values()) == {1}
         for trial in MelodyTrial.query.filter_by(failed=False):
             # Each player chose their own village's melody or a neighbour's.
             assert trial.answer["choose"] in [
@@ -236,12 +229,10 @@ class Exp(psynet.experiment.Experiment):
             ]
         for node in nodes:
             if node.degree < N_GENERATIONS:
-                assert trials[node.id] == SINGERS_PER_MELODY
+                assert trials[node.id] == 1
             # Ring villages hear two others; fully connected ones hear three.
             expected = 2 if populations[node.population] == "ring" else 3
             assert len(node.incoming_contents) == expected
             if node.degree > 0:
-                answers = [t.answer["melody"] for t in node.parent.viable_trials]
-                assert node.own_content == [
-                    median_low(a[i] for a in answers) for i in range(MELODY_LENGTH)
-                ]
+                (trial,) = node.parent.viable_trials
+                assert node.own_content == trial.answer["melody"]

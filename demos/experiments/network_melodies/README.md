@@ -11,16 +11,16 @@ melodies are never shown, so the next step tests memory. Then they play the
 chosen melody back from memory on an on-screen keyboard
 (`templates/melody-keyboard.html`, `static/melody-keyboard.js`).
 
-Three different people answer each node, and the village's next melody
-takes the median of their notes, one note at a time
-(`MelodyNode.summarize_trials`). There are two populations: a ring, where
+Each participant sings once, for one village, so what they heard reaches
+other villages only through the melody they sing, and the melody they sing
+becomes their village's next one. There are two populations: a ring, where
 each village hears two others, and a fully connected one, where each
 village hears all three. Comparing how quickly melodies become alike in
 each population answers the study's question.
 
 The bots choose a melody at random and reproduce it with occasional slips,
-and `test_check_bots` checks that every node's melody is the median of the
-answers to the node before it.
+and `test_check_bots` checks that each participant sang once and that every
+node's melody is the one sung for the node before it.
 
 ## Usage
 

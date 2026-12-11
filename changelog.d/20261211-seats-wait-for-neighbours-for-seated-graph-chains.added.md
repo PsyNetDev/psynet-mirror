@@ -1,1 +1,0 @@
-Added `Seats(wait_for="neighbours")` for graph chains with the same people throughout: after the group's first round, each member gets their next trial as soon as the vertices they read from have finished the previous generation, instead of waiting for the whole group, and newcomers take vacant vertices mid-game.

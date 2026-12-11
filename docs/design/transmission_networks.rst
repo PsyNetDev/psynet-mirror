@@ -81,7 +81,7 @@ It needs no coordination, so it scales to hundreds of chains with ordinary
 online recruitment.
 
 **The same people throughout.** A group of participants takes part
-together, and by default each member holds one chain for the whole run. Each
+together, and each member holds one chain for the whole run. Each
 generation is a round: every member sees their own last response and their
 sources' last responses, and responds within a time limit. A chain then
 stands for a **person**, whose view changes as they hear from the people they
@@ -108,8 +108,8 @@ Each possibility comes with a further choice:
   (see :ref:`design-rounds-society`).
 
 To change who learns from whom with the same people throughout, rewire the
-links. Moving people between chains is for designs in which a chain stands
-for a place rather than a person (see `People moving between places`_).
+links rather than moving people between chains: a person who moves carries
+what they know to chains that aren't linked.
 
 How a network grows
 -------------------
@@ -124,8 +124,8 @@ are ahead of others. Because each node still uses only the previous
 generation, running ahead changes when participants see their inputs, not
 what they see. Its cost is that a slow node holds up every chain downstream
 of it, one more link per generation. The exception is a network whose changes
-depend on the previous generation's responses: then every chain waits for
-each generation to finish (see `Changing the network`_).
+depend on the previous generation's responses: then you make every chain
+wait for each generation to finish (see `Changing the network`_).
 
 **With the same people throughout**, the whole network moves *in lockstep*:
 every chain is at the same generation. A round ends when every member has
@@ -194,11 +194,12 @@ choose whom to copy, such as copying the most successful, rely on this, as
 does the cooperation study below, whose members decide whom to cut off from
 what each neighbour did before.
 
-Participants can also meet their own work. With different people at each
-step, a participant doesn't answer the same chain twice by default, but if they answer
-several chains, their earlier output can reach them along a link from a
-chain they answered before. Decide whether that matters; if it does, keep
-each participant to one chain, or to separate parts of the network.
+With different people at each step, a participant doesn't answer the same
+chain twice by default, but they can answer several chains. They then carry
+what they saw on one chain to the others, whether or not those are linked,
+and their earlier output can come back to them along a link. To keep the
+links the only route between chains, give each participant one trial, as
+the melody study below does, or keep them to separate parts of the network.
 
 Changing the network
 --------------------
@@ -210,15 +211,11 @@ reaches the chains it was linked to. A chain that joins, for example a
 migrant, starts from what its sources produced in the previous generation,
 and reaches others from the next generation.
 
-.. Figure (planned): three generations of a small network in which one chain
-   leaves and a newcomer joins, showing when each link starts and stops
-   carrying content.
-
 You decide each generation's change before that generation starts, from a
 fixed schedule, from chance, or from what has happened so far. If the change
 depends on the previous generation's responses, for example linking chains
-whose stories have become similar, the network waits until every chain has
-finished that generation. In network science, this makes it an *adaptive*
+whose stories have become similar, you make the network wait until every
+chain has finished that generation. In network science, this makes it an *adaptive*
 network, in which the structure and the content shape each other, as in the
 cooperation study below. With the
 same people throughout, every generation is finished before the next begins,
@@ -247,10 +244,12 @@ the teams linked to theirs in the next generation, works this way. This
 combines the two timescales of cultural change: live interaction within a
 community, and slower transmission between communities and generations.
 
-Live interaction belongs inside a node. Between nodes,
-influence travels along the network's links, from one generation to the
-next, so the links say who influenced whom and each node's record stands on
-its own. A group whose members interact live with their neighbours in a
+Live interaction belongs inside a node. Between nodes, content travels
+only along the network's links, from one generation to the next, so the
+links say whose responses each participant saw and each node's record
+stands on its own. Your rules for changing the network may look at the
+whole previous generation, as in the cooperation study below, and each
+change they make is recorded. A group whose members interact live with their neighbours in a
 network, each seeing their neighbours' moves while the game runs, breaks
 both rules: it has no generations, and members who aren't linked can still
 affect each other through the ones in between. That isn't a social
@@ -258,40 +257,6 @@ transmission network, and a graph chain with the same people throughout
 refuses a trial class that plays a live game. Such a study is one live game
 whose state holds the network and which shows each player only their
 neighbours (see :doc:`live_games`).
-
-.. _transmission_networks_movement:
-
-People moving between places
-----------------------------
-
-Besides a lineage and a person, a chain can stand for a third thing: a
-**place** that keeps its own state, such as a patch of land, a village's
-customs or a shared document, while people move between places. The place's state is the chain's content, and what a person
-knows travels with them. The links say which places are next to each other:
-what a person can see from where they are, and where they can go next.
-
-People move in both ways of running a network:
-
-- **With different people at each step**, a participant answers several
-  chains in turn. Instead of PsyNet choosing their next chain, they can
-  choose it from the places linked to the last one they answered, or the
-  design can choose it from their responses, for example moving them towards
-  richer land. They can be allowed to return to a place they have been
-  before.
-- **With the same people throughout**, members are assigned to chains at the
-  start of every round. By default each member keeps their own chain, but the
-  design can move them, put several members on one chain, or leave a chain
-  empty.
-
-A place visited by several people combines their responses, as a node with
-several responses does, and a place nobody visits keeps its state. The trial
-shows a person both the place's state and what they know themselves: what
-they remember, or what the design stores for them.
-
-People who move carry information between places that aren't linked. In a
-movement design this is the point, but it means that the links alone no
-longer say who could have influenced whom: the record of who was where, in
-the trial table, does.
 
 When a trial fails
 ------------------
@@ -397,8 +362,8 @@ melodies people prefer spread, as well as the ones they remember well.
 Different people sing at each step, so ordinary online
 recruitment can fill many populations: some on a lattice, where each village
 hears only its neighbours, and some fully connected, where every village
-hears every other. Each node can take several singers, and the next melody
-can take, for example, the median of each note. How quickly melodies become
+hears every other. Each participant sings once, so what they heard reaches
+other villages only through the melody they sing. How quickly melodies become
 alike within and between villages, in each kind of population, answers the
 question. The study extends the iterated singing experiments of Anglada-Tort
 et al. (2023) from chains to networks, and asks of melodies what Derex &
@@ -408,10 +373,9 @@ Boyd (2016) asked of tools.
 when people can cut their ties to those who exploit them? A group plays
 together, each member holding one chain, and each node is a member's choice
 in one round: whether or not to pay to benefit everyone they are linked to.
-Every member sees what their neighbours chose in the last round, under the
-neighbours' pseudonyms. After each round, some members may break a link or
-propose a new one, which the other person accepts or refuses, and the next
-round's network follows. Because each change depends on the last round's
+Every member sees what their neighbours chose in the last round. After
+each round, members may cut a link or ask for a new one, which forms when
+both people ask for it, and the next round's network follows. Because each change depends on the last round's
 choices, this is an adaptive network. Rand et al. (2011) found that
 cooperation lasted only when links could change often, which comparing
 populations with fixed and changing links tests again. With tenure, members

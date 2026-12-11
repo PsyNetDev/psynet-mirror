@@ -327,8 +327,8 @@ Chains
     Melodies spreading between four villages, on a ring and fully
     connected. Participants hear their own village's melody and its
     neighbours', choose a favourite and play it back from memory on a
-    keyboard, and each village's next melody is the median of three
-    participants' answers. :doc:`/design/transmission_networks`.
+    keyboard. Each participant sings once, and what they sing becomes their
+    village's next melody. :doc:`/design/transmission_networks`.
 
 `experiments/network_cooperation <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/network_cooperation>`__
     Cooperation in groups of four with the same people throughout. Each

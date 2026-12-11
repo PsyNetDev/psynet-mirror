@@ -3530,7 +3530,12 @@ class TrialMaker(Module):
         def try_to_prepare_trial():
             if not self.sync_group_type:
                 return CodeBlock(self._try_to_prepare_trial_solo)
-            return self._prepare_trial_in_group()
+            return join(
+                _PrepareTrialBarrier(self),
+                # For members who left the group, including those released
+                # by a max-wait time-out, which skips on_release.
+                CodeBlock(self._exit_if_left_group),
+            )
 
         return join(
             try_to_prepare_trial(),
@@ -3545,28 +3550,15 @@ class TrialMaker(Module):
                     try_to_prepare_trial(),
                 ),
                 expected_repetitions=0,
+                max_loop_time=self.max_time_waiting_for_trial,
                 # The next trial may depend on the participant's last answer.
                 extend_while=lambda participant: _has_outstanding_recordings(
                     participant.id
                 ),
                 fix_time_credit=False,
                 label="Waiting for trial",
-                **self._trial_wait_timeout(),
             ),
         )
-
-    def _prepare_trial_in_group(self):
-        """Return the timeline logic that prepares a synchronized member's next trial."""
-        return join(
-            _PrepareTrialBarrier(self),
-            # For members who left the group, including those released
-            # by a max-wait time-out, which skips on_release.
-            CodeBlock(self._exit_if_left_group),
-        )
-
-    def _trial_wait_timeout(self):
-        """Return the time-out arguments of the loop where participants wait for a trial."""
-        return dict(max_loop_time=self.max_time_waiting_for_trial)
 
     def _exit_if_left_group(self, experiment, participant):
         """End the trial loop for a participant who is no longer in the group."""

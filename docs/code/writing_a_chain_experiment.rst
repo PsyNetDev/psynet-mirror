@@ -273,41 +273,6 @@ The ``features/graph_network_changes`` demo grows and shrinks a grid on a
 fixed schedule. The ``experiments/graph_turnover`` demo ends the most
 deviant lineage each generation and starts a newcomer.
 
-When a chain stands for a place that people move between (see
-:ref:`transmission_networks_movement`), PsyNet needs no extra option. Keep
-the chains linked to the participant's last one in
-:meth:`~psynet.trial.chain.ChainTrialMaker.custom_chain_filter`, and pick
-among them in :meth:`~psynet.trial.chain.ChainTrialMaker.select_chain`,
-for example from a "Where next?" page in the participant's last trial. The
-participant waits if no linked chain is free. This filter lets people move
-along an edge in either direction:
-
-.. code-block:: python
-
-    class ForageTrialMaker(GraphChainTrialMaker):
-        def custom_chain_filter(self, chains, participant, experiment):
-            trials = self.get_participant_trials(participant)
-            if not trials:
-                return chains
-            here = trials[-1].node
-            linked = {
-                *here.network.get_incoming_vertex_ids(here.degree),
-                *here.network.get_outgoing_vertex_ids(here.degree + 1),
-            }
-            return [chain for chain in chains if chain.vertex_id in linked]
-
-        def select_chain(self, chains, participant, experiment):
-            trials = self.get_participant_trials(participant)
-            if not trials:
-                return chains[0]
-            choice = trials[-1].answer["move"]
-            return next((c for c in chains if c.vertex_id == choice), chains[0])
-
-Pass ``allow_revisiting_networks_in_across_chains=True`` if people may
-return to a place. Keep what a person carries with them, such as what they
-remember, in their own participant variables, and show it in the trial next
-to the place's content.
-
 .. _graph_chains_seated:
 
 The same people throughout
@@ -358,57 +323,22 @@ network at the next generation, and its last node still reaches its
 neighbours. Use ``sync_group_late_after`` with
 ``sync_group_late_action="leave_group"`` to remove members who stop
 coming back, which also limits how long members wait for each other at the
-end of a round. Three settings of :class:`~psynet.trial.graph.Seats` change
-who holds the vertices:
+end of a round. Two settings of :class:`~psynet.trial.graph.Seats` keep
+the vertex for a newcomer instead:
 
 - ``Seats(replace_leavers=True)`` keeps a leaver's vertex in the network,
   vacant for a newcomer;
 - ``Seats(tenure=3)`` retires members after three rounds, so that they move
-  on in the timeline and a newcomer takes their vertex, as in the
-  ``microsociety`` demo;
-- ``Seats(max_missed_rounds=2)`` removes a member whose trials ended on
-  their time limit two rounds in a row, as if they had left, so that their
-  vertex doesn't stay frozen.
+  on in the timeline and a newcomer takes their vertex.
 
 Newcomers join at the start of a round, so the grouper must admit them to
 running groups (see :ref:`sync-admission-points`).
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`
-runs at the start of every round, after the leavers' vertices have gone, and
-:meth:`~psynet.trial.graph.GraphChainTrialMaker.assign_seats` then chooses
-each member's vertex for the round. By default members keep their vertex,
-and members without one take the vacant vertices in order. A member it
-leaves out sits out the round. The ``features/graph_seated`` demo runs
-groups of three on a ring of four, so one vertex is always empty.
-
-.. _graph_chains_seated_neighbours:
-
-Waiting only for neighbours
-"""""""""""""""""""""""""""
-
-In a round, everyone waits for the slowest member of the group. In a large
-group, or one whose trials vary in length, pass
-``Seats(wait_for="neighbours")`` instead: the group starts its first round
-together, and then each member gets their next trial as soon as the
-vertices they read from have finished the previous generation. On a ring,
-a member waits for their two neighbours, not the whole group, and parts of
-the network can be a few generations apart, at most one generation per step
-from a slow member. A vacant vertex grows as soon as its neighbours let it.
-
-Some things need the whole group at the same point, so they work
-differently:
-
-- Members keep their vertex, so the trial maker can't override
-  :meth:`~psynet.trial.graph.GraphChainTrialMaker.assign_seats`. A newcomer
-  is admitted as soon as a vertex is vacant and its current node hasn't
-  been read yet, and is turned away after ``sync_group_newcomer_max_wait``.
-- :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation` runs when
-  the first vertex reaches a generation, so it can't read
-  :meth:`~psynet.trial.graph.GraphChainTrialMaker.get_outputs`. Use the
-  default ``wait_for="group"`` when the network changes in response to
-  answers, as in the ``network_cooperation`` demo.
-- ``sync_group_late_after`` counts from when a member's trial started, and
-  ``sync_group_max_wait_time`` limits how long a member waits for their
-  neighbours.
+runs at the start of every round, after the leavers' vertices have gone.
+Members keep their vertex, and members without one take the vacant vertices
+in order. A member left without a vertex sits out the round. The
+``features/graph_seated`` demo runs groups of three on a ring of four, so
+one vertex is always empty.
 
 .. _gibbs_participant_groups:
 
