@@ -705,6 +705,30 @@ def test_finalize_pending_trials_recovers_missed_callback(db_session, participan
 @pytest.mark.parametrize(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
+def test_idle_hibernation_waits_for_ready_trials(db_session, participant):
+    exp = get_experiment()
+    participant.status = "approved"
+    network = _create_network(_chain_trial_maker(), exp)
+    trial = _add_complete_unfinalized_trial(
+        network.head, participant, async_post_trial_requested=True
+    )
+    db_session.commit()
+    # Still blocked on async work; no job is enqueued.
+    assert exp.reason_to_stay_awake() is None
+
+    # The job completed, but its finalization callback never ran.
+    trial.async_post_trial_complete = True
+    db_session.commit()
+    assert exp.reason_to_stay_awake() == "trials are ready to finalize"
+
+    assert Trial.finalize_pending_trials() == 1
+    db_session.commit()
+    assert exp.reason_to_stay_awake() is None
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_finalize_pending_trials_skips_blocked_trials(db_session, participant):
     exp = get_experiment()
