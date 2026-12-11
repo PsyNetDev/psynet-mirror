@@ -331,7 +331,8 @@ Each member holds a vertex,
 and every generation is a round: each member answers their vertex's node,
 and once the whole group has finished, every vertex grows at once. The
 group decides who answers which node, so the trial maker has no settings
-for trials per participant, chains or recruitment.
+for trials per participant or chains, and recruits only by
+``target_n_participants``.
 Members influence each other only along edges, from one round to the next,
 so the trial class can't play a live game (see
 :ref:`concept_transmission_networks`).

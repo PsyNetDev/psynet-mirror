@@ -1145,6 +1145,28 @@ def test_graph_trial_failing_after_growth_marks_instead_of_remaking(
     assert networks[3].head.incoming_nodes[1] is failing.node
 
 
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_node_whose_output_was_read_grows_despite_a_failed_trial(
+    db_session, participant
+):
+    trial_maker = make_graph_trial_maker(
+        {"vertices": [1, 2], "edges": [{"origin": 1, "target": 2}]}
+    )
+    trial_maker.create_networks_across(get_experiment())
+    networks = graph_networks(trial_maker)
+    failing = add_trial(GrowthQueryGraphTrial, networks[1].head, participant)
+    add_trial(GrowthQueryGraphTrial, networks[2].head, participant)
+    # Vertex 2 grows first, reading vertex 1's output.
+    trial_maker.call_grow_network(networks[2], check_readiness=False)
+
+    failing.fail(reason="test")
+    # The output stays, so vertex 1 needs no new answer.
+    assert trial_maker.network_is_ready_to_grow(networks[1])
+
+
 class PopulationsTrialMaker(GrowthQueryGraphTrialMaker):
     def plan_generation(self, experiment, population, generation):
         self.planned.append((population.label, generation))
