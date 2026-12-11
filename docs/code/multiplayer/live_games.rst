@@ -347,8 +347,7 @@ argument::
 
 A player the dict leaves out gets ``None``. A game with player settings
 can't take newcomers while it runs, because ``initial_state`` has already
-run. The ``network_colouring`` demo uses them to tell each player which
-vertex of a graph chain they hold (see :ref:`graph_chains_seated_live`).
+run.
 
 The trial class's ``live_game_class`` names the game the trial plays (see
 :class:`~psynet.trial.main.Trial`). PsyNet can't see inside ``show_trial`` until it builds a trial's

@@ -243,13 +243,9 @@ class Seats:
     network. Newcomers admitted to the group at the start of a round take any
     vacant vertices (see :meth:`GraphChainTrialMaker.assign_seats`).
 
-    A round can be one live game played by the whole group across the
-    network: the trial class sets ``live_game_class``, and its ``show_trial``
-    returns a :class:`~psynet.live_game.PlayLiveGame` with
-    :meth:`GraphChainTrial.round_network` as its settings and
-    :meth:`GraphChainTrial.round_seats` as its player settings. The game
-    waits for every member, so a member left without a vertex doesn't sit
-    out the round: they leave the group as ``"finished"`` and move on.
+    Members influence each other only along edges, from one round to the
+    next, so the trial class can't play a live game, which would let them
+    influence each other within a round.
 
     Parameters
     ----------
@@ -565,61 +561,6 @@ class GraphChainTrial(_SeedBundleMixin, ChainTrial):
             The trial's definition, equal to the node's definition.
         """
         return self.node.definition
-
-    def round_network(self) -> dict:
-        """
-        Return the whole network of this trial's round, with :class:`Seats`.
-
-        Every member's trial in a round returns the same value, so it can be
-        a :class:`~psynet.live_game.PlayLiveGame`'s ``settings``, for a live
-        game that the whole group plays across the network.
-
-        Returns
-        -------
-        dict
-            ``"generation"``, the round's generation; ``"vertices"``, a list
-            of ``{"vertex": vertex_id, "content": content}`` with each
-            vertex's content going into the round, as :attr:`own_content`
-            gives it for the vertex's own trial; and ``"edges"``, a list of
-            ``[origin, target]`` pairs that apply in the round.
-        """
-        trial_maker = self._seated_trial_maker("round_network")
-        generation, population = self.node.degree, self.node.population
-        nodes = trial_maker.get_nodes(generation, population)
-        structure = trial_maker.get_network_structure(generation, population)
-        return {
-            "generation": generation,
-            "vertices": [
-                {"vertex": vertex_id, "content": nodes[vertex_id].own_content}
-                for vertex_id in structure["vertices"]
-                if vertex_id in nodes
-            ],
-            "edges": [[e["origin"], e["target"]] for e in structure["edges"]],
-        }
-
-    def round_seats(self) -> dict:
-        """
-        Return the vertex each member answers in this trial's round, by participant ID, with :class:`Seats`.
-
-        Pass it as a :class:`~psynet.live_game.PlayLiveGame`'s
-        ``player_settings``, so that the game's ``initial_state`` gets each
-        player's vertex in player order.
-        """
-        self._seated_trial_maker("round_seats")
-        return {
-            trial.participant_id: trial.node.vertex_id
-            for trial in self.group_round.trials
-            if not trial.failed
-        }
-
-    def _seated_trial_maker(self, method):
-        trial_maker = self.trial_maker
-        if trial_maker.seats is None or trial_maker.seats.wait_for != "group":
-            raise RuntimeError(
-                f"{type(self).__name__}.{method} needs rounds, so the trial "
-                'maker needs seats=Seats() with the default wait_for="group".'
-            )
-        return trial_maker
 
     @property
     def failure_cascade(self):
@@ -1102,11 +1043,12 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 "members keep their vertex and newcomers take vacant ones, so "
                 f"{type(self).__name__} can't override assign_seats."
             )
-        if self._waits_for_neighbours and trial_class.live_game_class is not None:
+        if seats is not None and trial_class.live_game_class is not None:
             raise TypeError(
                 f"Trial maker {id_!r}: {trial_class.__name__} plays a live game, "
-                "which needs the whole group at once, so use seats=Seats() "
-                'with the default wait_for="group".'
+                "which would let the vertices held by its players influence "
+                "each other within a generation. With seats=Seats(), influence "
+                "passes only along edges, from one generation to the next."
             )
         if seats is not None:
             # Members who sit out a round wait at the round's barrier, whose
@@ -2033,21 +1975,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 )
         for member in members:
             if member.id not in seats:
-                if self.trial_class.live_game_class is None:
-                    member.current_trial, member.trial_status = None, "wait"
-                    continue
-                # The round's game waits for the whole group, so a member
-                # sitting out would hold it up.
-                logger.warning(
-                    "Trial maker %r: participant %i has no vertex in round %i of "
-                    "a live game, so they leave group %i and move on.",
-                    self.id,
-                    member.id,
-                    generation,
-                    group.id,
-                )
-                group.remove_participant(member, reason="finished")
-                member.current_trial, member.trial_status = None, "exit"
+                member.current_trial, member.trial_status = None, "wait"
                 continue
             trial = self._create_trial(
                 node=heads[seats[member.id]],

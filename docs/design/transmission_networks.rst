@@ -24,7 +24,7 @@ The demos include examples (see :doc:`/demos/index`): ``graph`` (a lattice),
 ``graph_live_game`` (teams that answer each node by playing a live game) and
 ``graph_seated`` (the same people throughout, one vertex each). To see how
 the choices on this page combine in a real study, see the
-`Three example studies`_ at the end.
+`Two example studies`_ at the end.
 
 From chains to networks
 -----------------------
@@ -247,18 +247,17 @@ the teams linked to theirs in the next generation, works this way. This
 combines the two timescales of cultural change: live interaction within a
 community, and slower transmission between communities and generations.
 
-Networks whose members interact live, so that each player sees only their
-neighbours while the game runs, have no generations. They aren't social
-transmission networks, but a live game can still limit what each player sees
-to their neighbours in a network of your choosing (see :doc:`live_games`).
-
-A possible extension is one live game that runs across the generations of a
-network with the same people throughout, for a group that plays on a network
-that changes while they play. Each generation would then be a stretch of
-play under one network, ending when something happens, such as the network
-changing or a member leaving, rather than on a timer. PsyNet doesn't support
-this yet; `issue 1270 <https://gitlab.com/PsyNetDev/PsyNet/-/work_items/1270>`__
-describes how it could.
+Live interaction belongs inside a node. Between nodes,
+influence travels along the network's links, from one generation to the
+next, so the links say who influenced whom and each node's record stands on
+its own. A group whose members interact live with their neighbours in a
+network, each seeing their neighbours' moves while the game runs, breaks
+both rules: it has no generations, and members who aren't linked can still
+affect each other through the ones in between. That isn't a social
+transmission network, and a graph chain with the same people throughout
+refuses a trial class that plays a live game. Such a study is one live game
+whose state holds the network and which shows each player only their
+neighbours (see :doc:`live_games`).
 
 .. _transmission_networks_movement:
 
@@ -382,12 +381,11 @@ at any generation and trace any node back to the nodes it was made from.
 With the same people throughout, each trial also records which member held
 the chain in that round.
 
-Three example studies
----------------------
+Two example studies
+-------------------
 
-These three studies show how the choices on this page combine. They differ
-in who answers the nodes, when influence arrives, and whether the network
-changes.
+These two studies show how the choices on this page combine. They differ
+in who answers the nodes and whether the network changes.
 
 **Melodies spreading between villages.** Does the shape of a network decide
 whether a musical culture stays diverse or settles on a few tunes? Each chain
@@ -420,21 +418,6 @@ populations with fixed and changing links tests again. With tenure, members
 retire after a fixed number of rounds and newcomers take over their chains,
 which asks whether a norm of cooperation outlives the people who set it.
 
-**A colouring game.** How quickly can a group solve a problem when each
-member sees only their neighbours? Each member holds a chain and chooses a
-colour, and the group succeeds when no two linked members share one. Unlike
-in the other two studies, members influence each other while the round
-runs: each sees their neighbours' colours change and keeps adjusting until
-the puzzle is solved or time runs out. The links are therefore live, carrying
-choices within the round rather than the last round's responses, and each
-node is the colour its member ended the round with. Kearns et al. (2006)
-found that the network's structure changed how quickly groups found a
-solution, and that seeing more of the network sometimes helped and
-sometimes hurt. Several rounds give a group several attempts, each starting
-from where the last one ended, or from scratch on a new network. The
-``network_colouring`` demo plays it in groups of four, each round one live
-game (see :ref:`graph_chains_seated_live`).
-
 Further reading
 ---------------
 
@@ -455,9 +438,6 @@ Further reading
   accumulation within groups. *PNAS*, 113(11), 2982–2987.
 - Griffiths, T. L., & Kalish, M. L. (2007). Language evolution by iterated
   learning with Bayesian agents. *Cognitive Science*, 31(3), 441–480.
-- Kearns, M., Suri, S., & Montfort, N. (2006). An experimental study of the
-  coloring problem on human subject networks. *Science*, 313(5788),
-  824–827.
 - Manski, C. F. (1993). Identification of endogenous social effects: The
   reflection problem. *Review of Economic Studies*, 60(3), 531–542.
 - Mesoudi, A., & Whiten, A. (2008). The multiple roles of cultural

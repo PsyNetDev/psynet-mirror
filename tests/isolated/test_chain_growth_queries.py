@@ -2177,10 +2177,10 @@ def test_seated_graph_newcomers_take_over_seats(db_session):
     assert seated_node(2, 2).own_content == "kept"
 
 
-class RoundGame(LiveGame):
-    name = "round_game"
+class NetworkGame(LiveGame):
+    name = "network_game"
 
-    def initial_state(self, players, settings, player_settings):
+    def initial_state(self, players, settings):
         return {}
 
     def view(self, state, player):
@@ -2190,29 +2190,13 @@ class RoundGame(LiveGame):
         return None
 
 
-class LiveRoundTrial(GrowthQueryGraphTrial):
-    live_game_class = RoundGame
+class LiveGameGraphTrial(GrowthQueryGraphTrial):
+    live_game_class = NetworkGame
 
 
-@pytest.mark.parametrize(
-    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
-)
-@pytest.mark.usefixtures("in_experiment_directory")
-def test_seated_live_round_moves_on_members_without_a_vertex(db_session, monkeypatch):
-    trial_maker = seated_trial_maker(trial_class=LiveRoundTrial)
-    monkeypatch.setitem(get_experiment().timeline.trial_makers, "seated", trial_maker)
-    a, b, c, d = [new_participant() for _ in range(4)]
-    group = seated_group([a, b, c, d])
-    # Three vertices for four members: a game would wait for d forever.
-    assert play_seated_round(trial_maker, group, [a, b, c, d]) == {a: 0, b: 1, c: 2}
-    assert d.trial_status == "exit"
-    assert d.sync_group_removal_reason("society") == "finished"
-    trial = a.current_trial
-    assert trial.round_seats() == {a.id: 0, b.id: 1, c.id: 2}
-    network = trial.round_network()
-    assert [v["vertex"] for v in network["vertices"]] == [0, 1, 2]
-    assert network["vertices"][1]["content"] == seated_node(0, 1).own_content
-    assert [0, 1] in network["edges"]
+def test_seated_graph_refuses_live_games():
+    with pytest.raises(TypeError, match="influence passes only along edges"):
+        seated_trial_maker(trial_class=LiveGameGraphTrial)
 
 
 class NeighbourGraphTrialMaker(GrowthQueryGraphTrialMaker):
