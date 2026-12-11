@@ -306,6 +306,57 @@ return to a place. Keep what a person carries with them, such as what they
 remember, in their own participant variables, and show it in the trial next
 to the place's content.
 
+.. _graph_chains_seated:
+
+The same people throughout
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Pass ``seats=Seats()`` and a ``sync_group_type`` to run the network with the
+same people throughout (see :ref:`concept_transmission_networks`). Each
+group that reaches the trial maker gets its own population, built from
+``network_structure``, which can also be a function of the group, so that
+the network fits whoever turned up:
+
+.. code-block:: python
+
+    def ring(group):
+        n = len(group.participants)
+        return {
+            "vertices": list(range(n)),
+            "edges": undirected_edges([(i, (i + 1) % n) for i in range(n)]),
+        }
+
+Each member holds a vertex,
+and every generation is a round: each member answers their vertex's node,
+and once the whole group has finished, every vertex grows at once. The
+trials, participants and chains are decided by the seats, so leave out
+``expected_trials_per_participant``, ``max_trials_per_participant``,
+``chains_per_participant``, ``trials_per_node`` and ``recruit_mode``.
+
+.. literalinclude:: ../../demos/features/graph_seated/experiment.py
+   :language: python
+   :pyobject: EstimateNode
+
+The node class must define ``content_without_responses``: what a node
+becomes when nobody answered it, because its member's trial ended on its
+time limit or nobody was seated at its vertex. Return ``self.own_content``
+when the content is a state that persists, such as an estimate, and a "no
+action" value, such as ``None``, when it is something done each round, such
+as a contribution. Either way the node is marked
+``output_without_responses``.
+
+A member who leaves the group takes their vertex with them: it leaves the
+network at the next generation, and its last node still reaches its
+neighbours. Use ``sync_group_late_after`` with
+``sync_group_late_action="leave_group"`` to remove members who stop
+answering. :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`
+runs at the start of every round, after the leavers' vertices have gone, and
+:meth:`~psynet.trial.graph.GraphChainTrialMaker.assign_seats` then chooses
+each member's vertex for the round. By default members keep their vertex,
+and members without one take the vacant vertices in order. A member it
+leaves out sits out the round. The ``features/graph_seated`` demo runs
+groups of three on a ring of four, so one vertex is always empty.
+
 .. _gibbs_participant_groups:
 
 Writing a Gibbs Sampling with People experiment

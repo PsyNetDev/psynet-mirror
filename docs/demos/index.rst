@@ -318,6 +318,11 @@ Chains
     live game, and each team's estimate passes to the next team down its
     chain and along its link. :doc:`/design/transmission_networks`.
 
+`features/graph_seated <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/graph_seated>`__
+    The same people throughout: groups of three each hold three vertices of
+    their own four-person ring for every round, and the empty vertex keeps
+    its estimate. :ref:`graph_chains_seated`.
+
 `experiments/create_and_rate/basic <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/create_and_rate/basic>`__
     Create and rate: participants describe a dog image, and others rate the
     descriptions or choose the best one. :doc:`/code/trials/create_and_rate`.

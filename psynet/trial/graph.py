@@ -27,17 +27,20 @@ growth poller (:meth:`GraphChainTrialMaker.prepare_to_grow`), which is what
 keeps a plan from racing with growth in participant requests.
 """
 
+from dataclasses import dataclass
 from typing import Callable, Literal, Optional, Sequence, Type, Union
 
 from dallinger import db
 from sqlalchemy import (
     Boolean,
     Column,
+    ForeignKey,
     Index,
     Integer,
     String,
     UniqueConstraint,
     and_,
+    false,
     func,
     or_,
     select,
@@ -45,8 +48,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import aliased
 
 from ..data import SQLBase, SQLMixin, register_table
+from ..db import forbid_commits
 from ..field import PythonObject
-from ..sync import LateAction
+from ..sync import LateAction, SyncGroupRound, _execute_advisory_xact_lock
 from ..utils import (
     NoArgumentProvided,
     get_logger,
@@ -54,6 +58,7 @@ from ..utils import (
     warn_from_caller,
 )
 from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from .main import _record_sync_group
 
 logger = get_logger()
 
@@ -69,6 +74,10 @@ class GraphChainPopulation(SQLBase, SQLMixin):
     optional ``"label"``, which several populations can share, for example
     the condition they belong to. ``structure`` is the structure at
     generation 0.
+
+    With :class:`Seats`, each sync group is one population, created when the
+    group first reaches the trial maker. ``sync_group_id`` records the group,
+    and ``generation`` is the generation its members are answering.
     """
 
     __tablename__ = "graph_chain_population"
@@ -78,6 +87,8 @@ class GraphChainPopulation(SQLBase, SQLMixin):
     number = Column(Integer)
     label = Column(String)
     structure = Column(PythonObject)
+    sync_group_id = Column(Integer, ForeignKey("sync_group.id"), index=True)
+    generation = Column(Integer)
 
     __table_args__ = (
         UniqueConstraint(
@@ -192,6 +203,20 @@ class GraphChainGeneration(SQLBase, SQLMixin):
             name="unique_graph_chain_generation",
         ),
     )
+
+
+@dataclass(frozen=True)
+class Seats:
+    """
+    Run a graph chain trial maker with the same people throughout.
+
+    Pass ``seats=Seats()`` to :class:`GraphChainTrialMaker`, together with
+    ``sync_group_type``. Each sync group then gets its own population, built
+    from ``network_structure`` when the group first reaches the trial maker,
+    and each member holds a vertex. Every generation is a round: each member
+    answers their vertex's node, and once the whole group has finished, every
+    vertex grows at once. See :ref:`graph_chains_seated`.
+    """
 
 
 def undirected_edges(pairs) -> list:
@@ -491,7 +516,7 @@ class GraphChainTrial(_SeedBundleMixin, ChainTrial):
         # make outgoing graph vertices growable. Keep this request-path fast by
         # checking only targets that depend on this finalized node's vertex and
         # degree; the scheduled poller remains the correctness backstop.
-        if not self.trial_maker:
+        if not self.trial_maker or self.trial_maker.seats is not None:
             return
         db.session.flush()
         network_ids = self.trial_maker.get_candidate_network_ids_after_finalized_node(
@@ -622,6 +647,7 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
     has_output = Column(Boolean, default=False, nullable=False)
     output_includes_failed_trial = Column(Boolean, default=False, nullable=False)
     made_from_failed_trial = Column(Boolean, default=False, nullable=False)
+    output_without_responses = Column(Boolean, default=False, nullable=False)
 
     @property
     def failure_cascade(self):
@@ -651,7 +677,7 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         for reader in readers:
             reader.made_from_failed_trial = True
 
-    def create_seed(self, experiment, participant):
+    def create_seed(self, experiment, participant, seated=False):
         """
         Return what this node produced, summarizing its trials only once.
 
@@ -659,15 +685,42 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         linked to all read this, so it is computed the first time any of them
         needs it and stored, and they all get the same output even when
         :meth:`summarize_trials` is random or expensive. Trials that fail
-        afterwards don't change it.
+        afterwards don't change it. With ``seated``, as with :class:`Seats`,
+        trials that ended on their time limit don't count, and a node with
+        no other trials gets :meth:`content_without_responses` instead.
         """
         if not self.has_output:
             db.session.refresh(self, with_for_update=True)
         if not self.has_output:
-            self.output = super().create_seed(experiment, participant)
+            trials = self.completed_and_processed_trials
+            if seated:
+                trials = [t for t in trials if not t.time_limit_reached]
+                if not trials:
+                    self.output = self.content_without_responses(experiment)
+                    self.output_without_responses = True
+            if not self.output_without_responses:
+                self.output = self.summarize_trials(trials, experiment, participant)
             self.has_output = True
             db.session.flush()
         return self.output
+
+    def content_without_responses(self, experiment):
+        """
+        Return this node's output when nobody answered it, with :class:`Seats`.
+
+        A seated node has no usable response when its member's trial ended
+        on its time limit, or when nobody was seated at its vertex. Node
+        classes used with :class:`Seats` must override this method, because
+        the right answer depends on what the content is:
+
+        - If it is a state that persists, such as an estimate or an opinion,
+          return ``self.own_content`` to keep it.
+        - If it is an action taken each round, such as a contribution or a
+          vote, return a "no action" value, such as ``None`` or ``0``.
+
+        Either way, the node is marked ``output_without_responses``.
+        """
+        raise NotImplementedError
 
     @property
     def population_label(self):
@@ -745,6 +798,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
         This is the structure at generation 0. To change it later, override
         :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`.
 
+        With ``seats``, pass one structure, or a function that takes the sync
+        group and returns one, which is called when the group first reaches
+        the trial maker.
+
     propagate_failure
         Deprecated and ignored. A trial that fails before its node's output
         is computed doesn't count, and the node waits for another response.
@@ -772,6 +829,16 @@ class GraphChainTrialMaker(ChainTrialMaker):
         :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`
         sees the whole previous generation. Defaults to ``False``, where each
         vertex grows as soon as its incoming neighbours are ready.
+
+    seats
+        Pass :class:`Seats` to run the network with the same people
+        throughout: each group of ``sync_group_type`` gets its own
+        population, each member holds a vertex, and every generation is a
+        round. The node class must then define
+        :meth:`~GraphChainNode.content_without_responses`. The seats decide
+        ``expected_trials_per_participant``, ``max_trials_per_participant``,
+        ``chains_per_participant``, ``trials_per_node`` and ``recruit_mode``,
+        so passing them raises an error. See :ref:`graph_chains_seated`.
     """
 
     def __init__(
@@ -781,12 +848,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
         node_class: Type[GraphChainNode],
         trial_class: Type[GraphChainTrial],
         network_structure,
-        chain_type: str,
-        expected_trials_per_participant: int | str,
-        max_trials_per_participant: Optional[int | str],
-        chains_per_participant: Optional[int],
-        # chains_per_experiment: Optional[int],
-        trials_per_node: int,
+        chain_type: str = "across",
+        expected_trials_per_participant: int | str = NoArgumentProvided,
+        max_trials_per_participant: Optional[int | str] = NoArgumentProvided,
+        chains_per_participant: Optional[int] = NoArgumentProvided,
+        trials_per_node: int = NoArgumentProvided,
         check_performance_at_end: bool,
         check_performance_every_trial: bool,
         recruit_mode: Optional[str] = None,
@@ -816,6 +882,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         sync_group_also_leave: Optional[Sequence[str]] = None,
         sync_group_waiting_message=None,
         sync_group_newcomer_max_wait: Optional[float] = None,
+        seats: Optional[Seats] = None,
     ):
         if chain_type == "within":
             raise NotImplementedError  # UNCLEAR TO ME HOW TO UNITE THE ON-DEMAND CREATION OF WITHIN CHAINS AND THE PRE-DFINED GRAPH NETWORK STRUCTURE
@@ -843,14 +910,64 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 "nodes made from it instead of remaking them.",
                 DeprecationWarning,
             )
+        per_participant = {
+            "expected_trials_per_participant": expected_trials_per_participant,
+            "max_trials_per_participant": max_trials_per_participant,
+            "chains_per_participant": chains_per_participant,
+            "trials_per_node": trials_per_node,
+        }
+        if seats is None:
+            missing = [k for k, v in per_participant.items() if v is NoArgumentProvided]
+            if missing:
+                raise TypeError(f"Trial maker {id_!r} needs {', '.join(missing)}.")
+            if callable(network_structure):
+                raise ValueError(
+                    f"Trial maker {id_!r}: network_structure can only be a "
+                    "function of the group with seats=Seats()."
+                )
+        else:
+            self._check_seated_settings(
+                id_,
+                node_class,
+                network_structure,
+                sync_group_type,
+                given=[
+                    *(
+                        k
+                        for k, v in per_participant.items()
+                        if v is not NoArgumentProvided
+                    ),
+                    *(["recruit_mode"] if recruit_mode is not None else []),
+                    *(
+                        ["balance_across_chains"]
+                        if balance_across_chains is not None
+                        else []
+                    ),
+                    *(
+                        ["allow_revisiting_networks_in_across_chains"]
+                        if allow_revisiting_networks_in_across_chains
+                        else []
+                    ),
+                ],
+            )
+            expected_trials_per_participant = n_generations
+            max_trials_per_participant = n_generations
+            chains_per_participant = None
+            trials_per_node = 1
+        self.seats = seats
         self.network_structure = network_structure
-        self.network_structures = (
-            list(network_structure)
-            if isinstance(network_structure, (list, tuple))
-            else [network_structure]
-        )
-        chains_per_experiment = sum(
-            len(structure["vertices"]) for structure in self.network_structures
+        if callable(network_structure):
+            self.network_structures = []
+        elif isinstance(network_structure, (list, tuple)):
+            self.network_structures = list(network_structure)
+        else:
+            self.network_structures = [network_structure]
+        chains_per_experiment = (
+            0
+            if seats is not None
+            else sum(
+                len(structure["vertices"]) for structure in self.network_structures
+            )
         )
         self.wait_for_previous_generation = wait_for_previous_generation
         self.stay_in_population = stay_in_population
@@ -892,6 +1009,41 @@ class GraphChainTrialMaker(ChainTrialMaker):
             sync_group_newcomer_max_wait=sync_group_newcomer_max_wait,
         )
 
+    @staticmethod
+    def _check_seated_settings(
+        id_, node_class, network_structure, sync_group_type, given
+    ):
+        if sync_group_type is None:
+            raise ValueError(
+                f"Trial maker {id_!r}: seats=Seats() needs sync_group_type, the "
+                "type of group whose members hold the vertices."
+            )
+        if given:
+            raise ValueError(
+                f"Trial maker {id_!r}: with seats=Seats(), the seats decide "
+                f"{', '.join(given)}; leave them out."
+            )
+        if isinstance(network_structure, (list, tuple)):
+            raise ValueError(
+                f"Trial maker {id_!r}: with seats=Seats(), each group is one "
+                "population, so pass one network structure, or a function "
+                "that returns one for a group, not a list."
+            )
+        if (
+            node_class.content_without_responses
+            is GraphChainNode.content_without_responses
+        ):
+            raise TypeError(
+                f"{node_class.__name__} is used with seats=Seats(), so it must "
+                "define content_without_responses(experiment): the node's "
+                "content when nobody answered this round, because its member "
+                "timed out or no member was seated.\n"
+                "- If the content is a state that persists, such as an estimate "
+                "or opinion, return self.own_content to keep it.\n"
+                "- If it is an action taken each round, such as a contribution "
+                'or vote, return a "no action" value, such as None or 0.'
+            )
+
     @property
     def n_generations(self):
         """How many generations take responses."""
@@ -903,7 +1055,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
     @property
     def n_populations(self) -> int:
-        """How many independent populations the trial maker runs."""
+        """How many independent populations the trial maker runs, or has started so far with :class:`Seats`."""
+        if self.seats is not None:
+            return GraphChainPopulation.query.filter_by(trial_maker_id=self.id).count()
         return len(self.network_structures)
 
     @property
@@ -934,35 +1088,44 @@ class GraphChainTrialMaker(ChainTrialMaker):
         return population
 
     def create_networks_across(self, experiment):
+        if self.seats is not None:
+            return
         if GraphChainVertex.query.filter_by(trial_maker_id=self.id).count() > 0:
             return
         for population, network_structure in enumerate(self.network_structures):
-            db.session.add(
-                GraphChainPopulation(
-                    trial_maker_id=self.id,
-                    number=population,
-                    label=network_structure.get("label"),
-                    structure=network_structure,
-                )
+            self._create_population(experiment, population, network_structure)
+
+    def _create_population(
+        self, experiment, number, network_structure, sync_group_id=None
+    ):
+        """Create a population's row, topology and chains at generation 0."""
+        population = GraphChainPopulation(
+            trial_maker_id=self.id,
+            number=number,
+            label=network_structure.get("label"),
+            structure=network_structure,
+            sync_group_id=sync_group_id,
+        )
+        db.session.add(population)
+        blocks = network_structure.get("blocks", dict())
+        groups = network_structure.get("participant_groups", dict())
+        self.create_graph_topology(network_structure, blocks, groups, number)
+        source_seeds = self.generate_source_seed_bundles(network_structure)
+        for vertex_id in network_structure["vertices"]:
+            start_node = self.node_class(
+                seed=source_seeds[vertex_id],
+                degree=0,
+                network=None,
+                experiment=experiment,
+                propagate_failure=self.propagate_failure,
+                vertex_id=vertex_id,
+                participant=None,
+                block=blocks.get(vertex_id, None),
+                participant_group=groups.get(vertex_id, None),
+                population=number,
             )
-            blocks = network_structure.get("blocks", dict())
-            groups = network_structure.get("participant_groups", dict())
-            self.create_graph_topology(network_structure, blocks, groups, population)
-            source_seeds = self.generate_source_seed_bundles(network_structure)
-            for vertex_id in network_structure["vertices"]:
-                start_node = self.node_class(
-                    seed=source_seeds[vertex_id],
-                    degree=0,
-                    network=None,
-                    experiment=experiment,
-                    propagate_failure=self.propagate_failure,
-                    vertex_id=vertex_id,
-                    participant=None,
-                    block=blocks.get(vertex_id, None),
-                    participant_group=groups.get(vertex_id, None),
-                    population=population,
-                )
-                self.create_graph_network(experiment, start_node)
+            self.create_graph_network(experiment, start_node)
+        return population
 
     def create_graph_network(
         self,
@@ -1142,7 +1305,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
         as any of the population's vertices is ready to start the
         generation, when others may still be finishing the previous one; set
         ``wait_for_previous_generation=True`` to call it only once the
-        population's whole previous generation has finished.
+        population's whole previous generation has finished. With
+        :class:`Seats`, it is called at the start of each round, once the
+        whole group has finished the previous one, after the vertices of
+        members who left have been removed.
 
         Changes take effect as follows:
 
@@ -1202,6 +1368,58 @@ class GraphChainTrialMaker(ChainTrialMaker):
         """
         return None
 
+    def assign_seats(
+        self, experiment, population, generation: int, members: list, previous: dict
+    ) -> dict:
+        """
+        Choose which vertex each member answers in a round, with :class:`Seats`.
+
+        PsyNet calls this at the start of every round, after the round's
+        network structure is fixed, so it sees any vertices that
+        :meth:`plan_generation` added or that leavers took with them. By
+        default, members keep their vertex, and members without one take the
+        vacant vertices in order. A member left out of the result sits out
+        the round, and a vertex nobody holds gets its node's
+        :meth:`~GraphChainNode.content_without_responses`.
+
+        Parameters
+        ----------
+        experiment :
+            The experiment object.
+
+        population :
+            The group's :class:`GraphChainPopulation`.
+
+        generation :
+            The generation the round answers.
+
+        members :
+            The group's members taking part in the round, ordered by ID.
+
+        previous :
+            The previous round's vertices, by participant ID, for the members
+            and vertices still there.
+
+        Returns
+        -------
+        dict
+            The vertex ID each seated member answers, by participant ID.
+            Several members can share a vertex.
+        """
+        seats = dict(previous)
+        taken = set(seats.values())
+        vacant = [
+            vertex_id
+            for vertex_id in self.get_network_structure(generation, population)[
+                "vertices"
+            ]
+            if vertex_id not in taken
+        ]
+        for member in members:
+            if member.id not in seats and vacant:
+                seats[member.id] = vacant.pop(0)
+        return seats
+
     @property
     def plans_generations(self) -> bool:
         """Whether generations wait to be planned before they start."""
@@ -1211,7 +1429,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
     def prepare_to_grow(self, experiment):
         """Plan each population's next generation when it is due, then start any added vertices that are ready."""
-        if not self.plans_generations:
+        if not self.plans_generations or self.seats is not None:
             return
         for population in self.populations:
             generation = self._next_unplanned_generation(population.number)
@@ -1459,44 +1677,205 @@ class GraphChainTrialMaker(ChainTrialMaker):
             .all()
         )
         for vertex in ready_vertices:
-            generation = vertex.first_generation
-            sources = _get_incoming_nodes(
-                self.id, vertex.population, vertex.vertex_id, generation
+            self._start_vertex(experiment, vertex)
+
+    def _start_vertex(self, experiment, vertex):
+        """Create the network of an added vertex, from its incoming neighbours' nodes."""
+        generation = vertex.first_generation
+        sources = _get_incoming_nodes(
+            self.id, vertex.population, vertex.vertex_id, generation
+        )
+        seed = self._seed_bundle(
+            vertex.vertex_id, vertex.seed, sources, experiment, participant=None
+        )
+        start_node = self.node_class(
+            seed=seed,
+            degree=generation,
+            network=None,
+            experiment=experiment,
+            propagate_failure=self.propagate_failure,
+            vertex_id=vertex.vertex_id,
+            participant=None,
+            block=vertex.block,
+            participant_group=vertex.participant_group,
+            population=vertex.population,
+        )
+        start_node.made_from_failed_trial = any(
+            source.output_includes_failed_trial for source in sources
+        )
+        self.create_graph_network(
+            experiment,
+            start_node,
+            target_n_nodes=(
+                self.n_generations
+                if vertex.last_generation is None
+                else vertex.last_generation
+            ),
+        )
+        logger.info(
+            "Trial maker %r started vertex %i of population %i at generation %i.",
+            self.id,
+            vertex.vertex_id,
+            vertex.population,
+            generation,
+        )
+
+    def _try_to_prepare_trial_group(self, group, participants):
+        """With :class:`Seats`, end the group's last round and start its next one."""
+        if self.seats is None:
+            return super()._try_to_prepare_trial_group(group, participants)
+        from ..experiment import get_experiment
+
+        experiment = get_experiment()
+        with forbid_commits(f"{type(self).__name__} seated round"):
+            population = (
+                GraphChainPopulation.query.filter_by(
+                    trial_maker_id=self.id, sync_group_id=group.id
+                )
+                .with_for_update()
+                .one_or_none()
             )
-            seed = self._seed_bundle(
-                vertex.vertex_id, vertex.seed, sources, experiment, participant=None
+            if population is None:
+                population = self._create_group_population(experiment, group)
+        self._init_released_members(group, participants, experiment)
+        self._close_group_rounds(group)
+        members = sorted(participants, key=lambda p: p.id)
+        with forbid_commits(f"{type(self).__name__} seated round"):
+            self._start_seated_round(experiment, group, population, members)
+        self._start_group_round(group, members)
+
+    def _create_group_population(self, experiment, group):
+        """Create the population of a group reaching the trial maker for the first time."""
+        _execute_advisory_xact_lock(
+            db.session, f"graph_chain_population:{self.id}", wait=True
+        )
+        last = db.session.scalar(
+            select(func.max(GraphChainPopulation.number)).where(
+                GraphChainPopulation.trial_maker_id == self.id
             )
-            start_node = self.node_class(
-                seed=seed,
-                degree=generation,
-                network=None,
+        )
+        structure = self.network_structure
+        if callable(structure):
+            structure = structure(group)
+        population = self._create_population(
+            experiment,
+            0 if last is None else last + 1,
+            structure,
+            sync_group_id=group.id,
+        )
+        db.session.flush()
+        return population
+
+    def _start_seated_round(self, experiment, group, population, members):
+        """Grow the population past the round just finished, if any, then seat the members for the next one."""
+        if population.generation is None:
+            population.generation = 0
+            previous = {}
+        else:
+            previous = self._previous_seats(group)
+            self._end_seated_generation(
+                experiment, population, {m.id for m in members}, previous
+            )
+            population.generation += 1
+        generation = population.generation
+        if generation >= self.n_generations:
+            for member in members:
+                member.current_trial, member.trial_status = None, "exit"
+            return
+
+        heads = {
+            network.vertex_id: network.head
+            for network in self.network_class.query.filter_by(
+                trial_maker_id=self.id, population=population.number, failed=False
+            )
+            if network.head is not None
+            and network.head.degree == generation
+            and network.target_n_nodes > generation
+        }
+        member_ids = {m.id for m in members}
+        previous = {
+            pid: vertex_id
+            for pid, vertex_id in previous.items()
+            if pid in member_ids and vertex_id in heads
+        }
+        seats = self.assign_seats(experiment, population, generation, members, previous)
+        unknown = {v for v in seats.values() if v not in heads} | (
+            set(seats) - member_ids
+        )
+        if unknown:
+            raise ValueError(
+                f"{type(self).__name__}.assign_seats returned {seats!r}, which "
+                f"names members or vertices not in round {generation}: "
+                f"{sorted(unknown)}."
+            )
+        for member in members:
+            if member.id not in seats:
+                member.current_trial, member.trial_status = None, "wait"
+                continue
+            trial = self._create_trial(
+                node=heads[seats[member.id]],
+                participant=member,
                 experiment=experiment,
-                propagate_failure=self.propagate_failure,
-                vertex_id=vertex.vertex_id,
-                participant=None,
-                block=vertex.block,
-                participant_group=vertex.participant_group,
-                population=vertex.population,
+                trial_class=self.trial_class,
             )
-            start_node.made_from_failed_trial = any(
-                source.output_includes_failed_trial for source in sources
+            _record_sync_group(trial, member, group)
+            member.current_trial, member.trial_status = trial, "available"
+
+    def _previous_seats(self, group):
+        """Return the vertex each member answered in the group's last round, by participant ID."""
+        last_round = (
+            SyncGroupRound.query.filter_by(
+                sync_group_id=group.id, trial_maker_id=self.id
             )
-            self.create_graph_network(
-                experiment,
-                start_node,
-                target_n_nodes=(
-                    self.n_generations
-                    if vertex.last_generation is None
-                    else vertex.last_generation
-                ),
+            .order_by(SyncGroupRound.number.desc())
+            .first()
+        )
+        if last_round is None:
+            return {}
+        return {
+            trial.participant_id: trial.node.vertex_id for trial in last_round.trials
+        }
+
+    def _end_seated_generation(self, experiment, population, member_ids, previous):
+        """Fix the next generation's structure, then grow every vertex of the population into it."""
+        generation = population.generation + 1
+        if generation < self.n_generations:
+            # A vertex leaves with the last of its members.
+            leavers = sorted(
+                set(previous.values())
+                - {v for pid, v in previous.items() if pid in member_ids}
             )
-            logger.info(
-                "Trial maker %r started vertex %i of population %i at generation %i.",
-                self.id,
-                vertex.vertex_id,
-                vertex.population,
-                generation,
+            self._apply_network_structure_change(
+                population.number, generation, {"remove_vertices": leavers}
             )
+            change = self.plan_generation(experiment, population, generation) or {}
+            self._apply_network_structure_change(population.number, generation, change)
+            if leavers:
+                change = {
+                    **change,
+                    "remove_vertices": leavers
+                    + list(change.get("remove_vertices", [])),
+                }
+            db.session.add(
+                GraphChainGeneration(
+                    trial_maker_id=self.id,
+                    population=population.number,
+                    generation=generation,
+                    change=change,
+                )
+            )
+        for network in self.network_class.query.filter_by(
+            trial_maker_id=self.id, population=population.number, failed=False
+        ):
+            head = network.head
+            if head.degree == generation - 1 and network.target_n_nodes >= generation:
+                self.grow_network(network, experiment, check_readiness=False)
+        for vertex in self._vertices_without_networks().filter(
+            GraphChainVertex.population == population.number,
+            GraphChainVertex.first_generation == generation,
+        ):
+            self._start_vertex(experiment, vertex)
+        db.session.flush()
 
     def _n_answers_still_required(self):
         n_answers = super()._n_answers_still_required()
@@ -1575,15 +1954,14 @@ class GraphChainTrialMaker(ChainTrialMaker):
     def create_seed_bundle(self, head, experiment, participant):
         return self._seed_bundle(
             head.network.vertex_id,
-            head.create_seed(experiment, participant),
+            head.create_seed(experiment, participant, seated=self.seats is not None),
             head.get_incoming_nodes(),
             experiment,
             participant,
         )
 
-    @staticmethod
     def _seed_bundle(
-        vertex_id, center_content, incoming_nodes, experiment, participant
+        self, vertex_id, center_content, incoming_nodes, experiment, participant
     ):
         return [
             {
@@ -1595,7 +1973,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
             {
                 "vertex_id": p.network.vertex_id,
                 "node_id": p.id,
-                "content": p.create_seed(experiment, participant),
+                "content": p.create_seed(
+                    experiment, participant, seated=self.seats is not None
+                ),
                 "is_center": False,
             }
             for p in incoming_nodes
@@ -1665,7 +2045,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
             .correlate(network_cls, node_cls)
             .exists(),
         ]
-        if self.plans_generations:
+        if self.seats is not None:
+            # Seated populations grow only when their group finishes a round.
+            conditions.append(false())
+        elif self.plans_generations:
             # The final generation takes no trials, so it isn't planned.
             conditions.append(
                 or_(

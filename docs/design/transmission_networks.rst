@@ -20,8 +20,9 @@ chains.
 In PsyNet you build one with a graph chain trial maker (:ref:`graph_chains`).
 The demos include examples (see :doc:`/demos/index`): ``graph`` (a lattice),
 ``graph_network_changes`` (a grid that grows and shrinks on a schedule),
-``graph_turnover`` (chains that end and are replaced) and
-``graph_live_game`` (teams that answer each node by playing a live game).
+``graph_turnover`` (chains that end and are replaced),
+``graph_live_game`` (teams that answer each node by playing a live game) and
+``graph_seated`` (the same people throughout, one vertex each).
 
 From chains to networks
 -----------------------
@@ -93,13 +94,16 @@ Each possibility comes with a further choice:
   responses**, which the rule combines, for example by averaging. Several
   people answering one node independently are like a committee whose members
   vote. For a committee that deliberates, see `Groups and live games`_.
-- With the same people throughout, a member who misses a round keeps their
-  chain's state, and the node records that nobody answered it. A member who
-  leaves the group takes their chain with them: it leaves the network, and
-  its last response still reaches the chains it was linked to. Instead, you
-  can let a **newcomer take over** the leaver's chain, or retire members after
-  a fixed number of rounds so that the group's culture outlives its founders,
-  as in the ``microsociety`` demo (see :ref:`design-rounds-society`).
+- With the same people throughout, you decide what a round without a
+  response means for a chain, and the node records that nobody answered it.
+  When the content is a state, such as an opinion, the member keeps it; when
+  it is something done each round, such as a contribution, the round records
+  that nothing was done. A member who leaves the group takes their chain with
+  them: it leaves the network, and its last response still reaches the
+  chains it was linked to. Letting a **newcomer take over** the leaver's
+  chain, or retiring members after a fixed number of rounds so that the
+  group's culture outlives its founders, as in the ``microsociety`` demo (see
+  :ref:`design-rounds-society`), is planned.
 
 To change who learns from whom with the same people throughout, rewire the
 links. Moving people between chains is for designs in which a chain stands

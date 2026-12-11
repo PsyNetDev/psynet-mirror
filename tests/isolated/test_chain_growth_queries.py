@@ -19,11 +19,14 @@ from psynet.trial.create_and_rate import (
 )
 from psynet.trial.graph import (
     GraphChainEdge,
+    GraphChainGeneration,
     GraphChainNetwork,
     GraphChainNode,
     GraphChainTrial,
     GraphChainTrialMaker,
     GraphChainVertex,
+    Seats,
+    undirected_edges,
 )
 from psynet.trial.main import TrialNode
 from psynet.trial.static import StaticNetwork, StaticNode, StaticTrial, StaticTrialMaker
@@ -2001,3 +2004,101 @@ def test_nodes_on_deploy_marks_nodes_and_queues_only_pending_async_work(
         )
     )
     assert complete == {node_id: True for node_id in ids}
+
+
+class SeatedGraphNode(GrowthQueryGraphNode):
+    def content_without_responses(self, experiment):
+        return "kept"
+
+
+class SeatedGraphTrialMaker(GrowthQueryGraphTrialMaker):
+    def plan_generation(self, experiment, population, generation):
+        if generation == 2:
+            return {"add_vertices": [9], "add_edges": [{"origin": 0, "target": 9}]}
+
+
+def test_seated_graph_needs_content_without_responses():
+    with pytest.raises(TypeError, match="content_without_responses"):
+        GraphChainTrialMaker(
+            id_="seated",
+            node_class=GrowthQueryGraphNode,
+            trial_class=GrowthQueryGraphTrial,
+            network_structure={"vertices": [0], "edges": []},
+            check_performance_at_end=False,
+            check_performance_every_trial=False,
+            n_generations=2,
+            sync_group_type="society",
+            seats=Seats(),
+        )
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_seated_graph_rounds(db_session):
+    experiment = get_experiment()
+    trial_maker = SeatedGraphTrialMaker(
+        id_="seated",
+        node_class=SeatedGraphNode,
+        trial_class=GrowthQueryGraphTrial,
+        # A ring with one vertex per member of the group.
+        network_structure=lambda group: {
+            "vertices": list(range(len(group.participants))),
+            "edges": undirected_edges([(0, 1), (1, 2), (2, 0)]),
+        },
+        check_performance_at_end=False,
+        check_performance_every_trial=False,
+        n_generations=3,
+        sync_group_type="society",
+        seats=Seats(),
+    )
+    a, b, c = [new_participant() for _ in range(3)]
+    group = SimpleSyncGroup(group_type="society", initial_group_size=3)
+    db.session.add(group)
+    for member in [a, b, c]:
+        group.add_participant(member)
+    db.session.flush()
+    population = trial_maker._create_group_population(experiment, group)
+
+    def play(members, timed_out=()):
+        """Release the members from the barrier, then answer their trials."""
+        trial_maker._start_seated_round(experiment, group, population, members)
+        trial_maker._start_group_round(group, members)
+        seats = {}
+        for member in members:
+            trial = member.current_trial
+            if trial is not None:
+                trial.answer = member.id
+                trial.complete = trial.finalized = True
+                trial.time_limit_reached = member in timed_out
+                seats[member] = trial.node.vertex_id
+        db.session.flush()
+        return seats
+
+    def node(generation, vertex_id):
+        return SeatedGraphNode.query.filter_by(
+            degree=generation, vertex_id=vertex_id
+        ).one()
+
+    assert play([a, b, c], timed_out=[b]) == {a: 0, b: 1, c: 2}
+    assert play([a, b, c]) == {a: 0, b: 1, c: 2}
+    # b's time-out counts as no response, so vertex 1 kept its content.
+    assert node(0, 1).output_without_responses
+    assert node(1, 1).own_content == "kept"
+    assert node(1, 0).own_content == a.id
+
+    # b has left: vertex 1 leaves with them, and the plan adds vertex 9.
+    assert play([a, c]) == {a: 0, c: 2}
+    assert node(2, 1).network.target_n_nodes == 2
+    (generation,) = GraphChainGeneration.query.filter_by(
+        trial_maker_id="seated", generation=2
+    )
+    assert generation.change["remove_vertices"] == [1]
+    assert node(2, 9).incoming_contents == {0: a.id}
+
+    assert play([a, c]) == {}
+    assert a.trial_status == c.trial_status == "exit"
+    # Nobody held vertex 9, so its final node keeps its content.
+    assert node(3, 9).own_content == "kept"
+    assert node(3, 0).own_content == a.id
