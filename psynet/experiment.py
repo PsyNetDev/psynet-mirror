@@ -17,7 +17,7 @@ import zipfile
 from collections import Counter, OrderedDict
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
-from functools import cache, partial
+from functools import cache, lru_cache, partial
 from importlib import resources
 from os.path import abspath, dirname, exists
 from os.path import join as join_path
@@ -368,6 +368,7 @@ _PARTICIPANT_ACTIVITY_REDIS_KEY = "psynet:last_participant_activity"
 _BARRIER_WORK_REDIS_KEY = "psynet:clock_feature:barriers"
 _FAST_FINALIZE_REDIS_KEY = "psynet:fast_finalize"
 _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS = 10.0
+_PARTICIPANT_ACTIVITY_WRITE_TIMEOUT_SECONDS = 0.1
 _CLOCK_IDLE_THRESHOLD_SECONDS = 300.0
 _CLOCK_IDLE_POLL_INTERVAL_SECONDS = 30.0
 _CLOCK_FEATURE_PROBE_INTERVAL_SECONDS = 2.0
@@ -451,21 +452,49 @@ def _is_participant_activity_path(path):
     )
 
 
+@lru_cache(maxsize=1)
+def _activity_redis_client(shared_client):
+    """Keep optional activity writes out of Dallinger's waiting connection pool."""
+    from redis import ConnectionPool, Redis
+    from redis.backoff import NoBackoff
+    from redis.retry import Retry
+
+    shared_pool = shared_client.connection_pool
+    options = {
+        **shared_pool.connection_kwargs,
+        "socket_connect_timeout": _PARTICIPANT_ACTIVITY_WRITE_TIMEOUT_SECONDS,
+        "socket_timeout": _PARTICIPANT_ACTIVITY_WRITE_TIMEOUT_SECONDS,
+        "retry": Retry(NoBackoff(), 0),
+    }
+    return Redis.from_pool(
+        ConnectionPool(
+            connection_class=shared_pool.connection_class, max_connections=1, **options
+        )
+    )
+
+
 def _record_participant_activity(force=False):
     """Record a throttled last-activity wall-clock timestamp in Redis."""
-    if _clock_throttle("activity", _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS, force):
-        _clock_redis_set(
-            _PARTICIPANT_ACTIVITY_REDIS_KEY,
-            str(time.time()),
-            "participant activity timestamp",
+    if not _clock_throttle(
+        "activity", _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS, force
+    ):
+        return
+    try:
+        _activity_redis_client(db.redis_conn).set(
+            _PARTICIPANT_ACTIVITY_REDIS_KEY, str(time.time())
+        )
+    except Exception:
+        logger.warning(
+            "Could not write participant activity timestamp in Redis.", exc_info=True
         )
 
 
 def _has_running_live_games():
     """Return True if any LiveGame or listed RealtimeGame session is currently running.
 
-    Live-game frames bypass ``Experiment.handle_websocket_message``, so instead
-    of Redis I/O per frame the clock stays active while a session is running.
+    Live-game frames bypass ``Experiment.handle_websocket_message``. Check the
+    same Redis set the runner reads: a stale PostgreSQL row may still say
+    ``running`` after the runner has no session to play.
     """
     global _running_live_games
     from .live_game import live_game_classes
@@ -473,14 +502,14 @@ def _has_running_live_games():
     if not (getattr(get_experiment(), "realtime_games", None) or live_game_classes()):
         return False
     if _clock_throttle("live_games", _CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS):
-        from dallinger.models import RealtimeSession
+        from dallinger.realtime.store import running_sessions
 
-        with transaction(commit=False):
-            _running_live_games = (
-                db.session.query(RealtimeSession.id)
-                .filter(RealtimeSession.status == "running")
-                .first()
-                is not None
+        try:
+            _running_live_games = bool(running_sessions())
+        except Exception:
+            _running_live_games = True
+            logger.warning(
+                "Could not read running game sessions from Redis.", exc_info=True
             )
     return _running_live_games
 

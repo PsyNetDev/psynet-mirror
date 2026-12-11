@@ -3,7 +3,12 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
+from dallinger import db, redis_utils
 from dallinger.experiment import EXPERIMENT_TASK_REGISTRATIONS
+from dallinger.models import RealtimeSession
+from dallinger.realtime import store
+from flask import Flask
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from psynet.experiment import (
     _CLOCK_FEATURE_IDLE_PROBE_INTERVAL_SECONDS,
@@ -89,6 +94,7 @@ def reset_clock_state():
 def fake_redis(monkeypatch):
     redis = _FakeRedis()
     monkeypatch.setattr("psynet.experiment.db.redis_conn", redis)
+    monkeypatch.setattr("psynet.experiment._activity_redis_client", lambda _: redis)
     return redis
 
 
@@ -332,6 +338,28 @@ def test_activity_writes_are_throttled_and_rate_limited_during_outages(
     assert float(fake_redis.store[_PARTICIPANT_ACTIVITY_REDIS_KEY]) == clock.wall
 
 
+def test_asset_request_records_activity_without_a_shared_pool_connection(monkeypatch):
+    observer = db.redis_conn
+    observer.delete(_PARTICIPANT_ACTIVITY_REDIS_KEY)
+    monkeypatch.setattr(redis_utils, "MAX_CONNECTIONS", 1)
+    monkeypatch.setattr(redis_utils, "CONNECTION_TIMEOUT_SECS", 0)
+    app = Flask(__name__)
+    app.before_request(Experiment.before_request)
+    app.add_url_rule("/asset/<token>", "asset", lambda token: "asset")
+
+    with redis_utils.connect_to_redis() as shared:
+        monkeypatch.setattr(db, "redis_conn", shared)
+        pool = shared.connection_pool
+        held = pool.get_connection()
+        try:
+            response = app.test_client().get("/asset/test")
+            assert response.get_data() == b"asset"
+            assert observer.get(_PARTICIPANT_ACTIVITY_REDIS_KEY) is not None
+        finally:
+            pool.release(held)
+            observer.delete(_PARTICIPANT_ACTIVITY_REDIS_KEY)
+
+
 def test_participant_websocket_frames_record_activity(fake_redis, monkeypatch):
     exp = _make_experiment(Timeline(InfoPage("hello", time_estimate=1)))
     exp._websocket_message_handlers = {}
@@ -392,29 +420,40 @@ def test_idle_backoff_upgrade_seed_barrier_cadence_and_fail_open(
     assert _should_run_clock_poller("poller") is True
 
 
-def test_running_realtime_game_keeps_clock_active(fake_redis, clock, monkeypatch):
-    _set_last_activity(fake_redis, clock.wall - _CLOCK_IDLE_THRESHOLD_SECONDS - 60.0)
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+def test_only_sessions_known_to_the_runner_keep_clock_active(
+    db_session, clock, monkeypatch
+):
     exp = _use_experiment(monkeypatch, Timeline(InfoPage("hello", time_estimate=1)))
     exp.realtime_games = [object()]
-    monkeypatch.setattr("psynet.live_game.live_game_classes", lambda: [])
-    monkeypatch.setattr("psynet.experiment.transaction", lambda *a, **kw: nullcontext())
-    running = [True]
-
-    class _FakeQuery:
-        def filter(self, *a, **kw):
-            return self
-
-        def first(self):
-            return (1,) if running[0] else None
-
-    monkeypatch.setattr(
-        "psynet.experiment.db.session", SimpleNamespace(query=lambda *a: _FakeQuery())
+    db.redis_conn.set(
+        _PARTICIPANT_ACTIVITY_REDIS_KEY,
+        str(clock.wall - _CLOCK_IDLE_THRESHOLD_SECONDS - 60),
     )
-    assert _is_clock_idle() is False
-    running[0] = False
-    assert _is_clock_idle() is False
-    clock.advance(_CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS)
-    assert _is_clock_idle() is True
+    session = RealtimeSession(game_type="pick", members=[1], status="running")
+    db_session.add(session)
+    db_session.flush()
+    session_id = session.id
+    db_session.commit()
+    store.redis_conn.sadd(store.RUNNING, session_id)
+    try:
+        assert not _is_clock_idle()
+        store.redis_conn.srem(store.RUNNING, session_id)
+        assert not _is_clock_idle()  # The previous answer is still cached.
+        clock.advance(_CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS)
+        assert _is_clock_idle()  # The stale PostgreSQL row is still running.
+
+        def unavailable():
+            raise RedisConnectionError("runner state unavailable")
+
+        monkeypatch.setattr(store, "running_sessions", unavailable)
+        clock.advance(_CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS)
+        assert not _is_clock_idle()
+    finally:
+        store.redis_conn.srem(store.RUNNING, session_id)
+        db.redis_conn.delete(_PARTICIPANT_ACTIVITY_REDIS_KEY)
 
 
 @pytest.mark.parametrize(
