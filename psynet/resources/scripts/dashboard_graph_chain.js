@@ -13,6 +13,7 @@
         failed: { label: "Failed", color: "#dc3545", text: "#fff" },
     };
     const REFRESH_MS = 5000;
+    const FINAL_TEXT = "The chains end here: each vertex has its final node, which takes no trials.";
 
     const config = window.graphChainDashboard;
     const slider = document.getElementById("graph-chain-generation");
@@ -75,6 +76,8 @@
     function syncElements() {
         // Positions are computed over every vertex and edge of every
         // generation, so moving through generations doesn't move vertices.
+        const edgeIds = new Set(data.edges.map(edgeId));
+        cy.edges().filter((edge) => !edgeIds.has(edge.id())).remove();
         const missing = [];
         data.vertices.forEach((vertex) => {
             if (cy.getElementById(`v${vertex.id}`).empty()) {
@@ -195,14 +198,14 @@
                 element.toggleClass("removed", removed);
                 element.removeClass("both merged");
                 if (visible) {
-                    shown.set(`${edge.origin}-${edge.target}`, { element, state: `${added}-${removed}` });
+                    shown.set(`${edge.origin}:${edge.target}`, { edge, element, state: `${added}-${removed}` });
                 }
             });
             // Draw a pair of opposite edges in the same state as one line
             // with an arrow at each end.
-            shown.forEach((edge, key) => {
-                const [origin, target] = key.split("-").map(Number);
-                const reverse = shown.get(`${target}-${origin}`);
+            shown.forEach((edge) => {
+                const { origin, target } = edge.edge;
+                const reverse = shown.get(`${target}:${origin}`);
                 if (origin < target && reverse && reverse.state === edge.state) {
                     edge.element.addClass("both");
                     reverse.element.addClass("merged");
@@ -221,15 +224,17 @@
         }
         const change = data.generations[g];
         if (change === undefined) {
-            element.textContent = data.plans_generations
-                ? "The changes for this generation haven't been decided yet. plan_generation decides them when the generation is about to start."
-                : "No changes at this generation.";
+            if (data.plans_generations) {
+                element.textContent =
+                    "The changes for this generation haven't been decided yet. plan_generation decides them when the generation is about to start.";
+            } else {
+                element.textContent = isFinalGeneration(g) ? FINAL_TEXT : "No changes at this generation.";
+            }
             return;
         }
         const edges = (list) => list.map(([o, t]) => `${o}→${t}`).join(", ");
         // Edges out of an added vertex apply only once it has a node to send.
-        const startsLater = ([o, t]) =>
-            data.edges.some((e) => e.origin === o && e.target === t && e.first_generation > g);
+        const startsLater = ([o]) => change.add_vertices.includes(o);
         const addedNow = change.add_edges.filter((e) => !startsLater(e));
         const addedLater = change.add_edges.filter(startsLater);
         const vertices = (list) => `${list.length === 1 ? "vertex" : "vertices"} ${list.join(", ")}`;
@@ -242,7 +247,7 @@
         if (parts.length) {
             element.textContent = `Changes at this generation: ${parts.join("; ")}.`;
         } else if (isFinalGeneration(g)) {
-            element.textContent = "The chains end here: each vertex has its final node, which takes no trials.";
+            element.textContent = FINAL_TEXT;
         } else {
             element.textContent = "No changes at this generation.";
         }
@@ -279,11 +284,11 @@
         }
         const vertex = data.vertices.find((v) => v.id === selectedVertex);
         const node = nodeAt(selectedVertex, generation);
-        const status = STATUS[vertex ? statusAt(vertex, generation) : "future"];
+        const inNetwork = vertex && appliesAt(vertex, generation);
         const rows = [
             ["Vertex", selectedVertex],
             ["Generation", generation],
-            ["Status", status.label],
+            ["Status", inNetwork ? STATUS[statusAt(vertex, generation)].label : "Not in the network"],
         ];
         if (node && node.target_n_trials !== null && node.status !== "final") {
             rows.push(["Trials", `${node.n_completed_trials} of ${node.target_n_trials} done, ${node.n_pending_trials} in progress`]);
@@ -307,7 +312,7 @@
             html += `<h3 class="h6">Trials of node ${node.id}</h3><table class="table table-sm">`;
             html += "<tr><th>Trial</th><th>Participant</th><th>Status</th><th>Answer</th></tr>";
             node.trials.forEach((trial) => {
-                const cells = [trial.id, trial.participant_id, trial.status, trial.answer === null ? "" : trial.answer];
+                const cells = [trial.id, trial.participant_id ?? "", trial.status, trial.answer ?? ""];
                 html += `<tr>${cells.map((c) => `<td>${escapeHtml(c)}</td>`).join("")}</tr>`;
             });
             html += "</table>";
@@ -375,13 +380,23 @@
         render();
     }
 
+    let refreshing = false;
+
     async function refresh() {
-        if (!liveSwitch.checked) {
+        if (!liveSwitch.checked || refreshing) {
             return;
         }
-        const response = await fetch(config.dataUrl, { credentials: "same-origin" });
-        if (response.ok) {
-            setData(await response.json());
+        refreshing = true;
+        try {
+            const response = await fetch(config.dataUrl, { credentials: "same-origin" });
+            // An expired login redirects to the login page instead of returning JSON.
+            if (response.ok && (response.headers.get("content-type") || "").includes("application/json")) {
+                setData(await response.json());
+            }
+        } catch (error) {
+            console.warn("Could not refresh the graph chain dashboard.", error);
+        } finally {
+            refreshing = false;
         }
     }
 

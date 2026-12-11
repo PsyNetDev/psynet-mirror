@@ -5713,7 +5713,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @dashboard.route("/trial_maker/data")
     @login_required
     def dashboard_trial_maker_data():  # noqa F811
-        return jsonify(_dashboard_trial_maker().dashboard_data())
+        trial_maker = _dashboard_trial_maker()
+        try:
+            data = trial_maker.dashboard_data()
+        except NotImplementedError:
+            flask.abort(404, f"{trial_maker.id!r} has no dashboard data.")
+        return jsonify(data)
 
     @dashboard_tab("Sync groups")
     @classmethod

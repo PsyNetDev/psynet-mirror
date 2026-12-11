@@ -249,7 +249,7 @@ its content and trials, and, if it is waiting, which incoming vertices it is
 waiting for, or whether ``plan_generation`` still has to decide the next
 generation's changes. The table
 under the graph shows every vertex at every generation, so a stalled vertex
-shows up as a row that stops changing. Override ``dashboard_summary`` on the
+shows up as a row that stops changing. Override :meth:`~psynet.trial.graph.GraphChainNode.dashboard_summary` on the
 node class to change how a node's content is described there. Other trial
 makers can add a page of their own in the same way by setting
 :attr:`~psynet.trial.main.TrialMaker.dashboard_page_title` and implementing

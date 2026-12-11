@@ -1171,6 +1171,18 @@ def test_graph_dashboard_data_explains_waiting(db_session, participant):
     assert data["generations"][1]["add_vertices"] == [3]
     assert data["max_generation"] == 1
 
+    failed_id = nodes[1, 1]["id"]
+    trial_maker.get_nodes(1)[1].fail("test")
+    poll_growth(trial_maker)
+    shown = [
+        n
+        for n in graph_chain_dashboard_data(trial_maker)["nodes"]
+        if (n["vertex_id"], n["generation"]) == (1, 1)
+    ]
+    assert len(shown) == 1
+    assert shown[0]["id"] != failed_id
+    assert shown[0]["status"] == "collecting"
+
 
 @pytest.mark.parametrize(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True

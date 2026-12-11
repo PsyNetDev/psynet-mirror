@@ -31,7 +31,7 @@ def render_graph_chain_page(trial_maker):
     """Render the page, embedding its first data so that it draws without waiting."""
     return render_template(
         TEMPLATE_NAME,
-        title=f"Graph: {trial_maker.id}",
+        title=f"{trial_maker.dashboard_page_title}: {trial_maker.id}",
         trial_maker_id=trial_maker.id,
         data=graph_chain_dashboard_data(trial_maker),
     )
@@ -132,12 +132,24 @@ def _node_states(trial_maker):
         .where(network_cls.trial_maker_id == trial_maker.id)
         .order_by(node_cls.degree, network_cls.vertex_id)
     ).all()
+    if not rows:
+        return []
     nodes = _by_id(node_cls, [row[0] for row in rows])
     networks = _by_id(network_cls, {row[1] for row in rows})
     trials = _trials_by_node(trial_maker.trial_class, nodes)
 
+    # A failed node's replacement has the same vertex and generation; show
+    # the live node, or else the latest failed one.
+    shown = {}
+    for row in rows:
+        node, network = nodes[row[0]], networks[row[1]]
+        key = (network.vertex_id, node.degree)
+        rank = (not (node.failed or network.failed), node.id)
+        if key not in shown or rank > shown[key][0]:
+            shown[key] = (rank, row)
+
     states = []
-    for node_id, network_id, n_completed, n_pending, ready in rows:
+    for _, (node_id, network_id, n_completed, n_pending, ready) in shown.values():
         node, network = nodes[node_id], networks[network_id]
         state = {
             "id": node.id,
@@ -229,7 +241,7 @@ def _summarize_content(node):
             "Could not summarize node %s for the dashboard.", node.id, exc_info=True
         )
         return None
-    return _truncate(summary)
+    return None if summary is None else _truncate(str(summary))
 
 
 def _summarize_change(change):
