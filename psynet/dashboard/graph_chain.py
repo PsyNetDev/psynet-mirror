@@ -20,7 +20,12 @@ from dallinger.models import timenow
 from sqlalchemy import func, select
 
 from psynet.data import db
-from psynet.trial.graph import GraphChainEdge, GraphChainGeneration, GraphChainVertex
+from psynet.trial.graph import (
+    GraphChainEdge,
+    GraphChainGeneration,
+    GraphChainVertex,
+    HeldGraphChainTrialMaker,
+)
 from psynet.utils import get_logger
 
 SUMMARY_LENGTH = 80
@@ -36,7 +41,8 @@ def graph_chain_dashboard_data(trial_maker):
     dict
         ``plans_generations``, whether generations wait for
         :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`;
-        ``vertex_holders``, whether groups hold the vertices; and
+        ``vertex_holders``, whether groups hold the vertices, as with
+        :class:`~psynet.trial.graph.HeldGraphChainTrialMaker`; and
         ``populations``, one entry per population, with its ``number``,
         ``label`` and ``sync_group_id``, its ``vertices`` and ``edges`` with
         the generations they apply to, ``planned_generations``, ``nodes``
@@ -44,11 +50,11 @@ def graph_chain_dashboard_data(trial_maker):
         and ``max_generation``.
     """
     nodes = _node_states(trial_maker)
+    held = isinstance(trial_maker, HeldGraphChainTrialMaker)
     return {
         "trial_maker_id": trial_maker.id,
-        "plans_generations": trial_maker.plans_generations
-        and trial_maker.vertex_holders is None,
-        "vertex_holders": trial_maker.vertex_holders is not None,
+        "plans_generations": trial_maker.plans_generations and not held,
+        "vertex_holders": held,
         "populations": [
             _population_data(trial_maker, population, nodes.get(population.number, []))
             for population in trial_maker.populations
@@ -154,7 +160,7 @@ def _node_states(trial_maker):
         if key not in shown or rank > shown[key][0]:
             shown[key] = (rank, row)
 
-    holders = trial_maker.vertex_holders is not None
+    holders = isinstance(trial_maker, HeldGraphChainTrialMaker)
     states = {}
     for _, (node_id, network_id, n_completed, n_pending, ready) in shown.values():
         node, network = nodes[node_id], networks[network_id]
@@ -188,7 +194,7 @@ def _node_states(trial_maker):
 
 
 def _waiting_for(trial_maker, population, vertex_id, generation):
-    if trial_maker.vertex_holders is not None:
+    if isinstance(trial_maker, HeldGraphChainTrialMaker):
         # Every vertex grows together, once the group finishes its round.
         return {"incoming": [], "unplanned": False, "round": True}
     return {

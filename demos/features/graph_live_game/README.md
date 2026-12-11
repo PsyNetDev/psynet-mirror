@@ -6,8 +6,8 @@ two sees its own chain's previous estimate and the linked chain's, and each
 teammate guesses a number. The team's estimate, the mean guess, goes down its
 chain and along its link to the other chain's next team.
 
-The trial maker sets `sync_group_type="team"`, so `trials_per_node=1` means
-one team per node. The trial's `show_trial` returns a `PlayLiveGame` whose
+The trial maker sets `sync_group_type="team"` and `groups_per_node=1`, so
+one team answers each node. The trial's `show_trial` returns a `PlayLiveGame` whose
 settings come from the node's content, and the node's `summarize_trials`
 turns the teammates' answers, which are all the game's outcome, into the
 team's estimate.

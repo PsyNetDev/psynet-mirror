@@ -27,7 +27,7 @@ from psynet.trial.graph import (
     GraphChainTrial,
     GraphChainTrialMaker,
     GraphChainVertex,
-    VertexHolders,
+    HeldGraphChainTrialMaker,
     undirected_edges,
 )
 from psynet.trial.main import TrialNode
@@ -110,7 +110,6 @@ def chain_trial_maker(maker_class=ChainTrialMaker, **kwargs):
         max_trials_per_participant=1,
         chains_per_experiment=1,
         max_nodes_per_chain=2,
-        trials_per_node=1,
         recruit_mode="n_trials",
     )
     return maker_class(**{**args, **kwargs})
@@ -125,7 +124,7 @@ def create_chain_network(
         start_node=start_node,
         experiment=experiment,
         chain_type=trial_maker.chain_type,
-        trials_per_node=trial_maker.trials_per_node,
+        trials_per_node=trial_maker.answers_per_node,
         target_n_nodes=trial_maker.max_nodes_per_chain,
         participant=participant,
     )
@@ -384,7 +383,7 @@ def test_only_successful_capacity_claims_keep_their_node_lock(db_session, partic
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_a_sync_group_takes_one_place_on_a_node(db_session, participant):
     trial_maker = chain_trial_maker(
-        sync_group_type="main", trials_per_node=2, max_nodes_per_chain=1
+        sync_group_type="main", groups_per_node=2, max_nodes_per_chain=1
     )
     node = create_chain_network(trial_maker, get_experiment()).head
 
@@ -402,6 +401,21 @@ def test_a_sync_group_takes_one_place_on_a_node(db_session, participant):
     add_group_answer(group_id=2, n_members=1)
     assert not trial_maker._claim_node_capacity(node)
     assert trial_maker.n_trials_still_required == 0
+
+    node.create_seed(get_experiment(), participant)
+    assert node.answered_by_reduced_group
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        (dict(sync_group_type="main", trials_per_node=1), "pass groups_per_node"),
+        (dict(groups_per_node=1), "needs sync_group_type"),
+    ],
+)
+def test_groups_per_node_goes_with_sync_groups(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        chain_trial_maker(**kwargs)
 
 
 def _locked_elsewhere(node):
@@ -1434,10 +1448,9 @@ def test_graph_dashboard_data_explains_waiting(db_session, participant):
 )
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_wait_for_previous_generation(db_session, participant):
+    # Overriding plan_generation waits for the whole previous generation by default.
     trial_maker = make_graph_trial_maker(
-        {"vertices": [1, 2], "edges": []},
-        maker_class=PlannedGraphTrialMaker,
-        wait_for_previous_generation=True,
+        {"vertices": [1, 2], "edges": []}, maker_class=PlannedGraphTrialMaker
     )
     trial_maker.planned = []
     trial_maker.create_networks_across(get_experiment())
@@ -1464,7 +1477,7 @@ def test_graph_plan_generation_rejects_invalid_changes(db_session, participant):
     trial_maker.planned = []
     trial_maker.changes = {1: {"add_vertices": [2]}}
     trial_maker.create_networks_across(get_experiment())
-    finish_heads(trial_maker, participant, [1])
+    finish_heads(trial_maker, participant, [1, 2])
 
     with pytest.raises(ValueError, match="can't be reused"):
         trial_maker.prepare_to_grow(get_experiment())
@@ -2064,11 +2077,12 @@ class HeldGraphNode(GrowthQueryGraphNode):
         return "kept"
 
 
-class HeldGraphTrialMaker(GrowthQueryGraphTrialMaker):
+class HeldGraphTrialMaker(HeldGraphChainTrialMaker):
+    changes = {2: {"add_vertices": [9], "add_edges": [{"origin": 0, "target": 9}]}}
+
     def plan_generation(self, experiment, population, generation):
         self.outputs_seen[generation] = self.get_outputs(generation - 1, population)
-        if generation == 2:
-            return {"add_vertices": [9], "add_edges": [{"origin": 0, "target": 9}]}
+        return self.changes.get(generation)
 
 
 def test_graph_outputs_need_a_finished_generation():
@@ -2079,7 +2093,7 @@ def test_graph_outputs_need_a_finished_generation():
 
 def test_vertex_holders_needs_content_without_responses():
     with pytest.raises(TypeError, match="content_without_responses"):
-        GraphChainTrialMaker(
+        HeldGraphChainTrialMaker(
             id_="held",
             node_class=GrowthQueryGraphNode,
             trial_class=GrowthQueryGraphTrial,
@@ -2088,11 +2102,10 @@ def test_vertex_holders_needs_content_without_responses():
             check_performance_every_trial=False,
             n_generations=2,
             sync_group_type="society",
-            vertex_holders=VertexHolders(),
         )
 
 
-def held_trial_maker(vertex_holders=VertexHolders(), **kwargs):
+def held_trial_maker(**kwargs):
     trial_maker = HeldGraphTrialMaker(
         **{
             "id_": "held",
@@ -2106,7 +2119,6 @@ def held_trial_maker(vertex_holders=VertexHolders(), **kwargs):
             "check_performance_every_trial": False,
             "n_generations": 3,
             "sync_group_type": "society",
-            "vertex_holders": vertex_holders,
             **kwargs,
         }
     )
@@ -2208,9 +2220,7 @@ def test_vertex_holders_rounds(db_session):
 )
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_vertex_holders_newcomers_take_vacant_vertices(db_session):
-    trial_maker = held_trial_maker(
-        VertexHolders(tenure=2, replace_leavers=True), n_generations=4
-    )
+    trial_maker = held_trial_maker(tenure=2, replace_leavers=True, n_generations=4)
     a, b, c, d, e = [new_participant() for _ in range(5)]
     group = holders_group([a, b, c])
 
@@ -2229,6 +2239,25 @@ def test_vertex_holders_newcomers_take_vacant_vertices(db_session):
     assert trial_maker.get_network_structure(3, 0)["vertices"] == [0, 1, 2, 9]
     # Nobody held vertex 2 since c left.
     assert held_node(2, 2).own_content == "kept"
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_vertex_holders_never_move_to_another_vertex(db_session):
+    trial_maker = held_trial_maker(
+        network_structure={"vertices": [0, 1, 2], "edges": []}
+    )
+    trial_maker.changes = {1: {"remove_vertices": [1], "add_vertices": [9]}}
+    a, b, c = [new_participant() for _ in range(3)]
+    group = holders_group([a, b, c])
+
+    assert play_round(trial_maker, group, [a, b, c]) == {a: 0, b: 1, c: 2}
+    # The plan removed b's vertex, so b finishes instead of taking vertex 9.
+    assert play_round(trial_maker, group, [a, b, c]) == {a: 0, c: 2}
+    assert b.trial_status == "exit"
+    assert b.sync_group_removal_reason("society") == "finished"
 
 
 class NetworkGame(LiveGame):

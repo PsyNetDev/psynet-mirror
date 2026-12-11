@@ -12,8 +12,7 @@ from psynet.trial.graph import (
     GraphChainNode,
     GraphChainPopulation,
     GraphChainTrial,
-    GraphChainTrialMaker,
-    VertexHolders,
+    HeldGraphChainTrialMaker,
     undirected_edges,
 )
 
@@ -55,7 +54,6 @@ def get_timeline():
             check_performance_every_trial=False,
             n_generations=N_ROUNDS,
             sync_group_type="society",
-            vertex_holders=VertexHolders(),
         ),
         InfoPage("Thank you, you finished the experiment!", time_estimate=0),
     )
@@ -194,7 +192,7 @@ def bot_links(me, neighbours, others):
     ]
 
 
-class RewiringTrialMaker(GraphChainTrialMaker):
+class RewiringTrialMaker(HeldGraphChainTrialMaker):
     def plan_generation(self, experiment, population, generation):
         """In the changing condition, apply last round's cuts and mutual link requests."""
         if population.label != "changing":

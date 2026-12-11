@@ -123,8 +123,7 @@ class Exp(psynet.experiment.Experiment):
             expected_trials_per_participant=1,
             max_trials_per_participant=1,
             chains_per_participant=None,
-            # With sync_group_type, this counts teams: one team answers each node.
-            trials_per_node=1,
+            groups_per_node=1,
             check_performance_at_end=False,
             check_performance_every_trial=False,
             recruit_mode="n_trials",

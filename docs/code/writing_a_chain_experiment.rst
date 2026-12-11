@@ -142,6 +142,10 @@ Chain length and trials per node
   node is made. Unlike a static ``target_trials_per_node``, this is a hard
   limit: once a node's trials, including those in progress, reach it, no
   other participant is given that node, even if they ask at the same moment.
+- ``groups_per_node`` (default ``1``) replaces ``trials_per_node`` when the
+  trial maker has ``sync_group_type``: each group gives a node one answer,
+  made of a trial from each member. If members drop out, the node keeps the
+  rest of the group and gets ``answered_by_reduced_group``.
 - ``max_nodes_per_chain``: the chain is full after this many nodes.
 - ``expected_trials_per_participant`` and ``max_trials_per_participant``: an
   integer, or ``"n_start_nodes"``.
@@ -250,12 +254,13 @@ every node of that generation and later:
   Its own edges out apply from the next generation.
 - Added and removed edges change how the generation's nodes are built.
 
-By default PsyNet plans a generation as soon as any vertex is ready to start
-it, so ``plan_generation`` may run while other vertices are still finishing
-the previous one. If the change depends on the previous generation's answers,
-pass ``wait_for_previous_generation=True``: then no vertex starts a
-generation until every vertex has finished the one before.
-:meth:`~psynet.trial.graph.GraphChainTrialMaker.get_outputs` then returns
+When ``plan_generation`` is overridden, no vertex starts a generation until
+every vertex has finished the one before, so that the change can depend on
+the previous generation's answers. If the changes are fixed in advance, as in
+this demo, pass ``wait_for_previous_generation=False``: then PsyNet plans a
+generation as soon as any vertex is ready to start it, while other vertices
+may still be finishing the previous one.
+:meth:`~psynet.trial.graph.GraphChainTrialMaker.get_outputs` returns
 what each node of a generation produced, by vertex ID, so
 ``self.get_outputs(generation - 1, population)`` gives the previous
 generation's outputs: what its nodes' ``summarize_trials`` made of their
@@ -292,8 +297,8 @@ deviant lineage each generation and starts a newcomer.
 The same people throughout
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Pass ``vertex_holders=VertexHolders()`` and a ``sync_group_type`` to run the network with the
-same people throughout (see :ref:`concept_transmission_networks`). Each
+Use :class:`~psynet.trial.graph.HeldGraphChainTrialMaker`, with a
+``sync_group_type``, to run the network with the same people throughout (see :ref:`concept_transmission_networks`). Each
 group that reaches the trial maker gets its own population, built from
 ``network_structure``. It can also be a function that takes ``group`` or
 ``population_number``, the number the group's population will get,
@@ -313,9 +318,8 @@ groups alternate between conditions:
 Each member holds a vertex,
 and every generation is a round: each member answers their vertex's node,
 and once the whole group has finished, every vertex grows at once. The
-trials, participants and chains are decided by the group, so leave out
-``expected_trials_per_participant``, ``max_trials_per_participant``,
-``chains_per_participant``, ``trials_per_node`` and ``recruit_mode``.
+group decides who answers which node, so the trial maker has no settings
+for trials per participant, chains or recruitment.
 Members influence each other only along edges, from one round to the next,
 so the trial class can't play a live game (see
 :ref:`concept_transmission_networks`).
@@ -337,20 +341,22 @@ network at the next generation, and its last node still reaches its
 neighbours. Use ``sync_group_late_after`` with
 ``sync_group_late_action="leave_group"`` to remove members who stop
 coming back, which also limits how long members wait for each other at the
-end of a round. Two settings of :class:`~psynet.trial.graph.VertexHolders` keep
-the vertex for a newcomer instead:
+end of a round. Two settings keep the vertex for a newcomer instead:
 
-- ``VertexHolders(replace_leavers=True)`` keeps a leaver's vertex in the network,
-  vacant for a newcomer;
-- ``VertexHolders(tenure=3)`` retires members after three rounds, so that they move
-  on in the timeline and a newcomer takes their vertex.
+- ``replace_leavers=True`` keeps a leaver's vertex in the network, vacant
+  for a newcomer;
+- ``tenure=3`` retires members after three rounds, so that they move on in
+  the timeline and a newcomer takes their vertex.
 
 Newcomers join at the start of a round, so the grouper must admit them to
 running groups (see :ref:`sync-admission-points`).
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`
 runs at the start of every round, after the leavers' vertices have gone.
-Members keep their vertex, and members without one take the vacant vertices
-in order. A member left without a vertex sits out the round. The
+Members keep their vertex, and newcomers take the vacant vertices in order;
+a newcomer left without one sits out the round. A member never moves to
+another vertex, because they would carry what they saw outside the
+network's edges, so if ``plan_generation`` removes the vertex of a member
+who stays, that member finishes. The
 ``features/graph_vertex_holders`` demo runs groups of three on a ring of four, so
 one vertex is always empty.
 
@@ -418,6 +424,32 @@ Nodes, trials, and chains are database rows:
     node.network      # the chain
     node.child        # the next node, if any
     node.all_trials
+
+A few node columns say how a node's content came about, so that you can
+filter or check them in your analysis. All are ``False`` unless stated.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Column
+     - ``True`` when
+   * - ``answered_by_reduced_group``
+     - With ``groups_per_node``, some members of a group that answered the
+       node had their trials fail, so the answer comes from fewer members.
+   * - ``output_includes_failed_trial``
+     - Graph chains: a trial that the node's output was computed from failed
+       afterwards.
+   * - ``made_from_failed_trial``
+     - Graph chains: the node was made from an output marked
+       ``output_includes_failed_trial``, down its chain or along an edge.
+   * - ``output_without_responses``
+     - :class:`~psynet.trial.graph.HeldGraphChainTrialMaker`: nobody answered
+       the node, because its member timed out or nobody held its vertex, so
+       its output is ``content_without_responses``.
+
+A graph chain node's output, what the nodes made from it receive, is stored
+in ``output`` once ``has_output`` is ``True``.
 
 .. seealso::
 

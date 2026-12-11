@@ -106,6 +106,9 @@ class Exp(psynet.experiment.Experiment):
             recruit_mode="n_trials",
             n_generations=4,
             wait_for_networks=True,
+            # The changes are fixed in advance, so each generation can start
+            # without waiting for the whole previous one.
+            wait_for_previous_generation=False,
         ),
         InfoPage("You finished the experiment!", time_estimate=0),
     )

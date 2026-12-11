@@ -245,7 +245,6 @@ class GeometricStaircaseTrialMaker(ChainTrialMaker):
             n_participants_completion=n_participants_completion,
             recruit_mode=recruit_mode,
             start_nodes=start_nodes,
-            trials_per_node=1,
             expected_trials_per_participant=expected_trials_per_participant,
             max_trials_per_participant=max_trials_per_participant,
             assets=assets,

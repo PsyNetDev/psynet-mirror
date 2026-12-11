@@ -107,7 +107,7 @@ class ImitationChainNode(ChainNode):
             The derived seed. Should be suitable for serialisation to JSON.
         """
 
-        if self.trial_maker.trials_per_node > 1:
+        if self.trial_maker.answers_per_node > 1:
             raise NotImplementedError
 
         if len(trials) > 1:

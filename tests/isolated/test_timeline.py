@@ -1743,7 +1743,6 @@ def new_trial_maker(**kwarg):
         max_trials_per_participant=5,
         chains_per_participant=None,
         chains_per_experiment=5,
-        trials_per_node=1,
         chain_order="balanced",
         check_performance_at_end=False,
         check_performance_every_trial=False,
