@@ -1074,6 +1074,42 @@ def test_graph_failed_source_chain_does_not_block_its_targets(db_session, partic
     assert list(networks[3].head.incoming_contents) == [2]
 
 
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_trial_failing_after_growth_marks_instead_of_remaking(
+    db_session, participant
+):
+    trial_maker = graph_trial_maker()
+    trial_maker.create_networks_across(get_experiment())
+    networks = graph_networks(trial_maker)
+
+    def answer(vertex_id):
+        node = networks[vertex_id].head
+        return add_trial(GrowthQueryGraphTrial, node, participant, answer=vertex_id)
+
+    failing = answer(1)
+    answer(3)
+    db.session.commit()
+    poll_growth(trial_maker)
+    child = networks[1].head
+    assert child.degree == 1 and networks[3].head.degree == 0
+
+    failing.fail(reason="test")
+    # Vertex 3's next node is made later, from vertex 1's marked output.
+    answer(2)
+    db.session.commit()
+    poll_growth(trial_maker)
+
+    assert networks[1].head is child and not child.failed
+    assert child.made_from_failed_trial
+    assert networks[3].head.made_from_failed_trial
+    assert not networks[2].head.made_from_failed_trial
+    assert networks[3].head.incoming_contents == {1: 1, 2: 2}
+    assert networks[3].head.incoming_nodes[1] is failing.node
+
+
 class PopulationsTrialMaker(GrowthQueryGraphTrialMaker):
     def plan_generation(self, experiment, population, generation):
         self.planned.append((population.label, generation))

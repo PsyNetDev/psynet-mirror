@@ -201,6 +201,8 @@ A vertex's node at generation (degree) ``g`` is built from its own node at
 ``g - 1`` and from the nodes at ``g - 1`` of the vertices with an edge into
 it. On a node or trial, ``own_content`` gives the vertex's own previous
 content and ``incoming_contents`` gives its neighbours' contents by vertex ID.
+``incoming_nodes`` gives the nodes those contents came from, also by vertex
+ID, or ``None`` for a starting content.
 A vertex grows once all of these nodes have their trials.
 Implement ``generate_class_seed(vertex)`` on the node class to give each
 vertex its starting content. For an undirected graph,
@@ -313,6 +315,14 @@ defaults to ``False`` for chains, so completed trials are also kept when a
 participant fails a check. ``propagate_failure`` (default ``True``) fails the
 nodes that a failed, finalized trial helped to create. See
 :doc:`/code/trials/participant_and_trial_failure`.
+
+Graph chains never fail nodes downstream, and their trial maker ignores
+``propagate_failure``. A trial that fails before its node's output is
+computed doesn't count, so the node waits for another response. Once the
+output exists, nothing is remade. Instead the node is marked
+``output_includes_failed_trial``, and every node made from that output, down
+its chain or along its edges, is marked ``made_from_failed_trial``, including
+nodes made later. Filter on these columns in your analysis if you need to.
 
 Where the data goes
 -------------------

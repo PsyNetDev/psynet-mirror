@@ -235,6 +235,30 @@ class _SeedBundleMixin:
             if not item["is_center"]
         }
 
+    @property
+    def incoming_nodes(self) -> dict:
+        """
+        The incoming vertices' previous nodes, by vertex ID.
+
+        These are the nodes that :attr:`incoming_contents` came from, so a
+        trial can show more about its sources than their content, such as
+        their chain's ``vertex_id`` or ``population_label``, or a score of
+        the design's own. A vertex's starting content has no node, so its
+        entry is ``None``.
+        """
+        node_ids = {
+            item["vertex_id"]: item.get("node_id")
+            for item in self.definition
+            if not item["is_center"]
+        }
+        nodes = {
+            node.id: node
+            for node in GraphChainNode.query.filter(
+                GraphChainNode.id.in_([i for i in node_ids.values() if i is not None])
+            )
+        }
+        return {vertex_id: nodes.get(i) for vertex_id, i in node_ids.items()}
+
 
 def _edge_applies_at(generation):
     """SQL condition for edges used to build nodes at ``generation``."""
@@ -436,6 +460,31 @@ class GraphChainTrial(_SeedBundleMixin, ChainTrial):
         """
         return self.node.definition
 
+    @property
+    def failure_cascade(self):
+        """Fail nothing else: a graph chain never remakes a node because a trial failed."""
+        return []
+
+    def fail(self, reason=None):
+        """
+        Fail the trial.
+
+        Before its node's output is computed, a failed trial just doesn't
+        count, and the node waits for another response. Afterwards nothing
+        is remade: the node is marked ``output_includes_failed_trial``, and
+        the nodes made from it, down its chain and along its links, are
+        marked ``made_from_failed_trial``.
+        """
+        contributed = (
+            not self.failed
+            and self.finalized
+            and not self.is_repeat_trial
+            and self.node.has_output
+        )
+        super().fail(reason)
+        if contributed:
+            self.node.mark_output_includes_failed_trial()
+
     def on_finalized(self):
         super().on_finalized()
         # Graph chains have cross-network dependencies, so a finalized trial can
@@ -571,6 +620,36 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
     population = Column(Integer)
     output = Column(PythonObject)
     has_output = Column(Boolean, default=False, nullable=False)
+    output_includes_failed_trial = Column(Boolean, default=False, nullable=False)
+    made_from_failed_trial = Column(Boolean, default=False, nullable=False)
+
+    @property
+    def failure_cascade(self):
+        """Fail only this node's trials, not the nodes made from it."""
+        return [lambda: self.alive_trials]
+
+    def mark_output_includes_failed_trial(self):
+        """Mark this node's output, and the nodes already made from it, as including a failed trial."""
+        self.output_includes_failed_trial = True
+        network = self.network
+        vertex_ids = [
+            network.vertex_id,
+            *network.get_outgoing_vertex_ids(self.degree + 1),
+        ]
+        readers = (
+            GraphChainNode.query.join(
+                GraphChainNetwork, GraphChainNode.network_id == GraphChainNetwork.id
+            )
+            .filter(
+                GraphChainNetwork.trial_maker_id == network.trial_maker_id,
+                GraphChainNetwork.population == network.population,
+                GraphChainNetwork.vertex_id.in_(vertex_ids),
+                GraphChainNode.degree == self.degree + 1,
+            )
+            .all()
+        )
+        for reader in readers:
+            reader.made_from_failed_trial = True
 
     def create_seed(self, experiment, participant):
         """
@@ -666,6 +745,13 @@ class GraphChainTrialMaker(ChainTrialMaker):
         This is the structure at generation 0. To change it later, override
         :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`.
 
+    propagate_failure
+        Deprecated and ignored. A trial that fails before its node's output
+        is computed doesn't count, and the node waits for another response.
+        One that fails afterwards changes nothing but marks: its node gets
+        ``output_includes_failed_trial``, and the nodes made from it, down its
+        chain and along its links, get ``made_from_failed_trial``.
+
     stay_in_population
         If ``True`` (the default), a participant only takes trials in the
         population of their first chain, so that each population is an
@@ -715,7 +801,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         balance_across_chains=None,
         fail_trials_on_premature_exit: bool = False,
         fail_trials_on_participant_performance_check: bool = False,
-        propagate_failure: bool = True,
+        propagate_failure=NoArgumentProvided,
         n_repeat_trials: int = 0,
         wait_for_networks: bool = False,
         wait_for_previous_generation: bool = False,
@@ -749,6 +835,13 @@ class GraphChainTrialMaker(ChainTrialMaker):
             raise ValueError(
                 f"Trial maker {id_!r} needs n_generations: how many generations "
                 "take responses."
+            )
+        if propagate_failure is not NoArgumentProvided:
+            warn_from_caller(
+                "GraphChainTrialMaker's propagate_failure is deprecated and "
+                "ignored: a trial that fails after its node has grown marks the "
+                "nodes made from it instead of remaking them.",
+                DeprecationWarning,
             )
         self.network_structure = network_structure
         self.network_structures = (
@@ -784,7 +877,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             max_trials_per_block=max_trials_per_block,
             fail_trials_on_premature_exit=fail_trials_on_premature_exit,
             fail_trials_on_participant_performance_check=fail_trials_on_participant_performance_check,
-            propagate_failure=propagate_failure,
+            propagate_failure=False,
             n_repeat_trials=n_repeat_trials,
             wait_for_networks=wait_for_networks,
             allow_revisiting_networks_in_across_chains=allow_revisiting_networks_in_across_chains,
@@ -1367,14 +1460,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
         )
         for vertex in ready_vertices:
             generation = vertex.first_generation
+            sources = _get_incoming_nodes(
+                self.id, vertex.population, vertex.vertex_id, generation
+            )
             seed = self._seed_bundle(
-                vertex.vertex_id,
-                vertex.seed,
-                _get_incoming_nodes(
-                    self.id, vertex.population, vertex.vertex_id, generation
-                ),
-                experiment,
-                participant=None,
+                vertex.vertex_id, vertex.seed, sources, experiment, participant=None
             )
             start_node = self.node_class(
                 seed=seed,
@@ -1387,6 +1477,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 block=vertex.block,
                 participant_group=vertex.participant_group,
                 population=vertex.population,
+            )
+            start_node.made_from_failed_trial = any(
+                source.output_includes_failed_trial for source in sources
             )
             self.create_graph_network(
                 experiment,
@@ -1457,6 +1550,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         head = network.head
         if not check_readiness or self.network_is_ready_to_grow(network):
             seed_bundle = self.create_seed_bundle(head, experiment, participant)
+            sources = [head, *head.get_incoming_nodes()]
             node = self.node_class(
                 seed_bundle,
                 head.degree + 1,
@@ -1468,6 +1562,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 block=network.block,
                 participant_group=network.participant_group,
                 population=network.population,
+            )
+            node.made_from_failed_trial = any(
+                source.output_includes_failed_trial for source in sources
             )
             db.session.add(node)
             network.add_node(node)
@@ -1497,9 +1594,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         ] + [
             {
                 "vertex_id": p.network.vertex_id,
-                "content": p.create_seed(
-                    experiment, participant
-                ),  # might require some thought if participant becomes relevant
+                "node_id": p.id,
+                "content": p.create_seed(experiment, participant),
                 "is_center": False,
             }
             for p in incoming_nodes
@@ -1510,7 +1606,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         Select edges into the target at ``generation`` whose origin is not ready.
 
         The origin is ready when its node at ``generation - 1`` has finished
-        its trials. A failed origin never will, so its edge is ignored, as
+        its trials, or already has an output, which a later failed trial
+        doesn't take away. A failed origin never will, so its edge is ignored, as
         :meth:`_generation_is_due` ignores it. Callers correlate the select
         and test that it is empty.
         """
@@ -1533,7 +1630,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
                     incoming_head.network_id == incoming_network.id,
                     incoming_head.degree == generation - 1,
                     incoming_head.failed.is_(False),
-                    self.local_head_ready_condition(incoming_head),
+                    # Once read, an output stays, even if its trials fail.
+                    or_(
+                        incoming_head.has_output.is_(True),
+                        self.local_head_ready_condition(incoming_head),
+                    ),
                 ),
             )
             .where(
