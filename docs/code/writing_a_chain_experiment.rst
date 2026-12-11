@@ -354,7 +354,10 @@ Members keep their vertex, and newcomers take the vacant vertices in order;
 a newcomer left without one sits out the round. A member never moves to
 another vertex, because they would carry what they saw outside the
 network's edges, so if ``plan_generation`` removes the vertex of a member
-who stays, that member finishes. The
+who stays, that member finishes. Members who finish this way, and members
+who retire, leave the group, so if the group may shrink, give the grouper
+a ``quorum`` below its group size; otherwise the remaining members are
+failed at the next barrier as below quorum. The
 ``features/graph_vertex_holders`` demo runs groups of three on a ring of four, so
 one vertex is always empty.
 

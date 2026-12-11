@@ -1373,7 +1373,8 @@ def test_graph_plan_generation_adds_and_removes_vertices(db_session, participant
     start = trial_maker.get_nodes(1)[4]
     assert start.own_content is None
     assert list(start.incoming_contents) == [1]
-    assert set(trial_maker.get_nodes(1)) == {1, 2, 3, 4}
+    # Vertex 2's final node isn't part of generation 1.
+    assert set(trial_maker.get_nodes(1)) == {1, 3, 4}
 
     finish_heads(trial_maker, participant, [1, 3, 4])
     poll_growth(trial_maker)

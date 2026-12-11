@@ -1094,9 +1094,12 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
         The result has the same form as the ``network_structure`` argument:
         ``"vertices"`` lists the vertices with a node at ``generation``, and
-        ``"edges"`` lists the edges used to build those nodes. Inside
-        :meth:`plan_generation`, this is the structure before the plan's
-        change.
+        ``"edges"`` lists the edges used to build those nodes. This includes
+        a vertex removed at ``generation``, whose final node is there; its
+        last answers still reach its neighbours. Inside
+        :meth:`plan_generation`, ``get_network_structure(generation,
+        population)`` is the structure before the plan's change, so its
+        vertices are the ones that the plan can remove.
 
         Parameters
         ----------
@@ -1161,18 +1164,33 @@ class GraphChainTrialMaker(ChainTrialMaker):
         Returns
         -------
         dict
-            The non-failed nodes at ``generation``, by vertex ID.
+            The non-failed nodes at ``generation``, by vertex ID. A vertex
+            removed at ``generation`` is left out: its node there is the final
+            node that ends its chain, not part of that generation.
         """
         population = self._population(population)
         nodes = (
             self.node_class.query.join(
                 GraphChainNetwork, self.node_class.network_id == GraphChainNetwork.id
             )
+            .join(
+                GraphChainVertex,
+                _same_vertex(
+                    GraphChainNetwork,
+                    GraphChainVertex.trial_maker_id,
+                    GraphChainVertex.population,
+                    GraphChainVertex.vertex_id,
+                ),
+            )
             .filter(
                 GraphChainNetwork.trial_maker_id == self.id,
                 GraphChainNetwork.population == population,
                 self.node_class.degree == generation,
                 self.node_class.failed.is_(False),
+                or_(
+                    GraphChainVertex.last_generation.is_(None),
+                    GraphChainVertex.last_generation > generation,
+                ),
             )
             .all()
         )
