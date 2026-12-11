@@ -145,12 +145,14 @@ class ChoiceTrial(GraphChainTrial):
         if self.node.degree == 0:
             return ""
         cooperated = self.own_content["cooperate"]
-        # Last round's neighbours, and what they chose then.
-        last_neighbours = self.node.parent.incoming_vertex_ids
-        choices = self.trial_maker.get_nodes(self.node.degree, self.node.population)
-        n_cooperators = sum(
-            bool(choices[v].own_content["cooperate"]) for v in last_neighbours
+        # What everyone chose last round, and the neighbours who played it.
+        choices = self.trial_maker.get_outputs(
+            self.node.degree - 1, self.node.population
         )
+        last_neighbours = [
+            v for v in self.node.parent.incoming_vertex_ids if v in choices
+        ]
+        n_cooperators = sum(bool(choices[v]["cooperate"]) for v in last_neighbours)
         points = BENEFIT * n_cooperators - (
             COST * len(last_neighbours) if cooperated else 0
         )

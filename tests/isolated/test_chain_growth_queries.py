@@ -407,6 +407,22 @@ def test_a_sync_group_takes_one_place_on_a_node(db_session, participant):
 
 
 @pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_a_chain_grows_once_every_group_has_answered(db_session, participant):
+    trial_maker = chain_trial_maker(sync_group_type="main", groups_per_node=2)
+    network = create_chain_network(trial_maker, get_experiment())
+    for group_id in (1, 2):
+        assert not trial_maker.network_is_ready_to_grow(network)
+        for _ in range(2):
+            add_trial(
+                GrowthQueryTrial, network.head, participant
+            ).sync_group_id = group_id
+    assert trial_maker.network_is_ready_to_grow(network)
+
+
+@pytest.mark.parametrize(
     "kwargs, message",
     [
         (dict(sync_group_type="main", trials_per_node=1), "pass groups_per_node"),
@@ -2270,6 +2286,41 @@ def test_vertex_holders_never_move_to_another_vertex(db_session):
     assert play_round(trial_maker, group, [a, b, c]) == {a: 0, c: 2}
     assert b.trial_status == "exit"
     assert b.sync_group_removal_reason("society") == "finished"
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_vertex_holders_plan_can_change_a_leavers_edges(db_session):
+    trial_maker = held_trial_maker()
+    trial_maker.changes = {1: {"remove_edges": [{"origin": 1, "target": 0}]}}
+    a, b, c = [new_participant() for _ in range(3)]
+    group = holders_group([a, b, c])
+
+    play_round(trial_maker, group, [a, b, c])
+    # b has left, but the plan, which saw b's last answer, can still cut b's edge.
+    assert play_round(trial_maker, group, [a, c]) == {a: 0, c: 2}
+    assert trial_maker.get_network_structure(1)["vertices"] == [0, 1, 2]
+    assert held_node(1, 0).incoming_vertex_ids == [2]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_vertex_holders_newcomers_resume_after_everyone_retired(db_session):
+    trial_maker = held_trial_maker(tenure=1)
+    a, b, c = [new_participant() for _ in range(3)]
+    group = holders_group([a, b])
+
+    assert play_round(trial_maker, group, [a, b]) == {a: 0, b: 1}
+    # Both retire with nobody to take over, so generation 1 waits.
+    assert play_round(trial_maker, group, [a, b]) == {}
+    group.add_participant(c)
+    assert play_round(trial_maker, group, [c]) == {c: 0}
+    assert c.current_trial.node.degree == 1
+    assert trial_maker.get_network_structure(1)["vertices"] == [0, 1, 2]
 
 
 class NetworkGame(LiveGame):

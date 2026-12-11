@@ -71,7 +71,8 @@
 
     function populationName(population) {
         const group = population.sync_group_id === null ? "" : ` (group ${population.sync_group_id})`;
-        return `Population ${population.number}: ${population.label}${group}`;
+        const label = population.label ? `: ${population.label}` : "";
+        return `Population ${population.number}${label}${group}`;
     }
 
     function renderPopulationSelect() {
