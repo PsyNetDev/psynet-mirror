@@ -252,6 +252,14 @@ neighbours while the game runs, have no generations. They aren't social
 transmission networks, but a live game can still limit what each player sees
 to their neighbours in a network of your choosing (see :doc:`live_games`).
 
+A possible extension is one live game that runs across the generations of a
+network with the same people throughout, for a group that plays on a network
+that changes while they play. Each generation would then be a stretch of
+play under one network, ending when something happens, such as the network
+changing or a member leaving, rather than on a timer. PsyNet doesn't support
+this yet; `issue 1270 <https://gitlab.com/PsyNetDev/PsyNet/-/work_items/1270>`__
+describes how it could.
+
 .. _transmission_networks_movement:
 
 People moving between places
