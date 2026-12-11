@@ -365,6 +365,7 @@ def is_experiment_launched():
 
 
 _PARTICIPANT_ACTIVITY_REDIS_KEY = "psynet:last_participant_activity"
+_BARRIER_WORK_REDIS_KEY = "psynet:clock_feature:barriers"
 _FAST_FINALIZE_REDIS_KEY = "psynet:fast_finalize"
 _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS = 10.0
 _CLOCK_IDLE_THRESHOLD_SECONDS = 300.0
@@ -373,6 +374,7 @@ _CLOCK_FEATURE_PROBE_INTERVAL_SECONDS = 2.0
 _CLOCK_FEATURE_IDLE_PROBE_INTERVAL_SECONDS = 60.0
 _CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS = 10.0
 _FINALIZE_BACKSTOP_INTERVAL_SECONDS = 5.0
+_BARRIER_ACTIVATION_TTL_SECONDS = 30
 _FAST_FINALIZE_WINDOW_SECONDS = 30
 _REDIS_READ_ERROR = object()
 _PARTICIPANT_ACTIVITY_EXACT_PATHS = frozenset(
@@ -526,6 +528,18 @@ def _open_fast_finalize_window():
     )
 
 
+def _signal_clock_barrier_arrival():
+    """Let the clock discover the first committed arrival without waiting for a probe."""
+    if _clock_throttle("barrier_arrival", _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS):
+        # Only the clock needs to remember activation once it has seen the hint.
+        _clock_redis_set(
+            _BARRIER_WORK_REDIS_KEY,
+            "1",
+            "clock barrier activation",
+            ex=_BARRIER_ACTIVATION_TTL_SECONDS,
+        )
+
+
 def _has_used_clock_feature(feature_name, static_present, db_probe):
     """Return True if *feature_name* is declared in the timeline or has been used at runtime.
 
@@ -547,8 +561,8 @@ def _has_used_clock_feature(feature_name, static_present, db_probe):
 
 
 def _has_active_barrier_work():
-    """Return True if any working barrier waiter or active/dissolving SyncGroup exists."""
-    from .sync import ParticipantLinkBarrier, SyncGroup
+    """Return True if any working barrier waiter or active sync group exists."""
+    from .sync import ParticipantLinkBarrier
 
     with transaction(commit=False):
         has_waiter = (
@@ -562,12 +576,7 @@ def _has_active_barrier_work():
             .first()
             is not None
         )
-        return has_waiter or (
-            db.session.query(SyncGroup.id)
-            .filter(SyncGroup.active.is_(True) | SyncGroup.dissolving.is_(True))
-            .first()
-            is not None
-        )
+        return has_waiter or _has_active_sync_groups()
 
 
 def _has_active_sync_groups():
@@ -617,9 +626,13 @@ def _should_poll_grow_networks(exp):
 
 def _should_poll_barriers(exp):
     """Return True if *exp* defines or has created any barriers or dissolving groups."""
-    return not isinstance(exp, Experiment) or _has_used_clock_feature(
-        "barriers", exp.timeline.has_barriers, _has_active_barrier_work
-    )
+    if not isinstance(exp, Experiment) or exp.timeline.has_barriers:
+        return True
+    if "barriers" not in _clock_feature_enabled and (
+        _clock_redis_get(_BARRIER_WORK_REDIS_KEY, "clock barrier activation") == "1"
+    ):
+        _clock_feature_enabled.add("barriers")
+    return _has_used_clock_feature("barriers", False, _has_active_barrier_work)
 
 
 def _should_poll_sync_groups(exp):
@@ -2446,11 +2459,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         return _get_cpu_time_summary()
 
     def reason_to_stay_awake(self):
-        """Keep a docker-ssh app awake while async jobs are pending.
+        """Keep a docker-ssh app awake while jobs are pending or trials can finalize.
 
-        Idle hibernation stops the workers and the web process, so pending
+        Idle hibernation stops the clock, workers and web process, so pending
         :class:`~psynet.async_job.WorkerAsyncJob` and
-        :class:`~psynet.async_job.LocalAsyncJob` jobs would not finish.
+        :class:`~psynet.async_job.LocalAsyncJob` jobs and trials waiting for
+        the finalization backstop would not finish.
 
         Returns
         -------
@@ -2464,9 +2478,17 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         from .async_job import _describe_pending_jobs, _get_pending_job_summary
 
         summary = _get_pending_job_summary()
-        return (
-            _describe_pending_jobs(summary, precise=False) if summary["total"] else None
+        if summary["total"]:
+            return _describe_pending_jobs(summary, precise=False)
+
+        # Match the backstop's candidates without locking rows. An unowned
+        # trial cannot be finalized by the backstop.
+        ready = Trial.ready_to_finalize_id_select().where(
+            Trial.participant_id.is_not(None)
         )
+        if db.session.query(ready.exists()).scalar():
+            return "trials are ready to finalize"
+        return None
 
     def _test_experiment_serial(self):
         logger.info(f"Testing experiment with {self.test_n_bots} serial bot(s)...")

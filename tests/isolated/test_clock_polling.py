@@ -427,6 +427,10 @@ def test_real_db_probes_find_runtime_feature_use(
     from psynet.trial.record import Recording
 
     monkeypatch.setattr("psynet.experiment.is_experiment_launched", lambda: True)
+    # A group can close after its dissolution was deferred. No sweep can
+    # process it after it has closed, even if it still has the flag.
+    db_session.add(SyncGroup(group_type="closed", active=False, dissolving=True))
+    db_session.commit()
     assert _has_active_barrier_work() is False
     assert _has_active_sync_groups() is False
 

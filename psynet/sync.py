@@ -191,6 +191,7 @@ from psynet.barrier_spec import (
 )
 from psynet.data import SQLBase, SQLMixin, register_table
 from psynet.db import (
+    _call_after_commit,
     _lock_timeout,
     _SessionQueue,
     _set_transaction_lock_timeout,
@@ -1375,6 +1376,8 @@ class Barrier(EltCollection):
         Live timeline only. Default holds queue the release check from the
         hold page after the wait row exists.
         """
+        from .experiment import _signal_clock_barrier_arrival
+
         if object_session(participant) is None:
             db.session.add(participant)
         if not self._uses_timeline_hold and _trial_owning_page(participant):
@@ -1397,6 +1400,7 @@ class Barrier(EltCollection):
         participant.timed_out_since_barrier = False
         participant.waiting_barrier_id = self.id
         participant.active_barriers[self.id] = link
+        _call_after_commit(_signal_clock_barrier_arrival)
         if not self._uses_timeline_hold:
             max_wait_time = self._max_wait_time_for(participant)
             if max_wait_time is not None:
