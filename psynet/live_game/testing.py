@@ -45,30 +45,19 @@ class LocalGame:
         The settings, as a :class:`~psynet.live_game.PlayLiveGame` would give
         them, for a game whose ``initial_state`` takes them.
 
-    player_settings
-        Each player's settings, as a list in player order, as
-        ``initial_state`` gets a :class:`~psynet.live_game.PlayLiveGame`'s
-        ``player_settings``.
-
     start
         Whether to start the game at once, as PsyNet does once every player
         is ready. Until it starts, the game rejects messages.
     """
 
-    def __init__(
-        self, game_class, players, settings=None, start=True, player_settings=None
-    ):
+    def __init__(self, game_class, players, settings=None, start=True):
         #: The game, an instance of ``game_class``.
         self.game = game_class()
         # As a runner does, so that the game's methods can queue effects.
         queued_effects.set([])
         participants = [str(number + 1) for number in range(players)]
-        if player_settings is not None:
+        if settings is None:
             #: The game's state.
-            self.state = self.game.initial_state(
-                participants, settings, list(player_settings)
-            )
-        elif settings is None:
             self.state = self.game.initial_state(participants)
         else:
             self.state = self.game.initial_state(participants, settings)

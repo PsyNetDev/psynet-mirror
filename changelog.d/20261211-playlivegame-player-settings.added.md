@@ -1,1 +1,0 @@
-Added `player_settings` to `PlayLiveGame`: settings for each player, given by participant ID, which the game's `initial_state(self, players, settings, player_settings)` gets as a list in player order once the game starts, for example each player's role.

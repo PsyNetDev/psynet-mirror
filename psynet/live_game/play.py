@@ -115,16 +115,6 @@ class PlayLiveGame(EltCollection):
         ``show_trial``, pass the trial's ``definition``. The members of a
         group must all arrive with the same settings.
 
-    player_settings
-        Optional settings for each player, as a dict from participant ID to
-        that player's value, such as their role or the vertex they hold.
-        PsyNet only knows which participant each player number is once the
-        game starts, so the game's
-        ``initial_state(self, players, settings, player_settings)`` gets them
-        then, as a list in player order, with ``None`` for a player the dict
-        leaves out. As with ``settings``, the members of a group must all
-        arrive with the same ones, and they must be JSON values.
-
     on_release
         Optional function called when the wait ends and the group's game
         has been created, before its players' pages open, with the arguments
@@ -206,7 +196,6 @@ class PlayLiveGame(EltCollection):
         absent_action: Optional[str] = None,
         stop_top_ups_at_end: bool = True,
         id_: str = None,
-        player_settings: Optional[dict] = None,
         **kwargs,
     ):
         from .control import LiveGamePage
@@ -227,12 +216,6 @@ class PlayLiveGame(EltCollection):
             kwargs.pop("also_leave", None)
             _validate_group_timeouts(
                 "fail", None, "leave_group", also_leave, group_type
-            )
-        if join_running_game and player_settings is not None:
-            raise TypeError(
-                "A PlayLiveGame with player_settings can't take newcomers into "
-                "a running game, whose initial_state has already run. Leave "
-                "out join_running_game or player_settings."
             )
         if join_running_game and game_class.on_add is RealtimeGame.on_add:
             raise TypeError(
@@ -274,7 +257,6 @@ class PlayLiveGame(EltCollection):
             join_running_game=join_running_game,
             stop_top_ups_at_end=stop_top_ups_at_end,
             names=page.control.names,
-            player_settings=player_settings,
             absent_action=absent_action,
             absent_leave={
                 None: [],
@@ -319,13 +301,11 @@ class _LiveGameBarrier(GroupBarrier):
         join_running_game=False,
         stop_top_ups_at_end=True,
         names="shown",
-        player_settings=None,
         absent_action=None,
         absent_leave=(),
         **kwargs,
     ):
-        settings = _checked_settings(game_class, settings, player_settings)
-        player_settings = _checked_player_settings(game_class, player_settings)
+        settings = _checked_settings(game_class, settings)
         super().__init__(
             id_=id_,
             group_type=group_type,
@@ -334,7 +314,6 @@ class _LiveGameBarrier(GroupBarrier):
         )
         self.game_class = game_class
         self.settings = settings
-        self.player_settings = player_settings
         self.on_game_release = on_release
         self.join_running_game = join_running_game
         self.stop_top_ups_at_end = bool(stop_top_ups_at_end)
@@ -501,7 +480,6 @@ class _LiveGameBarrier(GroupBarrier):
         token = _new_session.set(
             {
                 "settings": self.settings,
-                "player_settings": self.player_settings,
                 "group_id": group.id,
                 "stop_top_ups_at_end": self.stop_top_ups_at_end,
             }
@@ -573,19 +551,8 @@ def _check_paid_once(trial_class, game_class):
 
 # Checked when the timeline is built, since an error while a group is
 # released is only logged, and leaves the group waiting.
-def _checked_settings(game_class, settings, player_settings=None):
+def _checked_settings(game_class, settings):
     initial_state = inspect.signature(game_class.initial_state)
-    if player_settings is not None:
-        try:
-            initial_state.bind(None, [], settings, [])
-        except TypeError:
-            raise TypeError(
-                f"{game_class.__name__}.initial_state takes no player settings. "
-                "Define it as initial_state(self, players, settings, "
-                "player_settings)."
-            ) from None
-    if settings is None and player_settings is not None:
-        return None
     if settings is None:
         try:
             initial_state.bind(None, [])
@@ -603,38 +570,13 @@ def _checked_settings(game_class, settings, player_settings=None):
             f"The settings for {game_class.__name__} can't be saved as JSON: {error}"
         ) from None
     try:
-        initial_state.bind(
-            None, [], settings, *([] if player_settings is None else [[]])
-        )
+        initial_state.bind(None, [], settings)
     except TypeError:
         raise TypeError(
             f"{game_class.__name__}.initial_state takes no settings. Define it "
             "as initial_state(self, players, settings)."
         ) from None
     return settings
-
-
-def _checked_player_settings(game_class, player_settings):
-    """Return ``player_settings`` keyed by participant ID as text, as JSON has it, or ``None``."""
-    if player_settings is None:
-        return None
-    if not isinstance(player_settings, dict):
-        raise TypeError(
-            "player_settings must be a dict from participant ID to that "
-            f"player's settings, not {type(player_settings).__name__}."
-        )
-    try:
-        return json.loads(
-            json.dumps(
-                {str(pid): value for pid, value in player_settings.items()},
-                allow_nan=False,
-            )
-        )
-    except (TypeError, ValueError) as error:
-        raise TypeError(
-            f"The player settings for {game_class.__name__} can't be saved as "
-            f"JSON: {error}"
-        ) from None
 
 
 def _live_game_id(participant, play_id):

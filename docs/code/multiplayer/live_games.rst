@@ -335,20 +335,6 @@ per player (see :ref:`rounds-cued-trials`). The ``bargaining_live`` demo
 draws each pair's stake this way, with a function as the definition that
 ``cue`` calls once for the pair.
 
-For settings that differ between players, such as each player's role, pass
-``player_settings``: a dict from participant ID to that player's value.
-Players are numbered only when the game starts, in the group's seat order
-among the members who arrived, so PsyNet turns the dict into a list in
-player order then, and the game's ``initial_state`` takes it as a third
-argument::
-
-    def initial_state(self, players, settings, player_settings):
-        return {"roles": player_settings, ...}
-
-A player the dict leaves out gets ``None``. A game with player settings
-can't take newcomers while it runs, because ``initial_state`` has already
-run.
-
 The trial class's ``live_game_class`` names the game the trial plays (see
 :class:`~psynet.trial.main.Trial`). PsyNet can't see inside ``show_trial`` until it builds a trial's
 pages, so naming the game lets it check the game and the trial class
