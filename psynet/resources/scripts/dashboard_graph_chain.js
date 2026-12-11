@@ -101,8 +101,67 @@
         if (missing.length > 0) {
             const firstLayout = cy.elements().empty();
             cy.add(missing);
-            cy.layout({ name: "cose", animate: !firstLayout, randomize: false, fit: true, padding: 30 }).run();
+            if (firstLayout) {
+                bestRandomLayout();
+            } else {
+                // Refine existing positions, so vertices already shown stay close to where they were.
+                cy.layout({ ...LAYOUT, animate: true, randomize: false }).run();
+            }
         }
+    }
+
+    const LAYOUT = {
+        name: "cose",
+        fit: true,
+        padding: 30,
+        numIter: 2500,
+        idealEdgeLength: () => 110,
+        nodeRepulsion: () => 20000,
+        nodeOverlap: 40,
+    };
+    const LAYOUT_ATTEMPTS = 8;
+
+    function bestRandomLayout() {
+        // The force-directed layout starts from random positions, so keep the
+        // attempt with the fewest edge crossings.
+        let best = null;
+        const attempts = cy.nodes().length > 100 ? 1 : LAYOUT_ATTEMPTS;
+        for (let attempt = 0; attempt < attempts; attempt++) {
+            cy.layout({ ...LAYOUT, animate: false, randomize: true }).run();
+            const n = countCrossings();
+            if (best === null || n < best.crossings) {
+                best = { crossings: n, positions: Object.fromEntries(cy.nodes().map((v) => [v.id(), { ...v.position() }])) };
+            }
+            if (n === 0) {
+                break;
+            }
+        }
+        cy.nodes().positions((v) => best.positions[v.id()]);
+        cy.fit(undefined, LAYOUT.padding);
+    }
+
+    function countCrossings() {
+        const segments = new Map();
+        cy.edges().forEach((edge) => {
+            const [a, b] = [edge.source().id(), edge.target().id()].sort();
+            segments.set(`${a}|${b}`, [a, b, edge.source().position(), edge.target().position()]);
+        });
+        const list = [...segments.values()];
+        const side = (p, q, r) => Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
+        let n = 0;
+        for (let i = 0; i < list.length; i++) {
+            for (let j = i + 1; j < list.length; j++) {
+                const [a1, b1, p1, q1] = list[i];
+                const [a2, b2, p2, q2] = list[j];
+                if (a1 === a2 || a1 === b2 || b1 === a2 || b1 === b2) {
+                    continue;
+                }
+                if (side(p1, q1, p2) !== side(p1, q1, q2) && side(p2, q2, p1) !== side(p2, q2, q1)) {
+                    n++;
+                }
+            }
+        }
+        return n;
     }
 
     function render() {
@@ -125,12 +184,29 @@
                 element.toggleClass("removed", vertex.last_generation === g);
                 element.toggleClass("chosen", vertex.id === selectedVertex);
             });
+            const shown = new Map();
             data.edges.forEach((edge) => {
                 const element = cy.getElementById(edgeId(edge));
                 const removed = edge.last_generation === g - 1;
-                element.toggleClass("inactive", !appliesAt(edge, g) && !removed);
-                element.toggleClass("added", g > 0 && edge.first_generation === g);
+                const added = g > 0 && edge.first_generation === g;
+                const visible = appliesAt(edge, g) || removed;
+                element.toggleClass("inactive", !visible);
+                element.toggleClass("added", added);
                 element.toggleClass("removed", removed);
+                element.removeClass("both merged");
+                if (visible) {
+                    shown.set(`${edge.origin}-${edge.target}`, { element, state: `${added}-${removed}` });
+                }
+            });
+            // Draw a pair of opposite edges in the same state as one line
+            // with an arrow at each end.
+            shown.forEach((edge, key) => {
+                const [origin, target] = key.split("-").map(Number);
+                const reverse = shown.get(`${target}-${origin}`);
+                if (origin < target && reverse && reverse.state === edge.state) {
+                    edge.element.addClass("both");
+                    reverse.element.addClass("merged");
+                }
             });
         });
         renderDetails();
@@ -151,26 +227,48 @@
             return;
         }
         const edges = (list) => list.map(([o, t]) => `${o}→${t}`).join(", ");
+        // Edges out of an added vertex apply only once it has a node to send.
+        const startsLater = ([o, t]) =>
+            data.edges.some((e) => e.origin === o && e.target === t && e.first_generation > g);
+        const addedNow = change.add_edges.filter((e) => !startsLater(e));
+        const addedLater = change.add_edges.filter(startsLater);
+        const vertices = (list) => `${list.length === 1 ? "vertex" : "vertices"} ${list.join(", ")}`;
         const parts = [];
-        if (change.add_vertices.length) parts.push(`added vertices ${change.add_vertices.join(", ")}`);
-        if (change.remove_vertices.length) parts.push(`removed vertices ${change.remove_vertices.join(", ")}`);
-        if (change.add_edges.length) parts.push(`added edges ${edges(change.add_edges)}`);
+        if (change.add_vertices.length) parts.push(`added ${vertices(change.add_vertices)}`);
+        if (change.remove_vertices.length) parts.push(`removed ${vertices(change.remove_vertices)}`);
+        if (addedNow.length) parts.push(`added edges ${edges(addedNow)}`);
+        if (addedLater.length) parts.push(`added edges ${edges(addedLater)}, which apply from generation ${g + 1}`);
         if (change.remove_edges.length) parts.push(`removed edges ${edges(change.remove_edges)}`);
-        element.textContent = parts.length ? `Planned change: ${parts.join("; ")}.` : "Planned with no change.";
+        if (parts.length) {
+            element.textContent = `Planned change: ${parts.join("; ")}.`;
+        } else if (isFinalGeneration(g)) {
+            element.textContent = "The chains end here: each vertex has its final node, which takes no trials.";
+        } else {
+            element.textContent = "Planned with no change.";
+        }
     }
 
-    function describeWaiting(waiting) {
-        if (!waiting) {
-            return "";
-        }
+    function isFinalGeneration(g) {
+        const nodes = data.nodes.filter((n) => n.generation === g);
+        return nodes.length > 0 && nodes.every((n) => n.status === "final");
+    }
+
+    function describeWaiting(node) {
+        // A head waits to start the next generation; an added vertex that
+        // hasn't started waits to start its own.
+        const next = node.status === "not_started" ? node.generation : node.generation + 1;
         const reasons = [];
-        if (waiting.incoming.length) {
-            reasons.push(`incoming vertices ${waiting.incoming.join(", ")} haven't finished the previous generation`);
+        if (node.waiting_for.incoming.length) {
+            const vertices = node.waiting_for.incoming.join(", ");
+            reasons.push(`incoming vertices ${vertices} haven't finished generation ${next - 1}`);
         }
-        if (waiting.unplanned) {
-            reasons.push("the next generation hasn't been planned yet");
+        if (node.waiting_for.unplanned) {
+            reasons.push(`generation ${next} hasn't been planned yet`);
         }
-        return reasons.length ? `Waiting because ${reasons.join(" and ")}.` : "About to grow.";
+        const action = node.status === "not_started" ? "start" : "grow";
+        return reasons.length
+            ? `Waiting to ${action} because ${reasons.join(" and ")}.`
+            : `About to ${action} into generation ${next}.`;
     }
 
     function renderDetails() {
@@ -186,7 +284,7 @@
             ["Generation", generation],
             ["Status", status.label],
         ];
-        if (node && node.target_n_trials !== null) {
+        if (node && node.target_n_trials !== null && node.status !== "final") {
             rows.push(["Trials", `${node.n_completed_trials} of ${node.target_n_trials} done, ${node.n_pending_trials} in progress`]);
         }
         if (node && node.summary !== null) {
@@ -194,7 +292,7 @@
         }
         if (vertex) {
             const until = vertex.last_generation === null ? " onwards" : ` to ${vertex.last_generation}`;
-            rows.push(["Generations", `${vertex.first_generation}${until}`]);
+            rows.push(["In the network", `generation ${vertex.first_generation}${until}`]);
         }
         let html = '<table class="table table-sm">';
         rows.forEach(([key, value]) => {
@@ -202,7 +300,7 @@
         });
         html += "</table>";
         if (node && node.waiting_for) {
-            html += `<p>${escapeHtml(describeWaiting(node.waiting_for))}</p>`;
+            html += `<p>${escapeHtml(describeWaiting(node))}</p>`;
         }
         if (node && node.trials.length) {
             html += `<h3 class="h6">Trials of node ${node.id}</h3><table class="table table-sm">`;
@@ -266,12 +364,14 @@
             .map((s) => `<span><span class="graph-chain-swatch" style="background:${s.color}"></span>${escapeHtml(s.label)}</span>`)
             .join("") +
             '<span><span class="graph-chain-swatch" style="border:3px solid #20c997"></span>Added at this generation</span>' +
-            '<span><span class="graph-chain-swatch" style="border:3px dashed #dc3545"></span>Removed at this generation</span>';
+            '<span><span class="graph-chain-swatch" style="border:3px dashed #dc3545"></span>Removed: takes no trials (vertex) or no longer used (edge) from this generation</span>';
     }
 
     cy = cytoscape({
         container: document.getElementById("graph-chain-canvas"),
         autoungrabify: false,
+        // Stops a small graph being blown up to fill the canvas.
+        maxZoom: 1.3,
         boxSelectionEnabled: false,
         style: [
             {
@@ -283,9 +383,9 @@
                     "text-valign": "center",
                     "text-halign": "center",
                     "text-wrap": "wrap",
-                    "font-size": 10,
-                    width: 40,
-                    height: 40,
+                    "font-size": 13,
+                    width: 48,
+                    height: 48,
                 },
             },
             { selector: "node.absent", style: { opacity: 0.12 } },
@@ -301,16 +401,27 @@
                     width: 2,
                     "line-color": "#adb5bd",
                     "target-arrow-color": "#adb5bd",
+                    "source-arrow-color": "#adb5bd",
                     "target-arrow-shape": "triangle",
                     "curve-style": "bezier",
                     "arrow-scale": 0.8,
                 },
             },
-            { selector: "edge.inactive", style: { display: "none" } },
-            { selector: "edge.added", style: { "line-color": "#20c997", "target-arrow-color": "#20c997", width: 3 } },
+            { selector: "edge.inactive, edge.merged", style: { display: "none" } },
+            { selector: "edge.both", style: { "source-arrow-shape": "triangle", "curve-style": "straight" } },
+            {
+                selector: "edge.added",
+                style: { "line-color": "#20c997", "target-arrow-color": "#20c997", "source-arrow-color": "#20c997", width: 3 },
+            },
             {
                 selector: "edge.removed",
-                style: { "line-color": "#dc3545", "target-arrow-color": "#dc3545", "line-style": "dashed", opacity: 0.6 },
+                style: {
+                    "line-color": "#dc3545",
+                    "target-arrow-color": "#dc3545",
+                    "source-arrow-color": "#dc3545",
+                    "line-style": "dashed",
+                    opacity: 0.6,
+                },
             },
         ],
     });
