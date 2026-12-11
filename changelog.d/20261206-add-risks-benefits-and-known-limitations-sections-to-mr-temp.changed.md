@@ -1,0 +1,1 @@
+The merge request template (`.gitlab/merge_request_templates/Default.md`) and the `branch-review` skill now include a **Risks & benefits** section (with **Benefits**, **Risks / trade-offs**, and a one-line **Verdict**) and a **Known limitations** section for specific gaps and follow-up issues.
