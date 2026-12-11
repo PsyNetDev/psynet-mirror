@@ -392,8 +392,6 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         experiment,
         propagate_failure: bool,
         vertex_id: int,
-        incoming_vertex_ids=None,
-        outgoing_vertex_ids=None,
         participant=None,
         participant_group=None,
         block=None,
@@ -487,7 +485,7 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         """The vertices whose nodes at the previous generation fed this node."""
         if self.network is None:
             raise AttributeError(
-                "GraphChainNode.incoming_vertex_ids is now derived from "
+                "GraphChainNode.incoming_vertex_ids is derived from "
                 "GraphChainEdge rows and is only available once the node has "
                 "been assigned to a network."
             )
@@ -498,7 +496,7 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         """The vertices whose nodes at the next generation this node feeds."""
         if self.network is None:
             raise AttributeError(
-                "GraphChainNode.outgoing_vertex_ids is now derived from "
+                "GraphChainNode.outgoing_vertex_ids is derived from "
                 "GraphChainEdge rows and is only available once the node has "
                 "been assigned to a network."
             )
@@ -531,7 +529,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
     network_structure
         A representation of the graph structure to instantiate.
         The representation consistes of a dictionary of vertices and edges.
-        E.g. {"vertices": [1,2], "edges": [{"origin": 1, "target": 2, "properties": {"type": "default"}}]}
+        E.g. {"vertices": [1,2], "edges": [{"origin": 1, "target": 2}]}
 
         The "blocks" and "participant_groups" keys are optional and can be used to specify the blocks and participant groups for each vertex.
         E.g. {"vertices": [1,2], "edges": [{"origin": 1, "target": 2}], "blocks": {1: "block1", 2: "block2"], "participant_groups": {1: "group1", 2: "group2"}}

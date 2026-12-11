@@ -393,7 +393,7 @@ class Exp(psynet.experiment.Experiment):
             <code>
             {
                 "vertices": [1,2],
-                "edges": [{"origin": 1, "target": 2, "properties": {"type": "default"}}]
+                "edges": [{"origin": 1, "target": 2}]
             }
             </code>
         """
