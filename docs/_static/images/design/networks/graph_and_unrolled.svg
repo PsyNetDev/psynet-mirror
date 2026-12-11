@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 250" width="600" height="250" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<defs>
+<marker id="arrow-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#6b7280"/></marker>
+<marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1d4ed8"/></marker>
+<marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#b45309"/></marker>
+</defs>
+<rect width="600" height="250" rx="10" fill="#ffffff"/>
+<text x="80" y="22" font-size="10" fill="#4b5563" text-anchor="middle" font-weight="600" letter-spacing="0.6">THE NETWORK</text>
+<line x1="74" y1="82.0" x2="74" y2="103.0" stroke="#1d4ed8" stroke-width="1.3" marker-end="url(#arrow-blue)"/>
+<line x1="86" y1="104.0" x2="86" y2="83.0" stroke="#1d4ed8" stroke-width="1.3" marker-end="url(#arrow-blue)"/>
+<line x1="80" y1="134.0" x2="80" y2="155.0" stroke="#1d4ed8" stroke-width="1.3" marker-end="url(#arrow-blue)"/>
+<circle cx="80" cy="67.0" r="15" fill="#f3f4f6" stroke="#4b5563" stroke-width="1.5"/>
+<text x="80" y="71.5" font-size="12" fill="#111827" text-anchor="middle" >A</text>
+<circle cx="80" cy="119.0" r="15" fill="#f3f4f6" stroke="#4b5563" stroke-width="1.5"/>
+<text x="80" y="123.5" font-size="12" fill="#111827" text-anchor="middle" >B</text>
+<circle cx="80" cy="171.0" r="15" fill="#f3f4f6" stroke="#4b5563" stroke-width="1.5"/>
+<text x="80" y="175.5" font-size="12" fill="#111827" text-anchor="middle" >C</text>
+<text x="380" y="22" font-size="10" fill="#4b5563" text-anchor="middle" font-weight="600" letter-spacing="0.6">OVER GENERATIONS</text>
+<text x="240.0" y="42" font-size="11" fill="#6b7280" text-anchor="middle" >Gen 0</text>
+<text x="304.0" y="42" font-size="11" fill="#6b7280" text-anchor="middle" >Gen 1</text>
+<text x="368.0" y="42" font-size="11" fill="#6b7280" text-anchor="middle" >Gen 2</text>
+<text x="432.0" y="42" font-size="11" fill="#6b7280" text-anchor="middle" >Gen 3</text>
+<text x="174" y="71.5" font-size="12" fill="#6b7280" text-anchor="start" >A</text>
+<text x="174" y="123.5" font-size="12" fill="#6b7280" text-anchor="start" >B</text>
+<text x="174" y="175.5" font-size="12" fill="#6b7280" text-anchor="start" >C</text>
+<line x1="260" y1="67.0" x2="283" y2="67.0" stroke="#6b7280" stroke-width="1.5" marker-end="url(#arrow-grey)"/>
+<line x1="324" y1="67.0" x2="347" y2="67.0" stroke="#6b7280" stroke-width="1.5" marker-end="url(#arrow-grey)"/>
+<line x1="388" y1="67.0" x2="411" y2="67.0" stroke="#6b7280" stroke-width="1.5" marker-end="url(#arrow-grey)"/>
+<line x1="260" y1="119.0" x2="283" y2="119.0" stroke="#6b7280" stroke-width="1.5" marker-end="url(#arrow-grey)"/>
+<line x1="324" y1="119.0" x2="347" y2="119.0" stroke="#b45309" stroke-width="1.5" marker-end="url(#arrow-amber)"/>
+<line x1="388" y1="119.0" x2="411" y2="119.0" stroke="#6b7280" stroke-width="1.5" marker-end="url(#arrow-grey)"/>
+<line x1="260" y1="171.0" x2="283" y2="171.0" stroke="#6b7280" stroke-width="1.5" marker-end="url(#arrow-grey)"/>
+<line x1="324" y1="171.0" x2="347" y2="171.0" stroke="#6b7280" stroke-width="1.5" marker-end="url(#arrow-grey)"/>
+<line x1="388" y1="171.0" x2="411" y2="171.0" stroke="#6b7280" stroke-width="1.5" marker-end="url(#arrow-grey)"/>
+<line x1="254" y1="80" x2="290" y2="105" stroke="#1d4ed8" stroke-width="1.3" marker-end="url(#arrow-blue)"/>
+<line x1="318" y1="80" x2="354" y2="105" stroke="#b45309" stroke-width="1.3" marker-end="url(#arrow-amber)"/>
+<line x1="382" y1="80" x2="418" y2="105" stroke="#1d4ed8" stroke-width="1.3" marker-end="url(#arrow-blue)"/>
+<line x1="254" y1="106" x2="290" y2="81" stroke="#1d4ed8" stroke-width="1.3" marker-end="url(#arrow-blue)"/>
+<line x1="318" y1="106" x2="354" y2="81" stroke="#1d4ed8" stroke-width="1.3" marker-end="url(#arrow-blue)"/>
+<line x1="382" y1="106" x2="418" y2="81" stroke="#1d4ed8" stroke-width="1.3" marker-end="url(#arrow-blue)"/>
+<line x1="254" y1="132" x2="290" y2="157" stroke="#1d4ed8" stroke-width="1.3" marker-end="url(#arrow-blue)"/>
+<line x1="318" y1="132" x2="354" y2="157" stroke="#1d4ed8" stroke-width="1.3" marker-end="url(#arrow-blue)"/>
+<line x1="382" y1="132" x2="418" y2="157" stroke="#1d4ed8" stroke-width="1.3" marker-end="url(#arrow-blue)"/>
+<rect x="220" y="54" width="40" height="26" rx="6" fill="#f3f4f6" stroke="#4b5563" stroke-width="1.5"/>
+<text x="240.0" y="71.5" font-size="12" fill="#111827" text-anchor="middle" >A0</text>
+<rect x="284" y="54" width="40" height="26" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="1.5"/>
+<text x="304.0" y="71.5" font-size="12" fill="#111827" text-anchor="middle" >A1</text>
+<rect x="348" y="54" width="40" height="26" rx="6" fill="#f3f4f6" stroke="#4b5563" stroke-width="1.5"/>
+<text x="368.0" y="71.5" font-size="12" fill="#111827" text-anchor="middle" >A2</text>
+<rect x="412" y="54" width="40" height="26" rx="6" fill="#f3f4f6" stroke="#4b5563" stroke-width="1.5"/>
+<text x="432.0" y="71.5" font-size="12" fill="#111827" text-anchor="middle" >A3</text>
+<rect x="220" y="106" width="40" height="26" rx="6" fill="#f3f4f6" stroke="#4b5563" stroke-width="1.5"/>
+<text x="240.0" y="123.5" font-size="12" fill="#111827" text-anchor="middle" >B0</text>
+<rect x="284" y="106" width="40" height="26" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="1.5"/>
+<text x="304.0" y="123.5" font-size="12" fill="#111827" text-anchor="middle" >B1</text>
+<rect x="348" y="106" width="40" height="26" rx="6" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.5"/>
+<text x="368.0" y="123.5" font-size="12" fill="#111827" text-anchor="middle" >B2</text>
+<rect x="412" y="106" width="40" height="26" rx="6" fill="#f3f4f6" stroke="#4b5563" stroke-width="1.5"/>
+<text x="432.0" y="123.5" font-size="12" fill="#111827" text-anchor="middle" >B3</text>
+<rect x="220" y="158" width="40" height="26" rx="6" fill="#f3f4f6" stroke="#4b5563" stroke-width="1.5"/>
+<text x="240.0" y="175.5" font-size="12" fill="#111827" text-anchor="middle" >C0</text>
+<rect x="284" y="158" width="40" height="26" rx="6" fill="#f3f4f6" stroke="#4b5563" stroke-width="1.5"/>
+<text x="304.0" y="175.5" font-size="12" fill="#111827" text-anchor="middle" >C1</text>
+<rect x="348" y="158" width="40" height="26" rx="6" fill="#f3f4f6" stroke="#4b5563" stroke-width="1.5"/>
+<text x="368.0" y="175.5" font-size="12" fill="#111827" text-anchor="middle" >C2</text>
+<rect x="412" y="158" width="40" height="26" rx="6" fill="#f3f4f6" stroke="#4b5563" stroke-width="1.5"/>
+<text x="432.0" y="175.5" font-size="12" fill="#111827" text-anchor="middle" >C3</text>
+<text x="300.0" y="222" font-size="12" fill="#6b7280" text-anchor="middle" font-style="italic">B2 is made from B1, down its own chain, and from A1, along the link from A.</text>
+</svg>

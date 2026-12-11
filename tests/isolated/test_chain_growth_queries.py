@@ -1000,6 +1000,28 @@ def test_graph_readiness_waits_for_all_incoming_heads(db_session, participant):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_failed_source_chain_does_not_block_its_targets(db_session, participant):
+    trial_maker = graph_trial_maker()
+    trial_maker.create_networks_across(get_experiment())
+    networks = graph_networks(trial_maker)
+
+    networks[1].fail(reason="test")
+    for vertex_id in [2, 3]:
+        add_trial(
+            GrowthQueryGraphTrial, networks[vertex_id].head, participant, finalized=True
+        )
+    db.session.commit()
+
+    ready_ids = {n.id for n in trial_maker.get_networks_ready_to_grow()}
+    assert networks[3].id in ready_ids
+    trial_maker.grow_network(networks[3], get_experiment())
+    assert list(networks[3].head.incoming_contents) == [2]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_finalization_fast_path_is_scoped(db_session, participant, monkeypatch):
     trial_maker = make_graph_trial_maker(
         {

@@ -1245,7 +1245,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
         Select edges into the target at ``generation`` whose origin is not ready.
 
         The origin is ready when its node at ``generation - 1`` has finished
-        its trials. Callers correlate the select and test that it is empty.
+        its trials. A failed origin never will, so its edge is ignored, as
+        :meth:`_generation_is_due` ignores it. Callers correlate the select
+        and test that it is empty.
         """
         incoming_network = aliased(self.network_class)
         incoming_head = aliased(self.node_class)
@@ -1256,7 +1258,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 and_(
                     incoming_network.trial_maker_id == GraphChainEdge.trial_maker_id,
                     incoming_network.vertex_id == GraphChainEdge.origin_vertex_id,
-                    incoming_network.failed.is_(False),
                 ),
             )
             .outerjoin(
@@ -1273,6 +1274,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 GraphChainEdge.target_vertex_id == target_vertex_id,
                 _edge_applies_at(generation),
                 incoming_head.id.is_(None),
+                or_(
+                    incoming_network.id.is_(None),
+                    incoming_network.failed.is_(False),
+                ),
             )
         )
 
