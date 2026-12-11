@@ -1843,13 +1843,23 @@ class ChainTrialMaker(NetworkTrialMaker):
                     "gives a node one answer: pass groups_per_node instead of "
                     "trials_per_node."
                 )
+            groups_per_node = 1 if groups_per_node is None else groups_per_node
+            answers_per_node = groups_per_node
         elif groups_per_node is not None:
             raise ValueError(
                 f"Trial maker {id_!r}: groups_per_node needs sync_group_type."
             )
+        else:
+            trials_per_node = 1 if trials_per_node is None else trials_per_node
+            answers_per_node = trials_per_node
+        if answers_per_node < 1:
+            raise ValueError(
+                f"Trial maker {id_!r}: trials_per_node and groups_per_node "
+                f"must be at least 1, got {answers_per_node!r}."
+            )
         self.trials_per_node = trials_per_node
         self.groups_per_node = groups_per_node
-        self.answers_per_node = trials_per_node or groups_per_node or 1
+        self.answers_per_node = answers_per_node
         self.check_performance_at_end = check_performance_at_end
         self.check_performance_every_trial = check_performance_every_trial
         self.propagate_failure = propagate_failure
@@ -3433,16 +3443,13 @@ class ChainTrialMaker(NetworkTrialMaker):
         )
 
     def network_is_ready_to_grow(self, network):
-        head = network.head
+        """Whether ``network`` is ready to grow, by the same query the growth poller uses."""
+        db.session.flush()
         return (
-            not network.failed
-            and not network.full
-            and not network.async_post_grow_network_pending
-            and head is not None
-            and head.can_spawn
-            and not head.async_on_deploy_pending
-            and head.reached_target_n_trials
-            and len(head.pending_trials) == 0
+            db.session.execute(
+                self.ready_to_grow_network_id_select([network.id])
+            ).first()
+            is not None
         )
 
     def call_grow_network(self, network, check_readiness=True):

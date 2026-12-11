@@ -1,1 +1,1 @@
-Added two example studies to the social transmission networks design page: melodies spreading between villages, and cooperation when people choose their partners.
+Added a design page on social transmission networks, which explains how chains become networks, the ways PsyNet can run them, how they grow, and populations, with example studies including melodies spreading between villages and cooperation when people choose their partners.

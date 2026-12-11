@@ -349,7 +349,9 @@ end of a round. Two settings keep the vertex for a newcomer instead:
 Newcomers join at the start of a round, so the grouper must admit them to
 running groups (see :ref:`sync-admission-points`).
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`
-runs at the start of every round, after the leavers' vertices have gone.
+runs at the start of every round. It sees the network as it was in the last
+round, including the vertices of members who have just left, which PsyNet
+removes after applying the plan's change.
 Members keep their vertex, and newcomers take the vacant vertices in order;
 a newcomer left without one sits out the round. A member never moves to
 another vertex, because they would carry what they saw outside the

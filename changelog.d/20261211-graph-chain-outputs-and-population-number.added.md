@@ -1,1 +1,1 @@
-Added `GraphChainTrialMaker.get_outputs`, which returns what each node of a finished generation produced, so that `plan_generation` can change the network from the previous generation's results. With `HeldGraphChainTrialMaker`, a `network_structure` function can now also take `population_number`, for example to alternate conditions between groups.
+Added `GraphChainTrialMaker.get_outputs`, which returns what each node of a finished generation produced, so that `plan_generation` can change the network from the previous generation's results.
