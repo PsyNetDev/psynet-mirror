@@ -335,10 +335,6 @@
         }
     }
 
-    function lifetime(vertex) {
-        return vertex.first_generation > 0 ? `joined at ${vertex.first_generation}` : "";
-    }
-
     function renderTable() {
         const table = document.getElementById("graph-chain-table");
         const generations = [...Array(data.max_generation + 1).keys()];
@@ -348,7 +344,7 @@
         });
         html += "</tr></thead><tbody>";
         data.vertices.forEach((vertex) => {
-            html += `<tr><th>${vertex.id} <span class="text-muted fw-normal small">${lifetime(vertex)}</span></th>`;
+            html += `<tr><th>${vertex.id}</th>`;
             generations.forEach((g) => {
                 const classes = [];
                 if (g === generation) classes.push("current");
