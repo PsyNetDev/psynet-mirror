@@ -1,1 +1,1 @@
-Deprecated `max_nodes_per_chain` on `GraphChainTrialMaker` in favour of `n_generations`, the number of generations that take responses. `n_generations` is now required.
+Deprecated `max_nodes_per_chain` on `GraphChainTrialMaker` in favour of `n_generations`, the number of generations that take responses. `max_nodes_per_chain` still works, with a warning, but passing neither now raises an error.

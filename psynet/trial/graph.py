@@ -492,6 +492,8 @@ class GraphChainTrial(_SeedBundleMixin, ChainTrial):
             and self.finalized
             and not self.is_repeat_trial
             and self.node.has_output
+            # Such an output came from content_without_responses, not trials.
+            and not self.node.output_without_responses
         )
         super().fail(reason)
         if contributed:
@@ -1239,9 +1241,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
         from ..experiment import get_experiment
 
         experiment = get_experiment()
+        nodes = self.get_nodes(generation, population)
+        self._compute_outputs(nodes.values(), experiment, participant=None)
         return {
             vertex_id: self._node_output(node, experiment, None)
-            for vertex_id, node in self.get_nodes(generation, population).items()
+            for vertex_id, node in nodes.items()
         }
 
     def _candidate_query(self, participant, experiment, *, focused=True):
@@ -1516,6 +1520,23 @@ class GraphChainTrialMaker(ChainTrialMaker):
             db.session.add(vertex)
             vertices[vertex_id] = vertex
 
+        # Before removing vertices, which close their edges at this
+        # generation, so that a plan can also cut a removed vertex's edges.
+        for spec in change.get("remove_edges", []):
+            edges = open_edges(
+                origin_vertex_id=spec["origin"], target_vertex_id=spec["target"]
+            )
+            if not edges:
+                raise ValueError(
+                    f"There is no edge from {spec['origin']} to {spec['target']} "
+                    f"in trial maker {self.id!r} to remove."
+                )
+            for edge in edges:
+                if edge.first_generation >= generation:
+                    db.session.delete(edge)
+                else:
+                    edge.last_generation = generation - 1
+
         for vertex_id in change.get("remove_vertices", []):
             vertex = present_vertex(vertex_id)
             if vertex.first_generation >= generation:
@@ -1536,21 +1557,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
                     db.session.delete(edge)
                 else:
                     edge.last_generation = generation
-
-        for spec in change.get("remove_edges", []):
-            edges = open_edges(
-                origin_vertex_id=spec["origin"], target_vertex_id=spec["target"]
-            )
-            if not edges:
-                raise ValueError(
-                    f"There is no edge from {spec['origin']} to {spec['target']} "
-                    f"in trial maker {self.id!r} to remove."
-                )
-            for edge in edges:
-                if edge.first_generation >= generation:
-                    db.session.delete(edge)
-                else:
-                    edge.last_generation = generation - 1
 
         for spec in change.get("add_edges", []):
             origin = present_vertex(spec["origin"])
@@ -1725,8 +1731,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         # We set participant = None because of Dallinger's constraint of not allowing participants
         # to create nodes after they have finished working.
         participant = None
-        head = network.head
         if not check_readiness or self.network_is_ready_to_grow(network):
+            head = network.head
             seed_bundle = self.create_seed_bundle(head, experiment, participant)
             sources = [head, *head.get_incoming_nodes()]
             node = self.node_class(
@@ -1969,7 +1975,6 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         n_participants_completion: Literal["experiment", "trial_maker"] = "experiment",
         fail_trials_on_premature_exit: bool = False,
         fail_trials_on_participant_performance_check: bool = False,
-        choose_participant_group: Optional[callable] = None,
         sync_group_max_wait_time: Optional[Union[float, Callable]] = NoArgumentProvided,
         sync_group_max_wait_action: Literal["fail", "leave_group"] = "fail",
         sync_group_late_after: Optional[float] = None,
@@ -2022,12 +2027,12 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             n_generations=n_generations,
             check_performance_at_end=check_performance_at_end,
             check_performance_every_trial=check_performance_every_trial,
+            recruit_mode=None if target_n_participants is None else "n_participants",
             target_n_participants=target_n_participants,
             n_participants_completion=n_participants_completion,
             fail_trials_on_premature_exit=fail_trials_on_premature_exit,
             fail_trials_on_participant_performance_check=fail_trials_on_participant_performance_check,
             wait_for_previous_generation=True,
-            choose_participant_group=choose_participant_group,
             sync_group_type=sync_group_type,
             sync_group_max_wait_time=sync_group_max_wait_time,
             sync_group_max_wait_action=sync_group_max_wait_action,
@@ -2142,11 +2147,6 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             self._end_held_generation(experiment, population, kept, previous)
             population.generation += 1
         generation = population.generation
-        if generation >= self.n_generations:
-            for member in members:
-                member.current_trial, member.trial_status = None, "exit"
-            return
-
         heads = {
             network.vertex_id: network.head
             for network in self.network_class.query.filter_by(
@@ -2156,6 +2156,13 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             and network.head.degree == generation
             and network.target_n_nodes > generation
         }
+        if not heads:
+            # The last generation is over, or no vertex is left to hold.
+            for member in members:
+                if generation < self.n_generations:
+                    group.remove_participant(member, reason="finished")
+                member.current_trial, member.trial_status = None, "exit"
+            return
         # A member never moves to another vertex, so one whose vertex has
         # left the network finishes.
         homeless = [
