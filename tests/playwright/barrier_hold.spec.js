@@ -21,52 +21,62 @@ function deferred() {
   return { promise, resolve };
 }
 
+function withinStep(promise, what) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Timed out after ${STEP_TIMEOUT_MS} ms waiting for ${what}.`)),
+      STEP_TIMEOUT_MS
+    );
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 async function delayChatSocketOpen(context) {
-  let currentSocket;
-  let socketCount = 0;
-  const attempts = Array.from({ length: 2 }, () => ({
-    created: deferred(),
-    opened: deferred(),
-    release: deferred()
-  }));
+  // The chat client replaces a socket still connecting after 2 s, so every
+  // socket opened during a phase waits for that phase's release.
+  const phase = () => ({ created: deferred(), opened: deferred(), release: deferred() });
+  const initial = phase();
+  const reconnect = phase();
+  let currentPhase = initial;
+  let joinedSocket;
 
   await context.routeWebSocket(
     (url) => url.pathname === "/experiment-socket",
     async (socket) => {
-      const attempt = socketCount;
-      socketCount += 1;
-      attempts[attempt]?.created.resolve();
-      await attempts[attempt]?.release.promise;
-      currentSocket = socket;
+      const socketPhase = currentPhase;
+      socketPhase.created.resolve();
+      await socketPhase.release.promise;
       const server = socket.connectToServer();
       socket.onMessage((message) => {
         if (String(message).includes('"type":"join_room"')) {
-          attempts[attempt]?.opened.resolve();
+          joinedSocket = socket;
+          socketPhase.opened.resolve();
         }
         server.send(message);
       });
     }
   );
 
+  const handle = ({ created, opened, release }) => ({
+    created: () => withinStep(created.promise, "the chat socket to be created"),
+    opened: () => withinStep(opened.promise, "the chat socket to join the room"),
+    release: release.resolve
+  });
   return {
-    initial: {
-      created: attempts[0].created.promise,
-      opened: attempts[0].opened.promise,
-      release: attempts[0].release.resolve
-    },
-    reconnect: {
-      created: attempts[1].created.promise,
-      opened: attempts[1].opened.promise,
-      release: attempts[1].release.resolve
-    },
+    initial: handle(initial),
+    reconnect: handle(reconnect),
     disconnect: () => {
-      void currentSocket.close({
+      currentPhase = reconnect;
+      void joinedSocket.close({
         code: 1012,
         reason: "Exercise chat reconnect"
       });
     },
-    releaseAll: () =>
-      attempts.forEach((attempt) => attempt.release.resolve())
+    releaseAll: () => {
+      initial.release.resolve();
+      reconnect.release.resolve();
+    }
   };
 }
 
@@ -190,7 +200,7 @@ test("default barriers hold the current page until websocket release", { tag: "@
     // The first participant's chat transport is still CONNECTING here. Hold
     // channels are not routed, so both participants must already have reached
     // the round results before the chat transport is released.
-    await delayedChatSocket.initial.created;
+    await delayedChatSocket.initial.created();
     const chatMessage = "Barrier hold chatroom regression";
     const chatInput = firstParticipant.locator("#chatroom-chat-input");
     const sendButton = firstParticipant.locator("#chatroom-send-btn");
@@ -207,7 +217,7 @@ test("default barriers hold the current page until websocket release", { tag: "@
     await expect(chatInput).toHaveValue(chatMessage);
 
     delayedChatSocket.initial.release();
-    await delayedChatSocket.initial.opened;
+    await delayedChatSocket.initial.opened();
     // Send stays disabled until the first history snapshot has been applied.
     await expect(sendButton).toBeEnabled({ timeout: STEP_TIMEOUT_MS });
     await Promise.all([
@@ -251,13 +261,13 @@ test("default barriers hold the current page until websocket release", { tag: "@
     ).not.toContainText("Participant ");
 
     delayedChatSocket.disconnect();
-    await delayedChatSocket.reconnect.created;
+    await delayedChatSocket.reconnect.created();
     await expect(sendButton).toBeDisabled();
 
     const reconnectMessage = "Chat still works after reconnect";
     await chatInput.fill(reconnectMessage);
     delayedChatSocket.reconnect.release();
-    await delayedChatSocket.reconnect.opened;
+    await delayedChatSocket.reconnect.opened();
     await expect(sendButton).toBeEnabled();
     await sendButton.click();
     await Promise.all([
