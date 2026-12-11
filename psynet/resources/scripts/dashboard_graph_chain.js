@@ -65,7 +65,8 @@
         if (!node || node.target_n_trials === null || node.status === "final") {
             return "";
         }
-        return `${node.n_completed_trials}/${node.target_n_trials}`;
+        const pending = node.n_pending_trials ? ` +${node.n_pending_trials}` : "";
+        return `${node.n_completed_trials}/${node.target_n_trials}${pending}`;
     }
 
     function populationName(population) {
@@ -91,7 +92,14 @@
         }
         renderPopulationSelect();
         const population = populations.find((p) => p.number === populationNumber) || EMPTY_POPULATION;
-        data = { ...population, plans_generations: payload.plans_generations, vertex_holders: payload.vertex_holders };
+        data = {
+            ...population,
+            plans_generations: payload.plans_generations,
+            waits_for_previous_generation: payload.waits_for_previous_generation,
+            n_generations: payload.n_generations,
+            counts_groups: payload.counts_groups,
+            vertex_holders: payload.vertex_holders,
+        };
         nodeIndex = new Map(data.nodes.map((n) => [`${n.vertex_id}:${n.generation}`, n]));
         slider.max = data.max_generation;
         if (liveSwitch.checked) {
@@ -276,7 +284,8 @@
         if (removed.length) parts.push(`removed ${vertices(removed)} (no more trials)`);
         if (addedEdges.length) parts.push(`added edges ${edges(addedEdges)}`);
         if (removedEdges.length) parts.push(`edges no longer used: ${edges(removedEdges)}`);
-        const undecided = data.plans_generations && !data.planned_generations.includes(g);
+        // The final generation takes no trials, so it is never planned.
+        const undecided = data.plans_generations && g < data.n_generations && !data.planned_generations.includes(g);
         if (parts.length) {
             element.textContent =
                 `Changes at this generation: ${parts.join("; ")}.` +
@@ -354,10 +363,19 @@
         let html = reasons.length
             ? `Waiting to ${action} because ${reasons.join(" and ")}.`
             : `About to ${action} into generation ${next}.`;
+        if (node.waiting_for.unplanned && data.waits_for_previous_generation) {
+            const unfinished = data.nodes.filter(
+                (n) => n.generation === next - 1 && ["collecting", "not_started"].includes(n.status) && !incoming.includes(n.vertex_id),
+            );
+            if (unfinished.length) {
+                const held = unfinished.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} (${progress(n) || "not started"})`);
+                html += ` Generation ${next} is planned once every vertex has finished generation ${next - 1}; still unfinished: ${held.join(", ")}.`;
+            }
+        }
         const roots = rootBlockers(node);
         const direct = roots.every((n) => incoming.includes(n.vertex_id) && n.generation === next - 1);
         if (roots.length && !direct) {
-            const held = roots.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} at generation ${n.generation} (${progress(n)} done, ${n.n_pending_trials} in progress)`);
+            const held = roots.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} at generation ${n.generation} (${n.n_completed_trials}/${n.target_n_trials} done, ${n.n_pending_trials} in progress)`);
             html += roots.length === 1
                 ? ` The holdup is ${held[0]}, which is still collecting trials.`
                 : ` The holdups are ${held.join(", ")}, which are still collecting trials.`;
@@ -382,10 +400,11 @@
             rows.push(["Held by", `participant ${node.holder}`]);
         }
         if (node && node.target_n_trials !== null && node.status !== "final") {
-            rows.push(["Trials", `${node.n_completed_trials} of ${node.target_n_trials} done, ${node.n_pending_trials} in progress`]);
+            const unit = data.counts_groups ? "Group answers" : "Trials";
+            rows.push([unit, `${node.n_completed_trials} of ${node.target_n_trials} done, ${node.n_pending_trials} in progress`]);
         }
         if (node && node.summary !== null) {
-            rows.push(["Content", node.summary]);
+            rows.push(["Started with", node.summary]);
         }
         if (vertex) {
             const until = vertex.last_generation === null ? " onwards" : ` to ${vertex.last_generation}`;
@@ -403,7 +422,8 @@
             html += '<h3 class="h6">Trials</h3><table class="table table-sm">';
             html += "<tr><th>Trial</th><th>Participant</th><th>Status</th><th>Started</th><th>Answer</th></tr>";
             node.trials.forEach((trial) => {
-                const cells = [trial.id, trial.participant_id ?? "", trial.status, ago(trial.seconds_since_start), trial.answer ?? ""];
+                const status = trial.failed_reason ? `${trial.status} (${trial.failed_reason})` : trial.status;
+                const cells = [trial.id, trial.participant_id ?? "", status, ago(trial.seconds_since_start), trial.answer ?? ""];
                 html += `<tr>${cells.map((c) => `<td>${escapeHtml(c)}</td>`).join("")}</tr>`;
             });
             html += "</table>";
@@ -605,5 +625,6 @@
 
     renderLegend();
     setData(config.data);
+    document.getElementById("graph-chain-refresh-status").textContent = `Loaded ${new Date().toLocaleTimeString()}`;
     setInterval(refresh, REFRESH_MS);
 })();

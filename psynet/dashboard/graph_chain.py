@@ -20,12 +20,14 @@ from dallinger.models import timenow
 from sqlalchemy import func, select
 
 from psynet.data import db
+from psynet.trial.chain import _answer_key
 from psynet.trial.graph import (
     GraphChainEdge,
     GraphChainGeneration,
     GraphChainVertex,
     HeldGraphChainTrialMaker,
 )
+from psynet.trial.main import Trial
 from psynet.utils import get_logger
 
 SUMMARY_LENGTH = 80
@@ -41,6 +43,9 @@ def graph_chain_dashboard_data(trial_maker):
     dict
         ``plans_generations``, whether generations wait for
         :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`;
+        ``waits_for_previous_generation``, whether planning waits for the
+        whole previous generation; ``n_generations``; ``counts_groups``,
+        whether trial counts are in sync groups (``groups_per_node``);
         ``vertex_holders``, whether groups hold the vertices, as with
         :class:`~psynet.trial.graph.HeldGraphChainTrialMaker`; and
         ``populations``, one entry per population, with its ``number``,
@@ -54,6 +59,10 @@ def graph_chain_dashboard_data(trial_maker):
     return {
         "trial_maker_id": trial_maker.id,
         "plans_generations": trial_maker.plans_generations and not held,
+        "waits_for_previous_generation": trial_maker.wait_for_previous_generation
+        and not held,
+        "n_generations": trial_maker.n_generations,
+        "counts_groups": trial_maker._counts_groups,
         "vertex_holders": held,
         "populations": [
             _population_data(trial_maker, population, nodes.get(population.number, []))
@@ -125,9 +134,14 @@ def _population_data(trial_maker, population, nodes):
 def _node_states(trial_maker):
     """Return the shown node states, by population number."""
     network_cls, node_cls = trial_maker.network_class, trial_maker.node_class
+    pending_count = (
+        func.count(_answer_key(Trial.__table__).distinct())
+        if trial_maker._counts_groups
+        else func.count()
+    )
     n_pending = (
         trial_maker._pending_trials_for_node(node_cls)
-        .with_only_columns(func.count())
+        .with_only_columns(pending_count)
         .scalar_subquery()
     )
     # Selecting whole node entities here would break the correlation of the
@@ -232,6 +246,7 @@ def _trials_by_node(trial_cls, nodes):
                 "status": status,
                 "seconds_since_start": int((now - trial.creation_time).total_seconds()),
                 "answer": _summarize_answer(trial.answer),
+                "failed_reason": trial.failed_reason if trial.failed else None,
             }
         )
     return trials
