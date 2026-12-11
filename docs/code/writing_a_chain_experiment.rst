@@ -362,7 +362,11 @@ end of a round. Two settings keep the vertex for a newcomer instead:
   the timeline and a newcomer takes their vertex.
 
 Newcomers join at the start of a round, so the grouper must admit them to
-running groups (see :ref:`sync-admission-points`).
+running groups (see :ref:`sync-admission-points`). Members who joined
+together retire together, and a group with no members left closes, so with
+``tenure`` the grouper's ``max_group_size`` must leave room for newcomers to
+join before a cohort retires; otherwise the population stops at that
+generation.
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`
 runs at the start of every round. It sees the network as it was in the last
 round, including the vertices of members who have just left, which PsyNet

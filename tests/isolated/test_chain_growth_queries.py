@@ -1509,6 +1509,30 @@ def test_graph_wait_for_previous_generation(db_session, participant):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_plan_can_remove_a_vertex_and_its_edge(db_session, participant):
+    trial_maker = make_graph_trial_maker(
+        {
+            "vertices": [1, 2, 3],
+            "edges": [{"origin": 1, "target": 3}, {"origin": 2, "target": 3}],
+        },
+        maker_class=PlannedGraphTrialMaker,
+    )
+    trial_maker.planned = []
+    trial_maker.changes = {
+        1: {"remove_vertices": [2], "remove_edges": [{"origin": 2, "target": 3}]}
+    }
+    trial_maker.create_networks_across(get_experiment())
+    finish_heads(trial_maker, participant, [1, 2, 3])
+    poll_growth(trial_maker)
+
+    # Cutting the edge too stops vertex 2's last answer reaching vertex 3.
+    assert graph_networks(trial_maker)[3].head.incoming_vertex_ids == [1]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_invalid_plan_holds_back_only_its_population(
     db_session, participant, caplog
 ):
@@ -2360,6 +2384,28 @@ class NetworkGame(LiveGame):
 
 class LiveGameGraphTrial(GrowthQueryGraphTrial):
     live_game_class = NetworkGame
+
+
+def test_vertex_holders_recruit_by_target_n_participants():
+    trial_maker = held_trial_maker(target_n_participants=6)
+    assert trial_maker.recruit_mode == "n_participants"
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_vertex_holders_finish_when_no_vertex_is_left(db_session):
+    trial_maker = held_trial_maker()
+    trial_maker.changes = {1: {"remove_vertices": [0, 1, 2]}}
+    a, b, c, d = [new_participant() for _ in range(4)]
+    group = holders_group([a, b, c])
+
+    play_round(trial_maker, group, [a, b, c])
+    group.add_participant(d)
+    assert play_round(trial_maker, group, [a, b, c, d]) == {}
+    # The newcomer never held a vertex, but finishes rather than waiting.
+    assert d.trial_status == "exit"
 
 
 def test_vertex_holders_refuses_live_games():

@@ -3452,14 +3452,25 @@ class ChainTrialMaker(NetworkTrialMaker):
         )
 
     def network_is_ready_to_grow(self, network):
-        """Whether ``network`` is ready to grow, by the same query the growth poller uses."""
+        """
+        Whether ``network`` is ready to grow, by the same query the growth poller uses.
+
+        Like the poller, it locks the network, skipping it if another
+        transaction is growing it, and then reloads it, so that two
+        transactions can't both grow the same head.
+        """
         db.session.flush()
-        return (
+        ready = (
             db.session.execute(
-                self.ready_to_grow_network_id_select([network.id])
+                self.ready_to_grow_network_id_select([network.id]).with_for_update(
+                    of=self.network_class, skip_locked=True
+                )
             ).first()
             is not None
         )
+        if ready:
+            db.session.refresh(network)
+        return ready
 
     def call_grow_network(self, network, check_readiness=True):
         from psynet.experiment import get_experiment
