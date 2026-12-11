@@ -17,8 +17,7 @@ other chains, and you choose which, so you decide who learns from whom.
 Cultural evolution researchers also call these networked transmission
 chains.
 
-In PsyNet you build one with a
-:class:`~psynet.trial.graph.GraphChainTrialMaker` (see :ref:`graph_chains`).
+In PsyNet you build one with a graph chain trial maker (:ref:`graph_chains`).
 The demos (see :doc:`/demos/index`) cover the three kinds of network it
 supports. `Two ways to run a network`_ explains them, with teams as a
 variant of new people at each step:
@@ -108,32 +107,24 @@ stands for a **person**, whose view changes as they hear from the people they
 are linked to. This is the setting of models of opinion change and social
 influence, and of network experiments that keep the same participants for the
 whole session, such as those of Derex & Boyd (2016), Becker et al. (2017) and
-Moussaïd et al. (2017). In code, pass
-``vertex_holders=VertexHolders()`` to the trial maker (see
-:class:`~psynet.trial.graph.VertexHolders`): each member holds one vertex,
-the code's name for a chain.
+Moussaïd et al. (2017).
 
 Each possibility comes with a further choice:
 
 - With different people at each step, each node can take **several
-  responses** (``trials_per_node``), which the rule, the node's
-  :meth:`~psynet.trial.graph.GraphChainNode.summarize_trials`, combines, for example by
-  averaging. Several
+  responses**, which the rule combines, for example by averaging. Several
   people answering one node independently are like a committee whose members
   vote. They can instead answer it together, as a **team** that deliberates
-  or plays a live game, so that the chain stands for a lineage of teams
-  (``sync_group_type``; see `Groups and live games`_).
+  or plays a live game, so that the chain stands for a lineage of teams (see
+  `Groups and live games`_).
 - With the same people throughout, you decide what a round without a
-  response means for a chain (the node class's
-  :meth:`~psynet.trial.graph.GraphChainNode.content_without_responses`), and the node
-  records that nobody answered it.
+  response means for a chain, and the node records that nobody answered it.
   When the content is a state, such as an opinion, the member keeps it; when
   it is something done each round, such as a contribution, the round records
   that nothing was done. A member who leaves the group takes their chain with
   them: it leaves the network, and its last response still reaches the
   chains it was linked to. Instead, you can let a **newcomer take over** the
-  leaver's chain (``replace_leavers``), or retire members after a fixed
-  number of rounds (``tenure``) so that
+  leaver's chain, or retire members after a fixed number of rounds so that
   the group's culture outlives its founders, as in the ``microsociety`` demo
   (see :ref:`design-rounds-society`).
 
@@ -190,10 +181,8 @@ many chains but only one observation of the population as a whole.
 Populations can have different networks, which is how you compare conditions:
 for example, ten populations with a centralized network and ten with a
 decentralized one (Becker et al., 2017), or lattices and fully connected
-networks in the melody study below. In code, ``network_structure`` takes a
-list with one structure per population, each with a ``label`` naming its
-condition. Each population has its own chains and its own changes to the
-network. With different people at each step,
+networks in the melody study below. Each population has its own chains
+and its own changes to the network. With different people at each step,
 participants can be kept to one population or allowed to visit several; with
 the same people throughout, each group is one population.
 
@@ -243,14 +232,11 @@ reaches the chains it was linked to. A chain that joins, for example a
 migrant, starts from what its sources produced in the previous generation,
 and reaches others from the next generation.
 
-You decide each generation's change before that generation starts, in the
-trial maker's :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`, from a
+You decide each generation's change before that generation starts, from a
 fixed schedule, from chance, or from what has happened so far. If the change
 depends on the previous generation's responses, for example linking chains
 whose stories have become similar, you make the network wait until every
-chain has finished that generation (``wait_for_previous_generation=True``),
-and :meth:`~psynet.trial.graph.GraphChainTrialMaker.get_outputs` gives you what it
-produced. In network science, this makes it an *adaptive*
+chain has finished that generation. In network science, this makes it an *adaptive*
 network, in which the structure and the content shape each other, as in the
 cooperation study below. With the
 same people throughout, every generation is finished before the next begins,
@@ -295,7 +281,7 @@ A trial that fails before its node grows doesn't count towards the node,
 which waits for another response instead (see :doc:`chains`). A trial that
 fails after its node has grown changes nothing: the nodes already made from
 it, down its chain and along its links, stay, and are marked as made from a
-failed trial (``made_from_failed_trial``). Unlike in a single chain, failure never travels downstream,
+failed trial. Unlike in a single chain, failure never travels downstream,
 because downstream in a network soon means most of the network. The rule is
 the same in both ways of running a network, and the export records the
 marks, so you can trace their influence or leave them out of an analysis.
@@ -369,9 +355,7 @@ What the data records
 
 As well as the usual node and trial tables, the export records each
 population, the generations each chain and link applied to, and the change
-made at each generation, in the :class:`~psynet.trial.graph.GraphChainPopulation`,
-:class:`~psynet.trial.graph.GraphChainVertex`, :class:`~psynet.trial.graph.GraphChainEdge` and
-:class:`~psynet.trial.graph.GraphChainGeneration` tables. From these you can rebuild any population's network
+made at each generation. From these you can rebuild any population's network
 at any generation and trace any node back to the nodes it was made from.
 With the same people throughout, each trial also records which member held
 the chain in that round.
