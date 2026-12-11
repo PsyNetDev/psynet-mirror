@@ -15,6 +15,7 @@ import traceback
 import uuid
 import zipfile
 from collections import Counter, OrderedDict
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from functools import cache, partial
@@ -546,11 +547,11 @@ def _has_used_clock_feature(feature_name, static_present, db_probe):
     return True
 
 
-def _has_active_barrier_work():
+def _has_active_barrier_work(*, in_transaction=False):
     """Return True if any working barrier waiter or active/dissolving SyncGroup exists."""
     from .sync import ParticipantLinkBarrier, SyncGroup
 
-    with transaction(commit=False):
+    with nullcontext() if in_transaction else transaction(commit=False):
         has_waiter = (
             db.session.query(ParticipantLinkBarrier.id)
             .join(Participant, Participant.id == ParticipantLinkBarrier.participant_id)
@@ -578,14 +579,14 @@ def _has_active_sync_groups():
         return db.session.query(SyncGroup.id).filter_by(active=True).first() is not None
 
 
-def _has_active_recording_uploads():
+def _has_active_recording_uploads(*, in_transaction=False):
     """Return True if any in-flight Recording upload or receipt file exists."""
     from .media_upload import _upload_directory
 
     directory = _upload_directory()
     if directory.exists() and any(directory.glob("psynet-upload-*")):
         return True
-    with transaction(commit=False):
+    with nullcontext() if in_transaction else transaction(commit=False):
         return (
             db.session.query(Recording.id)
             .filter(
@@ -2446,11 +2447,13 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         return _get_cpu_time_summary()
 
     def reason_to_stay_awake(self):
-        """Keep a docker-ssh app awake while async jobs are pending.
+        """Keep a docker-ssh app awake while background work is still pending.
 
-        Idle hibernation stops the workers and the web process, so pending
+        Idle hibernation stops the clock, workers and web process, so pending
         :class:`~psynet.async_job.WorkerAsyncJob` and
-        :class:`~psynet.async_job.LocalAsyncJob` jobs would not finish.
+        :class:`~psynet.async_job.LocalAsyncJob` jobs, in-flight recording
+        uploads, closing or dissolving sync groups, and pending trial
+        finalizations would not finish.
 
         Returns
         -------
@@ -2464,9 +2467,15 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         from .async_job import _describe_pending_jobs, _get_pending_job_summary
 
         summary = _get_pending_job_summary()
-        return (
-            _describe_pending_jobs(summary, precise=False) if summary["total"] else None
-        )
+        if summary["total"]:
+            return _describe_pending_jobs(summary, precise=False)
+        if _has_active_recording_uploads(in_transaction=True):
+            return "recording uploads are still in progress"
+        if _has_active_barrier_work(in_transaction=True):
+            return "sync groups are still closing"
+        if _clock_redis_get(_FAST_FINALIZE_REDIS_KEY, "fast finalize window") == "1":
+            return "trial finalization is still pending"
+        return None
 
     def _test_experiment_serial(self):
         logger.info(f"Testing experiment with {self.test_n_bots} serial bot(s)...")

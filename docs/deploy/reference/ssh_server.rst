@@ -434,8 +434,10 @@ To sleep apps automatically after a quiet period, set in ``config.txt``::
     docker_ssh_idle_hibernate_minutes = 60
 
 Before sleeping, the app is asked whether it must stay awake: it stays awake
-while participants are working, while ``auto_recruit`` is on, and while
-async jobs are pending, so a backlog of low-priority jobs finishes first.
+while participants are working, while ``auto_recruit`` is on, while async jobs
+are pending (so a backlog of low-priority jobs finishes first), and while
+recording uploads, closing sync groups, or pending trial finalizations are
+still finishing.
 
 ``/health`` probes do not reset the idle timer. While idle sleep is on,
 PsyNet pages ping the server every few minutes while a participant is using
