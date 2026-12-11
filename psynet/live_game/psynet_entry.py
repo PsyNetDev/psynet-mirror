@@ -348,6 +348,13 @@ def _add_psynet_entry(self, method, outermost, players, *settings):
     if not settings and new_session.get("settings") is not None:
         settings = (new_session["settings"],)
     participant_ids = [int(player_id) for player_id in players]
+    player_settings = new_session.get("player_settings")
+    if player_settings is not None:
+        # Only now is it known which participant each player number is.
+        settings = (
+            *(settings or (None,)),
+            [player_settings.get(str(pid)) for pid in participant_ids],
+        )
     state = method(self, list(range(len(participant_ids))), *settings)
     name = type(self).__name__
     if not isinstance(state, dict):

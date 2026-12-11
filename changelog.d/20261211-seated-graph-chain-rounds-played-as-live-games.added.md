@@ -1,0 +1,1 @@
+Added rounds played as live games to graph chains with `seats=Seats()`: `GraphChainTrial.round_network()` and `GraphChainTrial.round_seats()` give a `PlayLiveGame` the round's network and each player's vertex, a member left without a vertex in such a round moves on instead of holding up the game, and the new `network_colouring` demo plays a colouring game this way.

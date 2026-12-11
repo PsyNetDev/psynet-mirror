@@ -431,7 +431,9 @@ node is the colour its member ended the round with. Kearns et al. (2006)
 found that the network's structure changed how quickly groups found a
 solution, and that seeing more of the network sometimes helped and
 sometimes hurt. Several rounds give a group several attempts, each starting
-from where the last one ended, or from scratch on a new network.
+from where the last one ended, or from scratch on a new network. The
+``network_colouring`` demo plays it in groups of four, each round one live
+game (see :ref:`graph_chains_seated_live`).
 
 Further reading
 ---------------

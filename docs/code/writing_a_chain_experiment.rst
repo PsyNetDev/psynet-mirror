@@ -377,6 +377,38 @@ and members without one take the vacant vertices in order. A member it
 leaves out sits out the round. The ``features/graph_seated`` demo runs
 groups of three on a ring of four, so one vertex is always empty.
 
+.. _graph_chains_seated_live:
+
+Rounds played as live games
+"""""""""""""""""""""""""""
+
+A round can be one live game played by the whole group across the network,
+such as a colouring game in which each member sees their neighbours'
+colours change as they play (see :doc:`/code/multiplayer/live_games`). Set
+the trial class's ``live_game_class``, and return a
+:class:`~psynet.live_game.PlayLiveGame` from ``show_trial`` with two
+helpers that give every member's trial the same values:
+
+- :meth:`~psynet.trial.graph.GraphChainTrial.round_network` as part of the
+  settings: the round's vertices, with the content each holds going into the
+  round, and its edges;
+- :meth:`~psynet.trial.graph.GraphChainTrial.round_seats` as the player
+  settings, so that the game's ``initial_state`` learns which vertex each
+  player holds.
+
+.. literalinclude:: ../../demos/experiments/network_colouring/experiment.py
+   :language: python
+   :pyobject: ColouringTrial.show_trial
+
+The game's ``answer`` gives each player their own vertex's result, which is
+their trial's answer, and the next round starts from it. The game waits for
+the whole group, so a member left without a vertex can't sit the round
+out: they leave the group as ``"finished"`` and move on, with a warning in
+the log. Make ``network_structure`` a function of the group, so that there
+is a vertex for everyone. Rounds need the group together, so live rounds
+need the default ``wait_for="group"``. The ``network_colouring`` demo plays
+three rounds of a colouring game in groups of four.
+
 .. _graph_chains_seated_neighbours:
 
 Waiting only for neighbours

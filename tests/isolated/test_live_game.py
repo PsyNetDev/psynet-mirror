@@ -288,6 +288,25 @@ def test_an_game_barrier_s_settings_must_be_json_the_game_takes(registry, monkey
     }
 
 
+def test_player_settings_need_a_game_that_takes_them():
+    class Roles(_Game):
+        name = "roles"
+
+        def initial_state(self, players, settings, player_settings):
+            return {"roles": player_settings}
+
+        def bot(self, view, player_id, now):
+            return None
+
+    with pytest.raises(TypeError, match="takes no player settings"):
+        _play(player_settings={1: "buyer"})
+    with pytest.raises(TypeError, match="can't take newcomers"):
+        _play(game_class=Roles, player_settings={1: "buyer"}, join_running_game=True)
+    # A test gives them in player order, as the game gets them.
+    game = LocalGame(Roles, players=2, player_settings=["buyer", "seller"])
+    assert game.state["roles"] == ["buyer", "seller"]
+
+
 def _trial_game_barrier(settings):
     """The barrier of a PlayLiveGame with settings from a trial's definition."""
     return _play(settings=settings).barrier
