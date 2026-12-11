@@ -183,6 +183,13 @@ def test_timeline_feature_flags_and_cache_invalidation():
     )
     assert Timeline(tm_override).has_growable_trial_makers
 
+    class CustomReadyCondition(ChainTrialMaker):
+        def local_head_ready_condition(self, node_cls):
+            return node_cls.failed.is_(False)
+
+    custom = _make_chain_maker(cls=CustomReadyCondition, network_class=StaticNetwork)
+    assert Timeline(custom).has_growable_trial_makers
+
     barrier_tl = Timeline(Barrier("b1", lambda: True))
     assert barrier_tl.has_barriers and not barrier_tl.has_sync_groups
 

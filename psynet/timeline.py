@@ -3961,12 +3961,19 @@ def _is_growable_trial_maker(trial_maker):
 
     if not isinstance(trial_maker, ChainTrialMaker):
         return False
-    if (
-        type(trial_maker).get_networks_ready_to_grow
-        is not ChainTrialMaker.get_networks_ready_to_grow
-    ):
+    if trial_maker.network_class is not StaticNetwork:
         return True
-    return trial_maker.network_class is not StaticNetwork
+    # The standard selector requires head.can_spawn, which StaticNetwork
+    # clears. An override at any stage can select different candidates.
+    return any(
+        getattr(type(trial_maker), method) is not getattr(ChainTrialMaker, method)
+        for method in (
+            "get_networks_ready_to_grow",
+            "ready_to_grow_network_id_select",
+            "network_ready_to_grow_condition",
+            "local_head_ready_condition",
+        )
+    )
 
 
 def _page_trial(page, participant):
