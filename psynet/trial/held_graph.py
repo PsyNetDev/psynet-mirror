@@ -483,11 +483,11 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         """
         generation = population.generation + 1
         ending = _round_ending.set(True)
-        hook = "score_generation"
+        hook, hook_generation = "score_generation", generation - 1
         try:
             if self.scores_generations:
                 self._score_generation(experiment, population, generation - 1)
-            hook = "plan_generation"
+            hook, hook_generation = "plan_generation", generation
             if generation < self.n_generations:
                 change = self.plan_generation(experiment, population, generation) or {}
                 self._apply_network_structure_change(
@@ -496,7 +496,7 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         except Exception as err:
             if is_transient_transaction_error(err):
                 raise
-            raise _PlanFailed(generation, hook) from err
+            raise _PlanFailed(hook_generation, hook) from err
         finally:
             _round_ending.reset(ending)
         if generation < self.n_generations:

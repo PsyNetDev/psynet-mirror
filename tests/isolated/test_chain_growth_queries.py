@@ -493,7 +493,22 @@ def test_a_revisiting_group_does_not_answer_a_node_twice(db_session, participant
     )
     network = create_chain_network(maker, exp)
     initialize_trial_maker_state(maker, participant)
-    add_trial(GrowthQueryTrial, network.head, participant).sync_group_id = 1
+    follower = new_participant()
+    group = SimpleSyncGroup(
+        group_type="main",
+        initial_group_size=2,
+        max_group_size=2,
+        quorum=1,
+        n_active_participants=2,
+        accepts_top_ups=False,
+    )
+    db_session.add(group)
+    for member in (participant, follower):
+        group.add_participant(member)
+    # Only the follower's trial still counts for the group.
+    for member, failed in [(participant, True), (follower, False)]:
+        trial = add_trial(GrowthQueryTrial, network.head, member, failed=failed)
+        trial.sync_group_id = group.id
     db.session.flush()
 
     assert maker.find_chains(participant, exp) == []
@@ -1637,7 +1652,9 @@ class ScoredGraphTrialMaker(GrowthQueryGraphTrialMaker):
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_generation_is_scored_before_the_next_is_planned(db_session, participant):
     trial_maker = make_graph_trial_maker(
-        {"vertices": [1, 2], "edges": []}, maker_class=ScoredGraphTrialMaker
+        {"vertices": [1, 2], "edges": []},
+        maker_class=ScoredGraphTrialMaker,
+        n_generations=3,
     )
     trial_maker.planned = []
     trial_maker.create_networks_across(get_experiment())
@@ -1651,6 +1668,20 @@ def test_graph_generation_is_scored_before_the_next_is_planned(db_session, parti
     poll_growth(trial_maker)
     assert population.n_generations_scored == 1
     assert trial_maker.planned == [{1: (0, 1), 2: (0, 2)}]
+
+    # A failed chain doesn't hold back the generation or its score.
+    graph_networks(trial_maker)[1].fail()
+    finish_heads(trial_maker, participant, [2])
+    poll_growth(trial_maker)
+    assert population.n_generations_scored == 2
+    assert trial_maker.planned[-1] == {2: (1, 2)}
+
+    with pytest.raises(ValueError, match="wait_for_previous_generation"):
+        make_graph_trial_maker(
+            {"vertices": [1], "edges": []},
+            maker_class=ScoredGraphTrialMaker,
+            wait_for_previous_generation=False,
+        )
 
 
 @pytest.mark.parametrize(
@@ -2322,6 +2353,7 @@ def test_undirected_edges_of_a_two_vertex_ring_are_not_repeated():
 
 def test_network_shapes():
     assert undirected_pairs(ring(4)["edges"]) == {(0, 1), (1, 2), (2, 3), (0, 3)}
+    assert ring(1) == {"vertices": [0], "edges": []}
     assert undirected_pairs(complete(3, label="all")["edges"]) == {
         (0, 1),
         (0, 2),

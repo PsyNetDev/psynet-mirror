@@ -266,7 +266,8 @@ def ring(n: int, label: Optional[str] = None) -> dict:
     dict
         A ``network_structure`` for :class:`GraphChainTrialMaker`.
     """
-    return _structure(range(n), [(v, (v + 1) % n) for v in range(n)], label)
+    pairs = [(v, (v + 1) % n) for v in range(n)] if n > 1 else []
+    return _structure(range(n), pairs, label)
 
 
 def complete(n: int, label: Optional[str] = None) -> dict:
@@ -927,7 +928,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         ``plan_generation`` runs as soon as the first vertex is ready, so its
         changes must not depend on the previous generation's responses, as
         with a fixed schedule. Defaults to ``True`` when ``plan_generation``
-        is overridden, and ``False`` otherwise.
+        or ``score_generation`` is overridden, and ``False`` otherwise;
+        ``score_generation`` requires ``True``.
     """
 
     def __init__(
@@ -1010,6 +1012,12 @@ class GraphChainTrialMaker(ChainTrialMaker):
         if wait_for_previous_generation is None:
             wait_for_previous_generation = self.scores_generations or (
                 is_method_overridden(self, GraphChainTrialMaker, "plan_generation")
+            )
+        if self.scores_generations and not wait_for_previous_generation:
+            raise ValueError(
+                f"Trial maker {id_!r} overrides score_generation, which needs "
+                "wait_for_previous_generation=True so that each generation is "
+                "scored before the next one starts."
             )
         self.network_structure = network_structure
         self.network_structures = self._starting_structures(id_, network_structure)
@@ -1391,18 +1399,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 )
             )
         )
-        # A vertex removed at ``generation`` has its final node there, which
-        # takes no trials.
+        network = aliased(self.network_class)
         vertices = db.session.scalars(
-            select(GraphChainVertex.vertex_id).where(
-                GraphChainVertex.trial_maker_id == self.id,
-                GraphChainVertex.population == self._population(population),
-                _vertex_exists_at(generation),
-                or_(
-                    GraphChainVertex.last_generation.is_(None),
-                    GraphChainVertex.last_generation > generation,
-                ),
-            )
+            self._live_vertices(self._population(population), generation, network)
         )
         return sorted(
             v for v in vertices if v not in nodes or nodes[v].id not in finished
@@ -1523,7 +1522,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         :meth:`plan_generation` can then read the previous generation's
         scores, and a trial can read its node's ``parent.score``. Overriding
         it turns on ``wait_for_previous_generation`` by default, so that the
-        scores are stored before the next generation starts.
+        scores are stored before the next generation starts, and passing
+        ``wait_for_previous_generation=False`` raises an error.
 
         If it raises, the error appears on the dashboard's errors page, and
         PsyNet retries without planning the population's next generation. With
@@ -1556,9 +1556,15 @@ class GraphChainTrialMaker(ChainTrialMaker):
         ::
 
             def score_generation(self, experiment, population, generation, outputs):
+                # A vertex removed at this generation still has edges here,
+                # but no output.
                 edges = self.get_network_structure(generation, population)["edges"]
                 return {
-                    v: sum(outputs[e["origin"]] for e in edges if e["target"] == v)
+                    v: sum(
+                        outputs[e["origin"]]
+                        for e in edges
+                        if e["target"] == v and e["origin"] in outputs
+                    )
                     for v in outputs
                 }
         """
@@ -1590,7 +1596,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         while population.n_generations_scored < self.n_generations:
             generation = population.n_generations_scored
             nodes = self.get_nodes(generation, population)
-            if not nodes or self._unfinished_vertices(generation, population, nodes):
+            if self._unfinished_vertices(generation, population, nodes):
                 return
             self._score_generation(experiment, population, generation)
 
@@ -1605,15 +1611,20 @@ class GraphChainTrialMaker(ChainTrialMaker):
         """Score finished generations and plan each population's next generation when it is due, then start any added vertices that are ready."""
         if not (self.plans_generations or self.scores_generations):
             return
+        locked = []
         for population in self.populations:
-            # Another process planning this population, such as the growth
-            # poller during a manual grow, would plan the same generation.
-            if not db.session.scalar(
-                select(GraphChainPopulation.id)
+            # Another process growing this population, such as the growth
+            # poller during a manual grow, would plan the same generation or
+            # start the same vertex. Reload the row, which it may have changed.
+            population = db.session.scalars(
+                select(GraphChainPopulation)
                 .where(GraphChainPopulation.id == population.id)
                 .with_for_update(skip_locked=True)
-            ):
+                .execution_options(populate_existing=True)
+            ).first()
+            if population is None:
                 continue
+            locked.append(population.number)
             if self.scores_generations and not self._try_growth_step(
                 f"{type(self).__name__}.score_generation",
                 lambda: self._score_finished_generations(experiment, population),
@@ -1630,6 +1641,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 population.number, generation
             ):
                 continue
+            if self.scores_generations and population.n_generations_scored < generation:
+                # The last answers arrived after scoring looked.
+                continue
             self._try_growth_step(
                 f"{type(self).__name__}.plan_generation",
                 lambda: self._plan_generation(experiment, population, generation),
@@ -1637,7 +1651,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 f"{generation} of population {population.number} "
                 f"({population.label!r}); retrying on the next poll.",
             )
-        self._start_added_vertices(experiment)
+        self._start_added_vertices(experiment, locked)
 
     def _try_growth_step(self, name, step, message):
         """Run ``step`` in a savepoint, reporting an error with ``message`` instead of raising it.
@@ -1712,18 +1726,16 @@ class GraphChainTrialMaker(ChainTrialMaker):
             )
         )
 
-    def _generation_is_due(self, population, generation):
-        """Whether ``generation`` should be planned now in ``population``."""
-        ready = self._ready_head_network_ids(population, generation - 1)
-        if not self.wait_for_previous_generation:
-            return db.session.scalar(select(ready.exists()))
-        # Every vertex taking trials at the previous generation must have
-        # finished it. A failed network never will, so it does not hold the
-        # generation back.
-        network = aliased(self.network_class)
-        previous = generation - 1
-        n_waiting = db.session.scalar(
-            select(func.count(GraphChainVertex.id))
+    def _live_vertices(self, population, generation, network):
+        """Select the vertices that take trials at ``generation``, joined to their chain ``network``, leaving out failed chains.
+
+        A failed chain never finishes, so it must not hold a generation back.
+        A vertex removed at ``generation`` has its final node there, which
+        takes no trials. A vertex whose chain hasn't started has ``network.id``
+        ``None``.
+        """
+        return (
+            select(GraphChainVertex.vertex_id)
             .select_from(GraphChainVertex)
             .outerjoin(
                 network,
@@ -1737,18 +1749,27 @@ class GraphChainTrialMaker(ChainTrialMaker):
             .where(
                 GraphChainVertex.trial_maker_id == self.id,
                 GraphChainVertex.population == population,
-                GraphChainVertex.first_generation <= previous,
+                GraphChainVertex.first_generation <= generation,
                 or_(
                     GraphChainVertex.last_generation.is_(None),
-                    GraphChainVertex.last_generation > previous,
+                    GraphChainVertex.last_generation > generation,
                 ),
-                or_(
-                    network.id.is_(None),
-                    and_(network.failed.is_(False), network.id.not_in(ready)),
-                ),
+                or_(network.id.is_(None), network.failed.is_(False)),
             )
         )
-        return n_waiting == 0
+
+    def _generation_is_due(self, population, generation):
+        """Whether ``generation`` should be planned now in ``population``."""
+        ready = self._ready_head_network_ids(population, generation - 1)
+        if not self.wait_for_previous_generation:
+            return db.session.scalar(select(ready.exists()))
+        # Every vertex taking trials at the previous generation must have
+        # finished it.
+        network = aliased(self.network_class)
+        waiting = self._live_vertices(population, generation - 1, network).where(
+            or_(network.id.is_(None), network.id.not_in(ready))
+        )
+        return not db.session.scalar(select(waiting.exists()))
 
     def _plan_generation(self, experiment, population, generation):
         change = self.plan_generation(experiment, population, generation) or {}
@@ -1908,18 +1929,19 @@ class GraphChainTrialMaker(ChainTrialMaker):
             .exists(),
         )
 
-    def _start_added_vertices(self, experiment):
-        """Create the networks of added vertices whose incoming neighbours are ready."""
+    def _start_added_vertices(self, experiment, populations):
+        """Create the networks of the given populations' added vertices whose incoming neighbours are ready."""
         ready_vertices = (
             self._vertices_without_networks()
             .filter(
+                GraphChainVertex.population.in_(populations),
                 ~self._missing_ready_incoming(
                     GraphChainVertex.population,
                     GraphChainVertex.vertex_id,
                     GraphChainVertex.first_generation,
                 )
                 .correlate(GraphChainVertex)
-                .exists()
+                .exists(),
             )
             .order_by(GraphChainVertex.population, GraphChainVertex.vertex_id)
             .all()
