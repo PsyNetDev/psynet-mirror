@@ -410,16 +410,44 @@ def test_a_sync_group_takes_one_place_on_a_node(db_session, participant):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-def test_a_chain_grows_once_every_group_has_answered(db_session, participant):
+def test_a_chain_grows_once_every_group_has_answered(
+    db_session, participant, monkeypatch
+):
     trial_maker = chain_trial_maker(sync_group_type="main", groups_per_node=2)
+    monkeypatch.setattr("psynet.experiment.get_trial_maker", lambda _: trial_maker)
     network = create_chain_network(trial_maker, get_experiment())
+    head = network.head
     for group_id in (1, 2):
         assert not trial_maker.network_is_ready_to_grow(network)
+        assert not head.reached_target_n_trials
         for _ in range(2):
-            add_trial(
-                GrowthQueryTrial, network.head, participant
-            ).sync_group_id = group_id
+            add_trial(GrowthQueryTrial, head, participant).sync_group_id = group_id
+        # The chain's remaining answers count groups, not trials.
+        assert network.n_trials_still_required == network.target_n_trials - group_id
+    assert head.reached_target_n_trials
     assert trial_maker.network_is_ready_to_grow(network)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_growth_sees_trials_finalized_by_another_transaction(db_session, participant):
+    trial_maker = chain_trial_maker()
+    network = create_chain_network(trial_maker, get_experiment())
+    head = network.head
+    trial = add_trial(GrowthQueryTrial, head, participant, finalized=False)
+    trial.complete = True
+    assert head.completed_and_processed_trials == []
+    # As another transaction would, leaving the session's copy stale.
+    table = GrowthQueryTrial.__table__
+    db.session.execute(
+        table.update().where(table.c.id == trial.id).values(finalized=True)
+    )
+    assert head.completed_and_processed_trials == []
+
+    head._reload_trials()
+    assert head.completed_and_processed_trials == [trial]
 
 
 @pytest.mark.parametrize(
@@ -1556,10 +1584,11 @@ def test_n_trials_still_required_counts_completed_trials_in_open_networks(
 )
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_static_surplus_trials_do_not_offset_other_nodes_shortfall(
-    db_session, participant
+    db_session, participant, monkeypatch
 ):
     exp = get_experiment()
     trial_maker = static_trial_maker(target_trials_per_node=1)
+    monkeypatch.setattr("psynet.experiment.get_trial_maker", lambda _: trial_maker)
     surplus, empty, failed = [
         create_chain_network(trial_maker, exp, network_class=StaticNetwork)
         for _ in range(3)

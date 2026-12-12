@@ -45,6 +45,7 @@ from sqlalchemy import (
     case,
     func,
     or_,
+    true,
 )
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.associationproxy import association_proxy
@@ -641,13 +642,11 @@ class ChainNetwork(TrialNetwork):
 
     @property
     def n_trials_still_required(self):
+        """How many more answers this chain needs: trials, or groups with ``groups_per_node``."""
         assert self.target_n_trials is not None
         if self.full or self.failed:
             return 0
-        else:
-            return max(
-                0, self.target_n_trials - count_completed_trials_for_network(self.id)
-            )
+        return self.trial_maker._n_answers_still_required_in_networks([self.id])
 
     @hybrid_property
     def ready_to_spawn(self):
@@ -1046,6 +1045,13 @@ class ChainNode(TrialNode):
         trials = self.completed_and_processed_trials
         return self.summarize_trials(trials, experiment, participant)
 
+    def _reload_trials(self):
+        """Reload this node's trials, replacing copies this session loaded before another transaction finalized or failed them."""
+        # Reloading would discard the trials' unflushed changes.
+        db.session.flush()
+        Trial.query.filter(Trial.node_id == self.id).populate_existing().all()
+        db.session.expire(self, ["all_trials"])
+
     def _note_reduced_groups(self, trials):
         """Set ``answered_by_reduced_group`` if a group answering with ``trials`` lost members' trials."""
         groups = {t.sync_group_id for t in trials} - {None}
@@ -1087,12 +1093,12 @@ class ChainNode(TrialNode):
             .scalar_subquery()
         )
 
-    @hybrid_property
+    @property
     def reached_target_n_trials(self):
-        if self.target_n_trials is None:
-            return False
-        else:
-            return self.n_completed_and_processed_trials >= self.target_n_trials
+        """Whether this node has all the answers it needs, as its trial maker decides when growing the chain."""
+        node_cls = type(self)
+        condition = self.trial_maker._head_answered_condition(node_cls)
+        return bool(db.session.scalar(select(condition).where(node_cls.id == self.id)))
 
     def update_status(self):
         super().update_status()
@@ -2243,6 +2249,10 @@ class ChainTrialMaker(NetworkTrialMaker):
     def _n_answers_still_required(self):
         """Return how many more answers the open chains' nodes need: trials, or groups with ``sync_group_type``."""
         assert self.chain_type == "across"
+        return self._n_answers_still_required_in_networks()
+
+    def _n_answers_still_required_in_networks(self, network_ids=None):
+        """Return how many more answers the nodes of these open networks need, or of all this trial maker's networks."""
         network = self.network_class
         viable = (
             Trial.trial_maker_id == self.id,
@@ -2282,7 +2292,10 @@ class ChainTrialMaker(NetworkTrialMaker):
                 ).filter(network.full.is_(False), network.failed.is_(False)),
             )
             .outerjoin(completed, completed.c.network_id == network.id)
-            .where(network.trial_maker_id == self.id)
+            .where(
+                network.trial_maker_id == self.id,
+                true() if network_ids is None else network.id.in_(network_ids),
+            )
         ).one()
         assert n_without_target == 0
         return int(still_required or 0)
@@ -3492,6 +3505,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         participant = None
         if not check_readiness or self.network_is_ready_to_grow(network):
             head = network.head
+            head._reload_trials()
             if self.sync_group_type is not None:
                 head._note_reduced_groups(head.completed_and_processed_trials)
 

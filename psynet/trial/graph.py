@@ -672,6 +672,7 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
             db.session.flush()
             db.session.refresh(self, with_for_update=True)
         if not self.has_output:
+            self._reload_trials()
             trials = self.completed_and_processed_trials
             if with_holders:
                 trials = [t for t in trials if not t.time_limit_reached]
