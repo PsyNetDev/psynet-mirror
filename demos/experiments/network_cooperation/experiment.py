@@ -102,7 +102,11 @@ class ChoiceTrial(GraphChainTrial):
     def show_trial(self, experiment, participant):
         me = self.node.vertex_id
         round_ = self.node.degree
-        neighbours = self.incoming_contents
+        # A player who left still passes on their last action, but is gone.
+        players = self.trial_maker.get_nodes(round_, self.node.population)
+        neighbours = {
+            v: action for v, action in self.incoming_contents.items() if v in players
+        }
         pages = [
             ModularPage(
                 "choice",
@@ -123,7 +127,6 @@ class ChoiceTrial(GraphChainTrial):
             )
         ]
         if self.node.population_label == "changing":
-            players = self.trial_maker.get_nodes(round_, self.node.population)
             others = [v for v in players if v != me and v not in neighbours]
             choices = [f"cut_{v}" for v in neighbours] + [f"link_{v}" for v in others]
             labels = [f"Cut my link with Player {PLAYERS[v]}" for v in neighbours] + [

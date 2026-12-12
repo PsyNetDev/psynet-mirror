@@ -334,8 +334,14 @@ class _LiveGameBarrier(GroupBarrier):
 
     def _check_trial(self, trial):
         """Raise an error if the trial plays a game other than the one its
-        class names, or if both the game and the trial pay for the game."""
+        class names, if its trial maker has vertex holders, or if both the
+        game and the trial pay for the game."""
+        from ..trial.held_graph import HeldGraphChainTrialMaker, _live_game_refusal
+
         trial_class = type(trial)
+        trial_maker = getattr(trial, "trial_maker", None)
+        if isinstance(trial_maker, HeldGraphChainTrialMaker):
+            raise _live_game_refusal(trial_maker.id, trial_class)
         named = trial_class.live_game_class
         if named is not None and named is not self.game_class:
             raise TypeError(
