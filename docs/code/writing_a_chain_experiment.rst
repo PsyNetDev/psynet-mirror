@@ -368,7 +368,7 @@ together retire together, and a group with no members left closes, so with
 join before a cohort retires; otherwise the population stops at that
 generation.
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation`
-runs at the start of every round. It sees the network as it was in the last
+runs at the start of every round after the first. It sees the network as it was in the last
 round, including the vertices of members who have just left, which PsyNet
 removes after applying the plan's change.
 Members keep their vertex, and newcomers take the vacant vertices in order;

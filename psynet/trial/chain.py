@@ -3429,7 +3429,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         Update state that network growth depends on.
 
         The growth poller calls this before it looks for networks that are
-        ready to grow, in its own transaction. Does nothing by default.
+        ready to grow, in its own savepoint. Does nothing by default.
         """
         pass
 
