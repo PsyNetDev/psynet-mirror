@@ -44,7 +44,12 @@ def get_timeline():
             ),
             time_estimate=10,
         ),
-        SimpleGrouper(group_type="society", initial_group_size=GROUP_SIZE, quorum=2),
+        SimpleGrouper(
+            group_type="society",
+            initial_group_size=GROUP_SIZE,
+            quorum=1,
+            below_quorum="fail",
+        ),
         RewiringTrialMaker(
             id_="cooperation",
             node_class=ChoiceNode,
