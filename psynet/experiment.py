@@ -2785,21 +2785,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         with transaction():
             exp.grow_networks()
 
-    @staticmethod
-    def _fail_grown_network(network):
-        """Mark a network's head (or its start node's trials) failed after a grow error."""
-        if network.head is None:
-            return
-        if getattr(network.head, "has_output", False):
-            # A graph node's output stays when its trials fail, so the
-            # network would only be grown, and fail, again.
-            network.fail(reason="grow_error")
-        elif network.head.is_start_node:
-            for trial in network.head.all_trials:
-                trial.fail()
-        else:
-            network.head.fail()
-
     def _settle_networks_before_checks(self):
         """Finish the growth that the bots' last answers left to the growth poller, so that the bot checks see every network finished."""
         from psynet.timeline import _is_growable_trial_maker
@@ -2870,7 +2855,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                             network,
                             check_readiness=False,
                         ),
-                        fail=partial(Experiment._fail_grown_network, network),
+                        fail=partial(
+                            network.trial_maker._fail_after_grow_error, network
+                        ),
                         network=network,
                     )
                 )

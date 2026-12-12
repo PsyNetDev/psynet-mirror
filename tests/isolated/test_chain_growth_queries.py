@@ -7,7 +7,7 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import OperationalError
 
 from psynet.error import ErrorRecord
-from psynet.experiment import Experiment, get_experiment
+from psynet.experiment import get_experiment
 from psynet.live_game import LiveGame, LiveGamePage, PlayLiveGame
 from psynet.participant import Participant
 from psynet.perf_test.measure import busy_early_finish_stats
@@ -1884,7 +1884,7 @@ def test_graph_growth_error_fails_a_network_whose_head_has_an_output(
     add_trial(GrowthQueryGraphTrial, network.head, participant)
     network.head.create_seed(exp, None)
 
-    Experiment._fail_grown_network(network)
+    trial_maker._fail_after_grow_error(network)
 
     assert network.failed
     assert network not in trial_maker.get_networks_ready_to_grow()

@@ -46,7 +46,6 @@ logger = get_logger()
 
 
 def _live_game_refusal(trial_maker_id, trial_class):
-    """Return the error for a trial class that plays a live game with vertex holders."""
     return TypeError(
         f"Trial maker {trial_maker_id!r}: {trial_class.__name__} plays a live "
         "game, which would let the vertices held by its players influence "
@@ -227,6 +226,9 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
 
     # A population grows when its group finishes a round.
     grows_when_ready = False
+
+    def _check_live_game(self, trial_class):
+        raise _live_game_refusal(self.id, trial_class)
 
     def _store_output(self, node, experiment):
         """Do nothing: outputs are stored when the round ends, with the answers it has."""

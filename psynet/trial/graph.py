@@ -2052,6 +2052,14 @@ class GraphChainTrialMaker(ChainTrialMaker):
             return self.n_generations
         return vertex.last_generation
 
+    def _fail_after_grow_error(self, network):
+        if network.head is not None and network.head.has_output:
+            # The output stays when its trials fail, so the network would
+            # only be grown, and fail, again.
+            network.fail(reason="grow_error")
+        else:
+            super()._fail_after_grow_error(network)
+
     def _grow_after_finalized(self, node):
         """Grow the networks that a newly finalized node has made ready."""
         # Graph chains have cross-network dependencies, so a finalized trial can
@@ -2175,7 +2183,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         for head in db.session.scalars(query).all():
             Experiment._run_batch_item(
                 partial(self._store_output, head, experiment),
-                fail=partial(Experiment._fail_grown_network, head.network),
+                fail=partial(self._fail_after_grow_error, head.network),
                 network=head.network,
             )
 

@@ -3577,6 +3577,16 @@ class ChainTrialMaker(NetworkTrialMaker):
             db.session.refresh(network)
         return ready
 
+    def _fail_after_grow_error(self, network):
+        """Fail what made ``network`` ready to grow, after growing it raised, so that it isn't grown again."""
+        if network.head is None:
+            return
+        if network.head.is_start_node:
+            for trial in network.head.all_trials:
+                trial.fail()
+        else:
+            network.head.fail()
+
     def _grow_after_finalized(self, node):
         """Grow the networks that a trial finalized at ``node`` may have made ready."""
         self.call_grow_network(node.network)
