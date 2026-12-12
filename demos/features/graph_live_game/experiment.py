@@ -13,14 +13,14 @@ from psynet.trial.graph import (
     GraphChainNode,
     GraphChainTrial,
     GraphChainTrialMaker,
-    undirected_edges,
+    complete,
 )
 
 TEAM_SIZE = 2
 # Generations 0 and 1 take answers; generation 2 holds the final nodes.
 N_GENERATIONS = 2
 # Two chains of teams, each learning from the other's previous team.
-NETWORK = {"vertices": [0, 1], "edges": undirected_edges([(0, 1)])}
+NETWORK = complete(2)
 STARTING_ESTIMATES = {0: 20, 1: 80}
 
 
@@ -77,7 +77,7 @@ class EstimateTrial(GraphChainTrial):
     time_estimate = 30
 
     def show_trial(self, experiment, participant):
-        previous = [self.own_content, *self.incoming_contents.values()]
+        previous = list(self.contents.values())
         return PlayLiveGame(
             group_type="team",
             game_class=TeamEstimate,
@@ -136,9 +136,6 @@ class Exp(psynet.experiment.Experiment):
 
     def test_check_bots(self, bots: List[Bot]):
         super().test_check_bots(bots)
-        # Teammates' trials finish at the same moment, so the last growth of a
-        # chain can be left to the growth poller; do what it does now.
-        self.grow_networks()
         teams = {}
         for trial in EstimateTrial.query.filter_by(failed=False):
             teams.setdefault(trial.node, set()).add(trial.sync_group_id)
@@ -149,16 +146,11 @@ class Exp(psynet.experiment.Experiment):
         assert all(len(team) == 1 for team in teams.values())
         assert len(EstimateTrial.query.filter_by(failed=False).all()) == len(bots)
 
-        nodes = {
-            (node.degree, node.vertex_id): node
-            for node in EstimateNode.query.filter_by(failed=False)
-        }
-        for (generation, vertex), node in nodes.items():
-            if generation == N_GENERATIONS:
-                continue
-            (estimate,) = {trial.answer["estimate"] for trial in node.viable_trials}
-            # The team's estimate goes down its chain and along its link.
-            assert nodes[(generation + 1, vertex)].own_content == estimate
-            assert nodes[(generation + 1, 1 - vertex)].incoming_contents == {
-                vertex: estimate
-            }
+        trial_maker = self.timeline.get_trial_maker("team_estimates")
+        for generation in range(N_GENERATIONS):
+            children = trial_maker.get_nodes(generation + 1)
+            for vertex, node in trial_maker.get_nodes(generation).items():
+                (estimate,) = {t.answer["estimate"] for t in node.viable_trials}
+                # The team's estimate goes down its chain and along its link.
+                assert children[vertex].own_content == estimate
+                assert children[1 - vertex].incoming_contents == {vertex: estimate}

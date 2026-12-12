@@ -11,10 +11,10 @@ from psynet.page import InfoPage
 from psynet.timeline import FailedValidation, Timeline
 from psynet.trial.graph import (
     GraphChainNode,
-    GraphChainPopulation,
     GraphChainTrial,
     GraphChainTrialMaker,
-    undirected_edges,
+    complete,
+    ring,
 )
 
 # The white keys from middle C to the C above, as MIDI note numbers.
@@ -26,16 +26,8 @@ N_GENERATIONS = 3
 
 # Two populations of four villages: on the ring each village hears two
 # others, and in the fully connected population it hears all three.
-RING = {
-    "label": "ring",
-    "vertices": [0, 1, 2, 3],
-    "edges": undirected_edges([(0, 1), (1, 2), (2, 3), (3, 0)]),
-}
-FULLY_CONNECTED = {
-    "label": "fully connected",
-    "vertices": [0, 1, 2, 3],
-    "edges": undirected_edges([(a, b) for a in range(4) for b in range(a + 1, 4)]),
-}
+RING = ring(4, label="ring")
+FULLY_CONNECTED = complete(4, label="fully connected")
 POPULATIONS = [RING, FULLY_CONNECTED]
 
 
@@ -94,7 +86,7 @@ class MelodyTrial(GraphChainTrial):
 
     def show_trial(self, experiment, participant):
         own = VILLAGES[self.node.vertex_id]
-        melodies = {self.node.vertex_id: self.own_content, **self.incoming_contents}
+        melodies = self.contents
         sources = [
             {
                 "vertex": vertex,
@@ -205,14 +197,11 @@ class Exp(psynet.experiment.Experiment):
     timeline = get_timeline()
 
     test_n_bots = len(POPULATIONS) * len(VILLAGES) * N_GENERATIONS
-    test_time_factor = 0.02
 
     def test_check_bots(self, bots: List[Bot]):
         super().test_check_bots(bots)
-        populations = {
-            p.number: p.label
-            for p in GraphChainPopulation.query.filter_by(trial_maker_id="melodies")
-        }
+        trial_maker = self.timeline.get_trial_maker("melodies")
+        populations = {p.number: p.label for p in trial_maker.populations}
         assert sorted(populations.values()) == ["fully connected", "ring"]
 
         nodes = MelodyNode.query.filter_by(trial_maker_id="melodies").all()

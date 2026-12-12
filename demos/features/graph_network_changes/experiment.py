@@ -12,6 +12,7 @@ from psynet.trial.graph import (
     GraphChainNode,
     GraphChainTrial,
     GraphChainTrialMaker,
+    lattice,
     undirected_edges,
 )
 from psynet.utils import get_logger
@@ -23,10 +24,7 @@ logger = get_logger()
 #   0 - 1
 #   |   |
 #   2 - 3
-INITIAL_NETWORK = {
-    "vertices": [0, 1, 2, 3],
-    "edges": undirected_edges([(0, 1), (0, 2), (1, 3), (2, 3)]),
-}
+INITIAL_NETWORK = lattice(2, 2)
 
 # From generation 2 the grid gains a third row, and from generation 3 it loses
 # its top-left corner:
@@ -65,7 +63,7 @@ class AverageTrial(GraphChainTrial):
     time_estimate = 5
 
     def show_trial(self, experiment, participant):
-        numbers = [self.own_content, *self.incoming_contents.values()]
+        numbers = list(self.contents.values())
         return ModularPage(
             "average",
             "Enter the average of these numbers, rounded to a whole number: "

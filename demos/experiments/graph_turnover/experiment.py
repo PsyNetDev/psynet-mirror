@@ -14,6 +14,7 @@ from psynet.trial.graph import (
     GraphChainNode,
     GraphChainTrial,
     GraphChainTrialMaker,
+    ring,
     undirected_edges,
 )
 from psynet.utils import get_logger
@@ -31,10 +32,7 @@ N_FOUNDERS = 4
 N_GENERATIONS = 4
 
 # The founding lineages, in a ring.
-INITIAL_NETWORK = {
-    "vertices": list(range(N_FOUNDERS)),
-    "edges": undirected_edges([(0, 1), (1, 2), (2, 3), (3, 0)]),
-}
+INITIAL_NETWORK = ring(N_FOUNDERS)
 
 
 class EstimateNode(GraphChainNode):
@@ -47,11 +45,7 @@ class EstimateTrial(GraphChainTrial):
     time_estimate = 10
 
     def show_trial(self, experiment, participant):
-        estimates = [
-            e
-            for e in [self.own_content, *self.incoming_contents.values()]
-            if e is not None
-        ]
+        estimates = [e for e in self.contents.values() if e is not None]
         return ModularPage(
             "estimate",
             Markup(
@@ -82,12 +76,10 @@ def most_deviant(estimates: dict):
 
 class TurnoverTrialMaker(GraphChainTrialMaker):
     def plan_generation(self, experiment, population, generation):
-        members = self.get_network_structure(generation, population)["vertices"]
-        nodes = self.get_nodes(generation - 1, population)
-        estimates = {v: nodes[v].viable_trials[0].answer for v in members}
+        estimates = self.get_outputs(generation - 1, population)
         leaving = most_deviant(estimates)
         newcomer = newcomer_id(generation)
-        teachers = random.sample([v for v in members if v != leaving], 2)
+        teachers = random.sample([v for v in estimates if v != leaving], 2)
         logger.info(
             "Generation %i: lineage %i leaves (estimates %r); lineage %i "
             "starts, learning from %r.",
@@ -140,12 +132,7 @@ class Exp(psynet.experiment.Experiment):
         assert all(len(bot.alive_trials) == 1 for bot in bots)
         trial_maker = self.timeline.trial_makers["turnover"]
 
-        estimates = {}
-        for trial in EstimateTrial.query.filter_by(failed=False).all():
-            estimates.setdefault(trial.node.degree, {})[trial.node.vertex_id] = (
-                trial.answer
-            )
-        assert sorted(estimates) == list(range(N_GENERATIONS))
+        estimates = {g: trial_maker.get_outputs(g) for g in range(N_GENERATIONS)}
         assert all(len(e) == N_FOUNDERS for e in estimates.values())
 
         plans = GraphChainGeneration.query.filter_by(

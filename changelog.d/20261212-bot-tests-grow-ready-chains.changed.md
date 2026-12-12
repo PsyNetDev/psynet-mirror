@@ -1,0 +1,1 @@
+`psynet test` now grows every chain network that is ready after each serial bot and before checking the bots, as the growth poller would, so that bot checks no longer depend on the poller's timing and experiments no longer need a `test_time_factor` or a `grow_networks()` call to give it time.

@@ -10,9 +10,10 @@ from psynet.sync import SimpleGrouper
 from psynet.timeline import Timeline
 from psynet.trial.graph import (
     GraphChainNode,
-    GraphChainPopulation,
     GraphChainTrial,
+    ring,
     undirected_edges,
+    undirected_pairs,
 )
 from psynet.trial.held_graph import HeldGraphChainTrialMaker
 
@@ -25,7 +26,6 @@ BENEFIT = 100
 # Groups alternate between a network that stays a ring and one whose
 # members can cut and form links between rounds.
 CONDITIONS = ["changing", "fixed"]
-RING = undirected_edges([(0, 1), (1, 2), (2, 3), (3, 0)])
 # What a round without a choice means: nobody cooperated or changed a link.
 NO_ACTION = {"cooperate": False, "cut": [], "link": []}
 # The bots' free rider, who never cooperates, so that the others cut it off.
@@ -66,11 +66,7 @@ def get_timeline():
 
 def network_for_group(population_number):
     """Start every group on a ring, alternating between the two conditions."""
-    return {
-        "label": CONDITIONS[population_number % len(CONDITIONS)],
-        "vertices": list(range(GROUP_SIZE)),
-        "edges": RING,
-    }
+    return ring(GROUP_SIZE, label=CONDITIONS[population_number % len(CONDITIONS)])
 
 
 def to_action(answer):
@@ -206,7 +202,7 @@ class RewiringTrialMaker(HeldGraphChainTrialMaker):
             return None
         actions = self.get_outputs(generation - 1, population)
         edges = self.get_network_structure(generation - 1, population)["edges"]
-        linked = {tuple(sorted((e["origin"], e["target"]))) for e in edges}
+        linked = undirected_pairs(edges)
         pairs = [(a, b) for a in actions for b in actions if a < b]
         cut = [
             (a, b)
@@ -239,14 +235,12 @@ class Exp(psynet.experiment.Experiment):
     def test_check_bots(self, bots: List[Bot]):
         super().test_check_bots(bots)
         trial_maker = self.timeline.get_trial_maker("cooperation")
-        populations = GraphChainPopulation.query.filter_by(
-            trial_maker_id="cooperation"
-        ).all()
+        populations = trial_maker.populations
         assert sorted(p.label for p in populations) == sorted(CONDITIONS)
 
         def links(population, generation):
-            edges = trial_maker.get_network_structure(generation, population)["edges"]
-            return {tuple(sorted((e["origin"], e["target"]))) for e in edges}
+            structure = trial_maker.get_network_structure(generation, population)
+            return undirected_pairs(structure["edges"])
 
         ring = links(populations[0], 0)
         for population in populations:
