@@ -652,7 +652,6 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         degree: int,
         network,
         experiment,
-        propagate_failure: bool,
         vertex_id: int,
         participant=None,
         participant_group=None,
@@ -666,7 +665,8 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
             degree=degree,
             network=network,
             experiment=experiment,
-            propagate_failure=propagate_failure,
+            # Graph chains mark the nodes made from a failed trial instead.
+            propagate_failure=False,
             participant=participant,
             participant_group=participant_group,
             block=block,
@@ -674,6 +674,7 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
 
     @staticmethod
     def generate_class_seed(vertex=None):
+        """Return the starting content of ``vertex``, the vertex ID; node classes must override it."""
         raise NotImplementedError
 
     def create_definition_from_seed(self, seed, experiment, participant):
@@ -1003,7 +1004,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
         sync_group_newcomer_max_wait: Optional[float] = None,
     ):
         if chain_type == "within":
-            raise NotImplementedError  # UNCLEAR TO ME HOW TO UNITE THE ON-DEMAND CREATION OF WITHIN CHAINS AND THE PRE-DFINED GRAPH NETWORK STRUCTURE
+            raise ValueError(
+                f"Trial maker {id_!r}: graph chains run across participants, so "
+                'chain_type must be "across".'
+            )
         if max_nodes_per_chain is not None:
             if n_generations is not None:
                 raise ValueError(
@@ -1173,7 +1177,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 degree=0,
                 network=None,
                 experiment=experiment,
-                propagate_failure=self.propagate_failure,
                 vertex_id=vertex_id,
                 participant=None,
                 block=blocks.get(vertex_id, None),
@@ -1237,15 +1240,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
                     first_generation=0,
                 )
             )
-
-    def get_incoming_vertex_ids(self, target, network_structure):
-        edges = network_structure["edges"]
-        return sorted(e["origin"] for e in edges if e["target"] == target)
-
-    def get_outgoing_vertex_ids(self, source, network_structure):
-        edges = network_structure["edges"]
-        outgoing_vertex_ids = [e["target"] for e in edges if e["origin"] == source]
-        return outgoing_vertex_ids
 
     def get_network_structure(
         self, generation: int, population: Optional[int] = None
@@ -2016,7 +2010,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
             degree=generation,
             network=None,
             experiment=experiment,
-            propagate_failure=self.propagate_failure,
             vertex_id=vertex.vertex_id,
             participant=None,
             block=vertex.block,
@@ -2124,7 +2117,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 head.degree + 1,
                 network,
                 experiment,
-                self.propagate_failure,
                 network.vertex_id,
                 participant=participant,
                 block=network.block,
@@ -2326,11 +2318,14 @@ class GraphChainTrialMaker(ChainTrialMaker):
             v: self.node_class.generate_class_seed(v)
             for v in network_structure["vertices"]
         }
+        incoming = {v: [] for v in network_structure["vertices"]}
+        for edge in network_structure["edges"]:
+            incoming[edge["target"]].append(edge["origin"])
         return {
             v: [{"vertex_id": v, "content": contents[v], "is_center": True}]
             + [
                 {"vertex_id": u, "content": contents[u], "is_center": False}
-                for u in self.get_incoming_vertex_ids(v, network_structure)
+                for u in sorted(incoming[v])
             ]
             for v in network_structure["vertices"]
         }
