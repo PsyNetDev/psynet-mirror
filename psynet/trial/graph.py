@@ -402,6 +402,21 @@ def _vertex_exists_at(generation):
     )
 
 
+def _vertex_takes_trials_at(generation):
+    """SQL condition for vertices whose node at ``generation`` takes trials.
+
+    A vertex removed at ``generation`` still has a node there, its final
+    node, which takes none.
+    """
+    return and_(
+        GraphChainVertex.first_generation <= generation,
+        or_(
+            GraphChainVertex.last_generation.is_(None),
+            GraphChainVertex.last_generation > generation,
+        ),
+    )
+
+
 def _same_vertex(network, trial_maker_id, population, vertex_id):
     """SQL condition for ``network`` being the chain of one vertex of one population."""
     return and_(
@@ -1334,10 +1349,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 GraphChainNetwork.failed.is_(False),
                 self.node_class.degree == generation,
                 self.node_class.failed.is_(False),
-                or_(
-                    GraphChainVertex.last_generation.is_(None),
-                    GraphChainVertex.last_generation > generation,
-                ),
+                _vertex_takes_trials_at(generation),
             )
             .all()
         )
@@ -1784,11 +1796,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             .where(
                 GraphChainVertex.trial_maker_id == self.id,
                 GraphChainVertex.population == population,
-                GraphChainVertex.first_generation <= generation,
-                or_(
-                    GraphChainVertex.last_generation.is_(None),
-                    GraphChainVertex.last_generation > generation,
-                ),
+                _vertex_takes_trials_at(generation),
                 or_(network.id.is_(None), network.failed.is_(False)),
             )
         )
@@ -2021,11 +2029,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         self.create_graph_network(
             experiment,
             start_node,
-            target_n_nodes=(
-                self.n_generations
-                if vertex.last_generation is None
-                else vertex.last_generation
-            ),
+            target_n_nodes=self._last_generation(vertex),
         )
         logger.info(
             "Trial maker %r started vertex %i of population %i at generation %i.",
@@ -2038,13 +2042,15 @@ class GraphChainTrialMaker(ChainTrialMaker):
     def _n_answers_still_required(self):
         n_answers = super()._n_answers_still_required()
         for vertex in self._vertices_without_networks():
-            last = (
-                self.n_generations
-                if vertex.last_generation is None
-                else vertex.last_generation
-            )
-            n_answers += max(0, last - vertex.first_generation) * self.answers_per_node
+            n_generations = self._last_generation(vertex) - vertex.first_generation
+            n_answers += max(0, n_generations) * self.answers_per_node
         return n_answers
+
+    def _last_generation(self, vertex):
+        """Return the generation of ``vertex``'s final node, which takes no trials."""
+        if vertex.last_generation is None:
+            return self.n_generations
+        return vertex.last_generation
 
     def _grow_after_finalized(self, node):
         """Grow the networks that a newly finalized node has made ready."""
