@@ -1543,6 +1543,34 @@ def test_graph_invalid_plan_holds_back_only_its_population(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_plan_that_commits_is_rolled_back(db_session, participant):
+    class CommittingPlan(GrowthQueryGraphTrialMaker):
+        def plan_generation(self, experiment, population, generation):
+            population.label = "changed"
+            db.session.commit()
+
+    trial_maker = make_graph_trial_maker(
+        [{"vertices": [1], "edges": [], "label": "kept"}],
+        maker_class=CommittingPlan,
+    )
+    trial_maker.create_networks_across(get_experiment())
+    finish_heads(trial_maker, participant, [1])
+    n_errors = ErrorRecord.query.count()
+
+    trial_maker.prepare_to_grow(get_experiment())
+
+    assert ErrorRecord.query.count() == n_errors + 1
+    assert not GraphChainGeneration.query.filter_by(
+        trial_maker_id=trial_maker.id
+    ).count()
+    db.session.expire_all()
+    assert trial_maker.populations[0].label == "kept"
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_growth_stays_in_the_callers_transaction(db_session, participant):
     trial_maker = graph_trial_maker()
     trial_maker.create_networks_across(get_experiment())
@@ -2373,7 +2401,13 @@ def test_vertex_holders_wait_for_async_post_trial(db_session):
     assert {m.trial_status for m in [a, b, c]} == {"wait"}
     assert not held_node(0, 1).has_output
 
-    trial.async_post_trial_complete = trial.finalized = True
+    # The job has succeeded, but the trial isn't finalized yet.
+    trial.async_post_trial_complete = True
+    db.session.flush()
+    trial_maker._try_to_prepare_trial_group(group, [a, b, c])
+    assert not held_node(0, 1).has_output
+
+    trial.finalized = True
     assert play_round(trial_maker, group, [a, b, c]) == {a: 0, b: 1, c: 2}
     assert held_node(1, 1).own_content == b.id
 

@@ -48,7 +48,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import aliased
 
 from ..data import SQLBase, SQLMixin, register_table
-from ..db import _call_after_commit
+from ..db import _call_after_commit, forbid_commits, is_transient_transaction_error
 from ..field import PythonObject
 from ..sync import LateAction
 from ..utils import (
@@ -1367,8 +1367,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
             # One population's failing plan must not hold back the others.
             try:
                 with db.session.begin_nested():
-                    self._plan_generation(experiment, population, generation)
+                    with forbid_commits(f"{type(self).__name__}.plan_generation"):
+                        self._plan_generation(experiment, population, generation)
             except Exception as error:
+                if is_transient_transaction_error(error):
+                    raise
                 self._report_growth_error(
                     error,
                     f"Trial maker {self.id!r} could not plan generation "
@@ -1648,8 +1651,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
         for vertex in ready_vertices:
             try:
                 with db.session.begin_nested():
-                    self._start_vertex(experiment, vertex)
+                    with forbid_commits(f"{type(self).__name__} starting a vertex"):
+                        self._start_vertex(experiment, vertex)
             except Exception as error:
+                if is_transient_transaction_error(error):
+                    raise
                 self._report_growth_error(
                     error,
                     f"Trial maker {self.id!r} could not start vertex "
