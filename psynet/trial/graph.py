@@ -46,6 +46,7 @@ from sqlalchemy import (
     or_,
     select,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import aliased
 
 from ..data import SQLBase, SQLMixin, register_table
@@ -671,6 +672,11 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
             participant_group=participant_group,
             block=block,
         )
+
+    @hybrid_property
+    def generation(self) -> int:
+        """The node's generation: its position along the chain, the same as ``degree``."""
+        return self.degree
 
     @staticmethod
     def generate_class_seed(vertex=None):

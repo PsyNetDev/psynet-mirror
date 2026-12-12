@@ -2624,6 +2624,11 @@ def test_vertex_holders_rounds(db_session):
     assert node(1, 1).own_content == "kept"
     assert node(1, 0).own_content == a.id
     assert node(1, 0).population_label == "population 0"
+    assert {n.vertex_id for n in HeldGraphNode.query.filter_by(generation=1)} == {
+        0,
+        1,
+        2,
+    }
     # The plan for each round sees what the round before produced.
     assert trial_maker.outputs_seen[1] == {0: a.id, 1: "kept", 2: c.id}
 
