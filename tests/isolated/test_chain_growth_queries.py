@@ -1800,6 +1800,41 @@ def test_graph_growth_waits_when_an_answer_fails_before_the_output(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_added_vertex_waits_when_its_source_loses_an_answer(
+    db_session, participant, monkeypatch
+):
+    trial_maker = make_graph_trial_maker(
+        {"vertices": [1], "edges": []},
+        maker_class=PlannedGraphTrialMaker,
+        n_generations=2,
+    )
+    trial_maker.planned = []
+    trial_maker.changes = {
+        1: {"add_vertices": [4], "add_edges": [{"origin": 1, "target": 4}]}
+    }
+    trial_maker.create_networks_across(get_experiment())
+    finish_heads(trial_maker, participant, [1])
+    check = trial_maker._check_still_answered
+
+    def fail_answer_first(node):
+        # The answer fails just after the vertex was found ready.
+        for trial in node.alive_trials:
+            trial.fail()
+        check(node)
+
+    monkeypatch.setattr(trial_maker, "_check_still_answered", fail_answer_first)
+    n_errors = ErrorRecord.query.count()
+
+    trial_maker.prepare_to_grow(get_experiment())
+
+    assert ErrorRecord.query.count() == n_errors
+    assert 4 not in graph_networks(trial_maker)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_growth_error_fails_a_network_whose_head_has_an_output(
     db_session, participant
 ):

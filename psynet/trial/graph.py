@@ -329,7 +329,7 @@ def _structure(vertices, pairs, label):
     return structure
 
 
-class _OutputNotReady(Exception):
+class _OutputNotReady(RuntimeError):
     """A node lost an answer it needed between the readiness check and computing its output."""
 
 
@@ -1961,19 +1961,13 @@ class GraphChainTrialMaker(ChainTrialMaker):
             .all()
         )
         for vertex in ready_vertices:
-            try:
-                with db.session.begin_nested():
-                    with forbid_commits(f"{type(self).__name__} starting a vertex"):
-                        self._start_vertex(experiment, vertex)
-            except Exception as error:
-                if is_transient_transaction_error(error):
-                    raise
-                self._report_growth_error(
-                    error,
-                    f"Trial maker {self.id!r} could not start vertex "
-                    f"{vertex.vertex_id} of population {vertex.population}; "
-                    "retrying on the next poll.",
-                )
+            self._try_growth_step(
+                f"{type(self).__name__} starting a vertex",
+                partial(self._start_vertex, experiment, vertex),
+                f"Trial maker {self.id!r} could not start vertex "
+                f"{vertex.vertex_id} of population {vertex.population}; "
+                "retrying on the next poll.",
+            )
 
     def _start_vertex(self, experiment, vertex):
         """Create the network of an added vertex, from its incoming neighbours' nodes."""
@@ -2127,19 +2121,24 @@ class GraphChainTrialMaker(ChainTrialMaker):
         Computing an output locks the node's row, so a fixed order stops two
         requests growing linked vertices from deadlocking.
         """
-        for node in sorted(nodes, key=lambda node: node.id):
+        nodes = sorted(nodes, key=lambda node: node.id)
+        # Check them all first, so that no output is stored for a growth
+        # that then waits.
+        for node in nodes:
             self._check_still_answered(node)
+        for node in nodes:
             self._node_output(node, experiment, participant)
 
     def _check_still_answered(self, node):
-        """Raise ``_OutputNotReady`` if ``node`` lost an answer since it was found ready."""
+        """Lock ``node``, raising ``_OutputNotReady`` if it lost an answer since it was found ready."""
         node._lock()
         if node.has_output:
             return
-        node._reload_trials()
         node_cls = type(node)
-        answered = self._head_answered_condition(node_cls)
-        if not db.session.scalar(select(answered).where(node_cls.id == node.id)):
+        ready = and_(
+            node_cls.failed.is_(False), self.local_head_ready_condition(node_cls)
+        )
+        if not db.session.scalar(select(ready).where(node_cls.id == node.id)):
             raise _OutputNotReady(
                 f"Node {node.id} lost an answer before its output was computed."
             )
