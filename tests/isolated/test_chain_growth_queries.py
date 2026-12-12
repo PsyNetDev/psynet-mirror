@@ -2327,6 +2327,10 @@ def test_vertex_holders_rounds(db_session):
     assert generation.change["remove_vertices"] == [1]
     assert trial_maker.outputs_seen[2] == {0: a.id, 1: b.id, 2: c.id}
     assert node(2, 9).incoming_contents == {0: a.id}
+    # The dashboard says that nobody holds vertex 9 this round.
+    (population,) = graph_chain_dashboard_data(trial_maker)["populations"]
+    heads = {n["vertex_id"]: n for n in population["nodes"] if n["generation"] == 2}
+    assert heads[9]["status"] == "waiting" and heads[9]["waiting_for"]["vacant"]
 
     assert play([a, c]) == {}
     assert a.trial_status == c.trial_status == "exit"
@@ -2459,6 +2463,9 @@ def test_vertex_holders_plan_error_fails_the_group(db_session):
     assert not group.active
     assert ErrorRecord.query.count() == n_errors + 1
     assert not held_node(0, 0).has_output
+    # The dashboard shows that the population ended, not that it waits.
+    (population,) = graph_chain_dashboard_data(trial_maker)["populations"]
+    assert {n["status"] for n in population["nodes"]} == {"ended"}
 
 
 class AsyncDeployHeldNode(HeldGraphNode):

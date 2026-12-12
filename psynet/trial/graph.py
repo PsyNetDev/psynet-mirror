@@ -1936,12 +1936,14 @@ class GraphChainTrialMaker(ChainTrialMaker):
             GraphChainGeneration.generation == generation,
         )
 
-    def _growth_blockers(self, population, vertex_id, generation):
+    def _growth_blockers(self, population, vertex_id, generation, planned_generations):
         """
         Say what, apart from its own trials, stops a vertex from starting ``generation``.
 
         Uses the same conditions as :meth:`network_ready_to_grow_condition`
-        and :meth:`_start_added_vertices`.
+        and :meth:`_start_added_vertices`. ``planned_generations`` holds the
+        population's generations that have a :class:`GraphChainGeneration`
+        row, which callers load once for every vertex.
 
         Returns
         -------
@@ -1956,9 +1958,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         unplanned = (
             self.plans_generations
             and generation < self.n_generations
-            and not db.session.scalar(
-                select(self._generation_planned(population, generation).exists())
-            )
+            and generation not in planned_generations
         )
         return {"incoming": sorted(set(incoming)), "unplanned": unplanned}
 

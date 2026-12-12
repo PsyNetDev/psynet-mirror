@@ -12,6 +12,7 @@
         complete: { label: "Complete", color: "#198754", text: "#fff" },
         final: { label: "Final node (no trials)", color: "#6c757d", text: "#fff" },
         failed: { label: "Failed", color: "#dc3545", text: "#fff" },
+        ended: { label: "Ended early (group closed)", color: "#343a40", text: "#fff" },
     };
     const REFRESH_MS = 5000;
     const FINAL_TEXT = "The chains end here: each vertex has its final node, which takes no trials.";
@@ -171,8 +172,12 @@
         // The force-directed layout starts from random positions, so keep the
         // attempt with the fewest edge crossings.
         let best = null;
-        const attempts = cy.nodes().length > 100 ? 1 : LAYOUT_ATTEMPTS;
-        for (let attempt = 0; attempt < attempts; attempt++) {
+        if (cy.nodes().length > 100) {
+            cy.layout({ ...LAYOUT, animate: false, randomize: true }).run();
+            cy.fit(undefined, LAYOUT.padding);
+            return;
+        }
+        for (let attempt = 0; attempt < LAYOUT_ATTEMPTS; attempt++) {
             cy.layout({ ...LAYOUT, animate: false, randomize: true }).run();
             const n = countCrossings();
             if (best === null || n < best.crossings) {
@@ -302,8 +307,8 @@
     }
 
     function isFinalGeneration(g) {
-        const nodes = data.nodes.filter((n) => n.generation === g);
-        return nodes.length > 0 && nodes.every((n) => n.status === "final");
+        const vertices = data.vertices.filter((v) => appliesAt(v, g));
+        return vertices.length > 0 && vertices.every((v) => statusAt(v, g) === "final");
     }
 
     // A head waits to start the next generation; an added vertex that
@@ -347,6 +352,9 @@
 
     function describeWaiting(node) {
         const next = nextGeneration(node);
+        if (node.waiting_for.vacant) {
+            return `Nobody holds this vertex in round ${next - 1}, so once the group finishes the round it passes on content_without_responses.`;
+        }
         if (node.waiting_for.round) {
             return `Waiting for the rest of the group to finish round ${next - 1}.`;
         }
@@ -457,6 +465,8 @@
                 return "end";
             case "failed":
                 return "failed";
+            case "ended":
+                return "ended";
             default:
                 return "";
         }
