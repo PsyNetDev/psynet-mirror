@@ -1810,9 +1810,22 @@ class GraphChainTrialMaker(ChainTrialMaker):
         )
         return not db.session.scalar(select(waiting.exists()))
 
-    def _plan_generation(self, experiment, population, generation):
+    def _plan_generation(self, experiment, population, generation, leavers=()):
+        """Apply and record the change that :meth:`plan_generation` returns for ``generation``.
+
+        ``leavers`` are vertices that leave the network at ``generation``
+        whatever the plan, because their holders left, and are recorded
+        with the plan's removals.
+        """
         change = self.plan_generation(experiment, population, generation) or {}
         self._apply_network_structure_change(population.number, generation, change)
+        removed = list(change.get("remove_vertices", []))
+        leavers = sorted(set(leavers) - set(removed))
+        if leavers:
+            self._apply_network_structure_change(
+                population.number, generation, {"remove_vertices": leavers}
+            )
+            change = {**change, "remove_vertices": leavers + removed}
         db.session.add(
             GraphChainGeneration(
                 trial_maker_id=self.id,

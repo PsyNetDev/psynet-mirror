@@ -33,7 +33,6 @@ from ..utils import (
     get_logger,
 )
 from .graph import (
-    GraphChainGeneration,
     GraphChainNode,
     GraphChainPopulation,
     GraphChainTrial,
@@ -464,63 +463,38 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         A vertex stays while any member of ``kept_ids`` held it last round.
         """
         generation = population.generation + 1
-        networks = self.network_class.query.filter_by(
-            trial_maker_id=self.id, population=population.number, failed=False
-        ).all()
+        # The round's chains, whose heads took trials. A vertex the plan
+        # removes still grows its final node.
+        playing = [
+            network
+            for network in self.network_class.query.filter_by(
+                trial_maker_id=self.id, population=population.number, failed=False
+            ).order_by(self.network_class.head_id)
+            if network.head.degree == generation - 1
+            and network.target_n_nodes >= generation
+        ]
         # Every vertex passes on an output, content_without_responses if
         # nobody answered it. In node ID order, as in _store_outputs.
-        for head in sorted(
-            (
-                n.head
-                for n in networks
-                if n.head.degree == generation - 1 and n.target_n_nodes >= generation
-            ),
-            key=lambda node: node.id,
-        ):
-            head.create_seed(experiment, None, with_holders=True)
+        for network in playing:
+            network.head.create_seed(experiment, None, with_holders=True)
         hook, hook_generation = "score_generation", generation - 1
         try:
             if self.scores_generations:
                 self._score_generation(experiment, population, generation - 1)
             hook, hook_generation = "plan_generation", generation
             if generation < self.n_generations:
-                change = self.plan_generation(experiment, population, generation) or {}
-                self._apply_network_structure_change(
-                    population.number, generation, change
-                )
+                # A vertex leaves with the last of its members. The plan sees
+                # the network as it was, so it may remove the vertex itself.
+                leavers = set(previous.values()) - {
+                    v for pid, v in previous.items() if pid in kept_ids
+                }
+                self._plan_generation(experiment, population, generation, leavers)
         except Exception as err:
             if is_transient_transaction_error(err):
                 raise
             raise _PlanFailed(hook_generation, hook) from err
-        if generation < self.n_generations:
-            # A vertex leaves with the last of its members. The plan saw the
-            # network as it was, so it may already have removed the vertex.
-            leavers = sorted(
-                set(previous.values())
-                - {v for pid, v in previous.items() if pid in kept_ids}
-                - set(change.get("remove_vertices", []))
-            )
-            self._apply_network_structure_change(
-                population.number, generation, {"remove_vertices": leavers}
-            )
-            if leavers:
-                change = {
-                    **change,
-                    "remove_vertices": leavers
-                    + list(change.get("remove_vertices", [])),
-                }
-            db.session.add(
-                GraphChainGeneration(
-                    trial_maker_id=self.id,
-                    population=population.number,
-                    generation=generation,
-                    change=change,
-                )
-            )
-        for network in networks:
-            head = network.head
-            if head.degree == generation - 1 and network.target_n_nodes >= generation:
-                self.grow_network(network, experiment, check_readiness=False)
+        for network in playing:
+            self.grow_network(network, experiment, check_readiness=False)
         for vertex in self._vertices_without_networks().filter(
             GraphChainVertex.population == population.number,
             GraphChainVertex.first_generation == generation,
