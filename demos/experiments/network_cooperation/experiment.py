@@ -123,7 +123,8 @@ class ChoiceTrial(GraphChainTrial):
             )
         ]
         if self.node.population_label == "changing":
-            others = [v for v in range(GROUP_SIZE) if v != me and v not in neighbours]
+            players = self.trial_maker.get_nodes(round_, self.node.population)
+            others = [v for v in players if v != me and v not in neighbours]
             choices = [f"cut_{v}" for v in neighbours] + [f"link_{v}" for v in others]
             labels = [f"Cut my link with Player {PLAYERS[v]}" for v in neighbours] + [
                 f"Ask to link with Player {PLAYERS[v]}" for v in others

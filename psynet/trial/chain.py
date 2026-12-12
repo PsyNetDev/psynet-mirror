@@ -1057,7 +1057,8 @@ class ChainNode(TrialNode):
         """Set ``answered_by_reduced_group`` if a group answering with ``trials`` lost members' trials."""
         groups = {t.sync_group_id for t in trials} - {None}
         self.answered_by_reduced_group = bool(groups) and any(
-            t.failed and t.sync_group_id in groups for t in self.all_trials
+            t.failed and not t.is_repeat_trial and t.sync_group_id in groups
+            for t in self.all_trials
         )
 
     @property
