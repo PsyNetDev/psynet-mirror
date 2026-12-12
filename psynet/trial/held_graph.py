@@ -52,11 +52,12 @@ _round_ending = ContextVar("held_graph_round_ending", default=False)
 
 
 class _PlanFailed(Exception):
-    """``plan_generation`` raised, or returned a change that can't be applied, during a round's release."""
+    """``score_generation`` or ``plan_generation`` raised, or a plan couldn't be applied, during a round's release."""
 
-    def __init__(self, generation):
-        super().__init__(f"plan_generation failed for generation {generation}")
+    def __init__(self, generation, hook):
+        super().__init__(f"{hook} failed for generation {generation}")
         self.generation = generation
+        self.hook = hook
 
 
 class HeldGraphChainTrialMaker(GraphChainTrialMaker):
@@ -291,7 +292,7 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         label = f" ({population.label})" if population.label else ""
         self._report_growth_error(
             error,
-            f"{type(self).__name__} {self.id!r}: plan_generation failed for "
+            f"{type(self).__name__} {self.id!r}: {failure.hook} failed for "
             f"population {population.number}{label} at generation "
             f"{failure.generation}, so the population ended and its group's "
             "members were failed.",
@@ -302,7 +303,7 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
                 group._close_to_top_ups()
         for member in members:
             group._remove_without_quorum_check(member, "group_dissolved")
-            member.fail("plan_generation failed")
+            member.fail(f"{failure.hook} failed")
             member.current_trial, member.trial_status = None, "exit"
         group.check_numbers()
         if group.n_active_participants == 0:
@@ -481,19 +482,24 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         A vertex stays while any member of ``kept_ids`` held it last round.
         """
         generation = population.generation + 1
-        if generation < self.n_generations:
-            ending = _round_ending.set(True)
-            try:
+        ending = _round_ending.set(True)
+        hook = "score_generation"
+        try:
+            if self.scores_generations:
+                self._score_generation(experiment, population, generation - 1)
+            hook = "plan_generation"
+            if generation < self.n_generations:
                 change = self.plan_generation(experiment, population, generation) or {}
                 self._apply_network_structure_change(
                     population.number, generation, change
                 )
-            except Exception as err:
-                if is_transient_transaction_error(err):
-                    raise
-                raise _PlanFailed(generation) from err
-            finally:
-                _round_ending.reset(ending)
+        except Exception as err:
+            if is_transient_transaction_error(err):
+                raise
+            raise _PlanFailed(generation, hook) from err
+        finally:
+            _round_ending.reset(ending)
+        if generation < self.n_generations:
             # A vertex leaves with the last of its members. The plan saw the
             # network as it was, so it may already have removed the vertex.
             leavers = sorted(

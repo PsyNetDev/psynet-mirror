@@ -145,20 +145,10 @@ class ChoiceTrial(GraphChainTrial):
         """Say what the participant chose last round and how many points it earned."""
         if self.node.degree == 0:
             return ""
-        cooperated = self.own_content["cooperate"]
-        # What everyone chose last round, and the neighbours who played it.
-        choices = self.trial_maker.get_outputs(
-            self.node.degree - 1, self.node.population
+        verb = "cooperated" if self.own_content["cooperate"] else "didn't cooperate"
+        return (
+            f"<p>Last round you {verb} and earned {self.node.parent.score} points.</p>"
         )
-        last_neighbours = [
-            v for v in self.node.parent.incoming_vertex_ids if v in choices
-        ]
-        n_cooperators = sum(bool(choices[v]["cooperate"]) for v in last_neighbours)
-        points = BENEFIT * n_cooperators - (
-            COST * len(last_neighbours) if cooperated else 0
-        )
-        verb = "cooperated" if cooperated else "didn't cooperate"
-        return f"<p>Last round you {verb} and earned {points} points.</p>"
 
 
 def neighbour_list(neighbours):
@@ -196,6 +186,17 @@ def bot_links(me, neighbours, others):
 
 
 class RewiringTrialMaker(HeldGraphChainTrialMaker):
+    def score_generation(self, experiment, population, generation, actions):
+        """Each member's points for the round: what their neighbours gave them, minus what they gave."""
+        edges = self.get_network_structure(generation, population)["edges"]
+        points = {}
+        for v, action in actions.items():
+            neighbours = [e["origin"] for e in edges if e["target"] == v]
+            received = BENEFIT * sum(bool(actions[n]["cooperate"]) for n in neighbours)
+            given = COST * len(neighbours) if action["cooperate"] else 0
+            points[v] = received - given
+        return points
+
     def plan_generation(self, experiment, population, generation):
         """In the changing condition, apply last round's cuts and mutual link requests."""
         if population.label != "changing":
@@ -241,6 +242,15 @@ class Exp(psynet.experiment.Experiment):
         def links(population, generation):
             structure = trial_maker.get_network_structure(generation, population)
             return undirected_pairs(structure["edges"])
+
+        # Every round was scored: the free rider never pays, so it never loses points.
+        for population in populations:
+            for generation in range(N_ROUNDS):
+                scores = {
+                    v: node.score
+                    for v, node in trial_maker.get_nodes(generation, population).items()
+                }
+                assert scores[FREE_RIDER] >= 0, scores
 
         ring = links(populations[0], 0)
         for population in populations:

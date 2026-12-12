@@ -308,6 +308,20 @@ The ``features/graph_network_changes`` demo grows and shrinks a grid on a
 fixed schedule. The ``experiments/graph_turnover`` demo ends the most
 deviant lineage each generation and starts a newcomer.
 
+To compute something from a whole generation once, such as each player's
+payoff in a network game, override
+:meth:`~psynet.trial.graph.GraphChainTrialMaker.score_generation`. PsyNet
+calls it with the generation's outputs as soon as the generation has
+finished, before planning the next one, and stores the score it returns
+for each vertex as that node's ``score``. ``plan_generation`` can read the
+previous generation's scores, and a trial can show its node's
+``parent.score``. The ``experiments/network_cooperation`` demo scores each
+round's payoffs:
+
+.. literalinclude:: ../../demos/experiments/network_cooperation/experiment.py
+   :language: python
+   :pyobject: RewiringTrialMaker.score_generation
+
 .. _graph_chains_vertex_holders:
 
 The same people throughout
