@@ -1383,7 +1383,19 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 )
             )
         )
-        vertices = self.get_network_structure(generation, population)["vertices"]
+        # A vertex removed at ``generation`` has its final node there, which
+        # takes no trials.
+        vertices = db.session.scalars(
+            select(GraphChainVertex.vertex_id).where(
+                GraphChainVertex.trial_maker_id == self.id,
+                GraphChainVertex.population == self._population(population),
+                _vertex_exists_at(generation),
+                or_(
+                    GraphChainVertex.last_generation.is_(None),
+                    GraphChainVertex.last_generation > generation,
+                ),
+            )
+        )
         return sorted(
             v for v in vertices if v not in nodes or nodes[v].id not in finished
         )
@@ -1500,6 +1512,14 @@ class GraphChainTrialMaker(ChainTrialMaker):
         if not self.plans_generations:
             return
         for population in self.populations:
+            # Another process planning this population, such as the growth
+            # poller during a manual grow, would plan the same generation.
+            if not db.session.scalar(
+                select(GraphChainPopulation.id)
+                .where(GraphChainPopulation.id == population.id)
+                .with_for_update(skip_locked=True)
+            ):
+                continue
             generation = self._next_unplanned_generation(population.number)
             if generation is None or not self._generation_is_due(
                 population.number, generation

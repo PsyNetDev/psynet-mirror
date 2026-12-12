@@ -24,6 +24,7 @@ from psynet.trial.graph import (
     GraphChainGeneration,
     GraphChainNetwork,
     GraphChainNode,
+    GraphChainPopulation,
     GraphChainTrial,
     GraphChainTrialMaker,
     GraphChainVertex,
@@ -1480,6 +1481,8 @@ def test_graph_plan_generation_adds_and_removes_vertices(db_session, participant
     assert set(trial_maker.get_nodes(1)) == {1, 3, 4}
 
     finish_heads(trial_maker, participant, [1, 3, 4])
+    # Vertex 2's final node takes no trials, so the generation has finished.
+    assert set(trial_maker.get_outputs(1)) == {1, 3, 4}
     poll_growth(trial_maker)
     networks = graph_networks(trial_maker)
     assert trial_maker.planned == [1, 2]
@@ -1617,6 +1620,35 @@ def test_graph_failures_and_output_reads_lock_the_node(db_session, participant):
     # Reading the output waits for a trial failing at the same time.
     trial_maker._node_output(head, exp, None)
     assert _locked_elsewhere(head)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_population_being_planned_elsewhere_is_skipped(db_session, participant):
+    trial_maker = make_graph_trial_maker(
+        {"vertices": [1], "edges": []}, maker_class=PlannedGraphTrialMaker
+    )
+    trial_maker.planned = []
+    trial_maker.create_networks_across(get_experiment())
+    finish_heads(trial_maker, participant, [1])
+    (population,) = trial_maker.populations
+    db.session.commit()
+    n_errors = ErrorRecord.query.count()
+
+    with db.engine.connect() as other, other.begin():
+        other.execute(
+            select(GraphChainPopulation.id)
+            .where(GraphChainPopulation.id == population.id)
+            .with_for_update()
+        )
+        trial_maker.prepare_to_grow(get_experiment())
+        assert trial_maker.planned == []
+
+    trial_maker.prepare_to_grow(get_experiment())
+    assert trial_maker.planned == [1]
+    assert ErrorRecord.query.count() == n_errors
 
 
 @pytest.mark.parametrize(

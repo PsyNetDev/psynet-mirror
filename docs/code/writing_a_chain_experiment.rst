@@ -211,14 +211,18 @@ chain per vertex of a directed graph, given as ``network_structure``:
 A vertex's node at generation (degree) ``g`` is built from its own node at
 ``g - 1`` and from the nodes at ``g - 1`` of the vertices with an edge into
 it. On a node or trial, ``own_content`` gives the vertex's own previous
-content and ``incoming_contents`` gives its neighbours' contents by vertex ID.
+content and ``incoming_contents`` gives its neighbours' contents by vertex ID;
+``contents`` gives both in one dict, own content first.
 ``incoming_nodes`` gives the nodes those contents came from, also by vertex
 ID, or ``None`` for a starting content.
 A vertex grows once all of these nodes have their trials.
 Implement ``generate_class_seed(vertex)`` on the node class to give each
 vertex its starting content. For an undirected graph,
 :func:`~psynet.trial.graph.undirected_edges` turns vertex pairs into edges
-in both directions.
+in both directions, and :func:`~psynet.trial.graph.undirected_pairs` turns
+them back into pairs. :func:`~psynet.trial.graph.ring`,
+:func:`~psynet.trial.graph.complete` and :func:`~psynet.trial.graph.lattice`
+build common shapes, such as ``lattice(3, 3)`` for a 3 x 3 grid.
 
 To run several independent populations, pass a list of structures, one per
 population. Populations are numbered from 0 in list order, never exchange
@@ -305,13 +309,11 @@ groups alternate between conditions:
 
 .. code-block:: python
 
-    def ring(group, population_number):
-        n = len(group.participants)
-        return {
-            "label": ["fixed", "changing"][population_number % 2],
-            "vertices": list(range(n)),
-            "edges": undirected_edges([(i, (i + 1) % n) for i in range(n)]),
-        }
+    def network_for_group(group, population_number):
+        return ring(
+            len(group.participants),
+            label=["fixed", "changing"][population_number % 2],
+        )
 
 Each member holds a vertex,
 and every generation is a round: each member answers their vertex's node,

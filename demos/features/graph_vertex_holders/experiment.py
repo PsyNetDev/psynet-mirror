@@ -8,12 +8,7 @@ from psynet.modular_page import ModularPage, NumberControl
 from psynet.page import InfoPage
 from psynet.sync import SimpleGrouper
 from psynet.timeline import Timeline
-from psynet.trial.graph import (
-    GraphChainNode,
-    GraphChainPopulation,
-    GraphChainTrial,
-    undirected_edges,
-)
+from psynet.trial.graph import GraphChainNode, GraphChainTrial, ring
 from psynet.trial.held_graph import HeldGraphChainTrialMaker
 
 GROUP_SIZE = 3
@@ -22,11 +17,7 @@ N_GROUPS = 2
 N_GENERATIONS = 3
 # Four people on a ring. Groups have three members, so one vertex is empty
 # and keeps its starting estimate, which its neighbours still see.
-NETWORK = {
-    "vertices": [0, 1, 2, 3],
-    "edges": undirected_edges([(0, 1), (1, 2), (2, 3), (3, 0)]),
-}
-EMPTY_VERTEX = 3
+NETWORK = ring(4)
 STARTING_ESTIMATES = {0: 10, 1: 30, 2: 50, 3: 70}
 
 
@@ -44,7 +35,7 @@ class EstimateTrial(GraphChainTrial):
     time_estimate = 10
 
     def show_trial(self, experiment, participant):
-        neighbours = list(self.incoming_contents.values())
+        neighbours = self.incoming_contents.values()
         return ModularPage(
             "estimate",
             f"Your estimate last round was {self.own_content}. Your neighbours "
@@ -52,7 +43,7 @@ class EstimateTrial(GraphChainTrial):
             "estimate now?",
             NumberControl(),
             time_estimate=self.time_estimate,
-            bot_response=lambda: round(mean([self.own_content, *neighbours])),
+            bot_response=lambda: round(mean(self.contents.values())),
         )
 
 
@@ -88,9 +79,8 @@ class Exp(psynet.experiment.Experiment):
 
     def test_check_bots(self, bots: List[Bot]):
         super().test_check_bots(bots)
-        populations = GraphChainPopulation.query.filter_by(
-            trial_maker_id="estimates"
-        ).all()
+        trial_maker = self.timeline.get_trial_maker("estimates")
+        populations = trial_maker.populations
         # Each group is its own population.
         assert len({p.sync_group_id for p in populations}) == N_GROUPS
         assert sorted(p.number for p in populations) == list(range(N_GROUPS))
@@ -109,23 +99,20 @@ class Exp(psynet.experiment.Experiment):
         }
 
         for population in populations:
-            nodes = {
-                (n.degree, n.vertex_id): n
-                for n in EstimateNode.query.filter_by(population=population.number)
-            }
+            nodes = [
+                trial_maker.get_nodes(g, population) for g in range(N_GENERATIONS + 1)
+            ]
             # Every vertex grew every round, in lockstep.
-            assert set(nodes) == {
-                (g, v) for g in range(N_GENERATIONS + 1) for v in NETWORK["vertices"]
-            }
-            for (generation, vertex), node in nodes.items():
-                if generation == N_GENERATIONS:
-                    continue
-                child = nodes[(generation + 1, vertex)]
-                if vertex == EMPTY_VERTEX:
-                    # Nobody holds it, so it keeps its estimate, and says so.
-                    assert node.output_without_responses
-                    assert child.own_content == STARTING_ESTIMATES[EMPTY_VERTEX]
-                else:
-                    (trial,) = node.viable_trials
-                    assert not node.output_without_responses
-                    assert child.own_content == trial.answer
+            assert all(set(n) == set(NETWORK["vertices"]) for n in nodes)
+            (empty,) = [v for v, node in nodes[0].items() if not node.viable_trials]
+            for generation in range(N_GENERATIONS):
+                for vertex, node in nodes[generation].items():
+                    child = nodes[generation + 1][vertex]
+                    if vertex == empty:
+                        # Nobody holds it, so it keeps its estimate, and says so.
+                        assert node.output_without_responses
+                        assert child.own_content == STARTING_ESTIMATES[empty]
+                    else:
+                        (trial,) = node.viable_trials
+                        assert not node.output_without_responses
+                        assert child.own_content == trial.answer

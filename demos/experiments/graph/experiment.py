@@ -1,6 +1,6 @@
 import random
 from collections import Counter
-from typing import List, Literal, Optional
+from typing import List
 
 import numpy as np
 from markupsafe import Markup
@@ -12,12 +12,12 @@ from psynet.consent import MainConsent
 from psynet.graphics import Circle, Frame, GraphicPrompt
 from psynet.modular_page import ModularPage
 from psynet.page import InfoPage
-from psynet.timeline import CodeBlock, Timeline
+from psynet.timeline import Timeline
 from psynet.trial.graph import (
     GraphChainNode,
     GraphChainTrial,
     GraphChainTrialMaker,
-    undirected_edges,
+    lattice,
 )
 from psynet.utils import get_logger
 
@@ -102,103 +102,36 @@ class NecklaceCircle(Circle):
         ]
 
 
-class CustomGraphicPrompt(GraphicPrompt):
-    def validate(self):
-        return True
-
-
 class NecklaceNAFCPage(ModularPage):
-    def __init__(
-        self,
-        label: str,
-        prompt: str,
-        necklace_states: List[List[int]],
-        color_options: List[str],
-        time_estimate=10,
-    ):
-        self.color_options = color_options
-        self.necklace_states = necklace_states
+    """Show several necklaces and let the participant click the one they like most."""
 
+    def __init__(self, label: str, prompt: str, necklace_states: List[List[int]]):
+        circles = []
+        for i, coloring in enumerate(necklace_states):
+            circles += necklace(
+                f"necklace_{i}", x=150, y=100 + 75 * i, coloring=coloring
+            )
         super().__init__(
             label,
-            prompt=CustomGraphicPrompt(
+            prompt=GraphicPrompt(
                 text=prompt,
                 dimensions=[640, 480],
                 viewport_width=0.7,
-                frames=[
-                    Frame(
-                        self.create_necklace_array(
-                            px=150,
-                            py=100,
-                            size=20,
-                            spacing=41,
-                            vertical_spacing=75,
-                            necklace_states=necklace_states,
-                            color_options=color_options,
-                            interactive=False,
-                        ),
-                        activate_control_submit=False,
-                    )
-                ],
+                frames=[Frame(circles, activate_control_submit=False)],
                 prevent_control_submit=True,
             ),
-            time_estimate=time_estimate,
-            bot_response=lambda: random.choice(range(len(self.necklace_states))),
+            time_estimate=10,
+            bot_response=lambda: random.choice(range(len(necklace_states))),
         )
 
     def format_answer(self, raw_answer, **kwargs):
-        chosen_necklace_id = int(raw_answer["clicked_object"].split("_")[1])
-        return chosen_necklace_id
-
-    def create_necklace(
-        self, px, py, size, spacing, coloring, color_options, necklace_id, interactive
-    ):
-        translation = 0
-        necklace = []
-        for i in range(len(coloring)):
-            necklace = necklace + [
-                NecklaceCircle(
-                    id_=necklace_id + "_circle_" + str(i),
-                    x=px + translation,
-                    y=py,
-                    radius=size,
-                    color_options=color_options,
-                    initial_color=coloring[i],
-                    interactive=interactive,
-                )
-            ]
-            translation += spacing
-        return necklace
-
-    def create_necklace_array(
-        self, necklace_states, vertical_spacing, px, py, **kwargs
-    ):
-        translation = 0
-        necklace_array = []
-        for i in range(len(necklace_states)):
-            necklace_array = necklace_array + self.create_necklace(
-                necklace_id="necklace_" + str(i),
-                px=px,
-                py=py + translation,
-                coloring=necklace_states[i],
-                **kwargs,
-            )
-            translation += vertical_spacing
-        return necklace_array
+        return int(raw_answer["clicked_object"].split("_")[1])
 
 
 class NecklaceInteractivePage(ModularPage):
-    def __init__(
-        self,
-        label: str,
-        prompt: str,
-        necklace_state,
-        color_options: List[str],
-        time_estimate=10,
-    ):
-        self.color_options = color_options
-        self.necklace_state = necklace_state
+    """Let the participant recolor a necklace by clicking its circles."""
 
+    def __init__(self, label: str, prompt: str, necklace_state: List[int]):
         super().__init__(
             label,
             prompt=GraphicPrompt(
@@ -207,20 +140,17 @@ class NecklaceInteractivePage(ModularPage):
                 viewport_width=0.7,
                 frames=[
                     Frame(
-                        self.create_necklace(
-                            necklace_id="necklace",
-                            px=140,
-                            py=150,
-                            size=20,
-                            spacing=41,
+                        necklace(
+                            "necklace",
+                            x=140,
+                            y=150,
                             coloring=necklace_state,
-                            color_options=color_options,
                             interactive=True,
                         )
                     )
                 ],
             ),
-            time_estimate=time_estimate,
+            time_estimate=10,
             bot_response=lambda: random.choice(range(len(COLOR_OPTIONS))),
         )
 
@@ -231,25 +161,21 @@ class NecklaceInteractivePage(ModularPage):
             chosen_state[idx] = raw_answer[key]["color_index"]
         return chosen_state
 
-    def create_necklace(
-        self, px, py, size, spacing, coloring, color_options, necklace_id, interactive
-    ):
-        translation = 0
-        necklace = []
-        for i in range(len(coloring)):
-            necklace = necklace + [
-                NecklaceCircle(
-                    id_=necklace_id + "_circle_" + str(i),
-                    x=px + translation,
-                    y=py,
-                    radius=size,
-                    color_options=color_options,
-                    initial_color=coloring[i],
-                    interactive=interactive,
-                )
-            ]
-            translation += spacing
-        return necklace
+
+def necklace(necklace_id, x, y, coloring, interactive=False):
+    """Return a row of circles, one per bead, colored by ``coloring``."""
+    return [
+        NecklaceCircle(
+            id_=f"{necklace_id}_circle_{i}",
+            x=x + 41 * i,
+            y=y,
+            radius=20,
+            color_options=COLOR_OPTIONS,
+            initial_color=color,
+            interactive=interactive,
+        )
+        for i, color in enumerate(coloring)
+    ]
 
 
 class CustomTrial(GraphChainTrial):
@@ -257,20 +183,16 @@ class CustomTrial(GraphChainTrial):
     time_estimate = 20
 
     def show_trial(self, experiment, participant):
-        options = [self.own_content, *self.incoming_contents.values()]
-
         page_1 = NecklaceNAFCPage(
             label="choose",
             prompt="Choose the necklace which you like most.",
-            necklace_states=options,
-            color_options=COLOR_OPTIONS,
+            necklace_states=list(self.contents.values()),
         )
 
         page_2 = NecklaceInteractivePage(
             label="reproduce",
             prompt="Recolor the present necklace like the necklace you just chose.",
             necklace_state=CustomNode.generate_class_seed(),
-            color_options=COLOR_OPTIONS,
         )
 
         return [page_1, page_2]
@@ -289,93 +211,14 @@ class CustomNode(GraphChainNode):
         return summary.mode.flatten().tolist()
 
 
-class CustomTrialMaker(GraphChainTrialMaker):
-    """
-    This TrialMaker implements a square lattice graph of dimensions grid_dimension x grid_dimension
-    """
-
-    response_timeout_sec = 60
-    check_timeout_interval_sec = 30
-
-    def __init__(
-        self,
-        *,
-        id_,
-        node_class,
-        trial_class,
-        grid_dimension: int,
-        n_populations: int,
-        chain_type: str,
-        expected_trials_per_participant: int,
-        max_trials_per_participant: Optional[int],
-        chains_per_participant: Optional[int],
-        trials_per_node: int,
-        chain_order: str,
-        check_performance_at_end: bool,
-        check_performance_every_trial: bool,
-        recruit_mode: str,
-        target_n_participants: Optional[int] = None,
-        n_participants_completion: Literal["experiment", "trial_maker"] = "experiment",
-        n_generations: int,
-        fail_trials_on_participant_performance_check: bool = False,
-        n_repeat_trials: int = 0,
-        wait_for_networks: bool = False,
-        allow_revisiting_networks_in_across_chains: bool = False,
-        max_trials_per_block: int = None,
-        choose_participant_group=None,
-    ):
-        # Independent copies of the grid; each participant stays in one.
-        network_structure = [self.generate_grid(grid_dimension)] * n_populations
-        super().__init__(
-            id_=id_,
-            node_class=node_class,
-            trial_class=trial_class,
-            network_structure=network_structure,
-            chain_type=chain_type,
-            expected_trials_per_participant=expected_trials_per_participant,
-            max_trials_per_participant=max_trials_per_participant,
-            chains_per_participant=chains_per_participant,
-            trials_per_node=trials_per_node,
-            chain_order=chain_order,
-            check_performance_at_end=check_performance_at_end,
-            check_performance_every_trial=check_performance_every_trial,
-            recruit_mode=recruit_mode,
-            target_n_participants=target_n_participants,
-            n_participants_completion=n_participants_completion,
-            n_generations=n_generations,
-            fail_trials_on_participant_performance_check=fail_trials_on_participant_performance_check,
-            n_repeat_trials=n_repeat_trials,
-            wait_for_networks=wait_for_networks,
-            allow_revisiting_networks_in_across_chains=allow_revisiting_networks_in_across_chains,
-            max_trials_per_block=max_trials_per_block,
-            choose_participant_group=choose_participant_group,
-        )
-
-    def generate_grid(self, size):
-        vertices = []
-        neighbours = []
-        blocks = dict()
-        groups = dict()
-        for r in range(size):
-            for c in range(size):
-                v = int(np.ravel_multi_index([r, c], [size, size]))
-                vertices.append(v)
-                blocks[v] = f"row_{r}"
-                groups[v] = f"col_{c}"
-                if r > 0:
-                    neighbours.append(
-                        (v, int(np.ravel_multi_index([r - 1, c], [size, size])))
-                    )
-                if c < size - 1:
-                    neighbours.append(
-                        (v, int(np.ravel_multi_index([r, c + 1], [size, size])))
-                    )
-        return {
-            "vertices": vertices,
-            "edges": undirected_edges(neighbours),
-            "blocks": blocks,
-            "participant_groups": groups,
-        }
+def grid(size):
+    """A square lattice whose rows are blocks and whose columns are participant groups."""
+    structure = lattice(size, size)
+    structure["blocks"] = {v: f"row_{v // size}" for v in structure["vertices"]}
+    structure["participant_groups"] = {
+        v: f"col_{v % size}" for v in structure["vertices"]
+    }
+    return structure
 
 
 class Exp(psynet.experiment.Experiment):
@@ -412,17 +255,12 @@ class Exp(psynet.experiment.Experiment):
             time_estimate=5,
         ),
         InfoPage("Let's begin!", time_estimate=3),
-        CodeBlock(
-            lambda participant: participant.var.set(
-                "participant_group", f"col_{participant.id % 3}"
-            )
-        ),
-        CustomTrialMaker(
+        GraphChainTrialMaker(
             id_="graph_demo",
             trial_class=CustomTrial,
             node_class=CustomNode,
-            grid_dimension=3,
-            n_populations=N_POPULATIONS,
+            # Independent copies of the grid; each participant stays in one.
+            network_structure=[grid(3)] * N_POPULATIONS,
             chain_type="across",
             n_generations=3,
             expected_trials_per_participant=3,
@@ -435,9 +273,7 @@ class Exp(psynet.experiment.Experiment):
             recruit_mode="n_trials",
             target_n_participants=None,
             max_trials_per_block=1,
-            choose_participant_group=lambda participant: (
-                participant.var.participant_group
-            ),
+            choose_participant_group=lambda participant: f"col_{participant.id % 3}",
         ),
         InfoPage("You finished the experiment!", time_estimate=0),
     )
