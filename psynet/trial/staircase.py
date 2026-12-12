@@ -194,6 +194,8 @@ class GeometricStaircaseTrialMaker(ChainTrialMaker):
     and ``max_passing_score``.
     """
 
+    _supports_sync_groups = False
+
     @property
     def default_network_class(self):
         return GeometricStaircaseChain
@@ -231,11 +233,6 @@ class GeometricStaircaseTrialMaker(ChainTrialMaker):
         sync_group_waiting_message=None,
         sync_group_newcomer_max_wait: Optional[float] = None,
     ):
-        if sync_group_type is not None:
-            raise ValueError(
-                "Geometric staircases grow from one participant's score per "
-                "node, so they don't support sync_group_type."
-            )
         self.max_reversals_per_chain = max_reversals_per_chain
         self.min_passing_score = min_passing_score
         self.max_passing_score = max_passing_score

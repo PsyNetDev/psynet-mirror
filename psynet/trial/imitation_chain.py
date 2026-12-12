@@ -127,13 +127,7 @@ class ImitationChainTrialMaker(ChainTrialMaker):
 
     performance_check_type = "consistency"
 
-    def __init__(self, *args, **kwargs):
-        if kwargs.get("sync_group_type") is not None:
-            raise ValueError(
-                "Imitation chains pass on one participant's answer per node, "
-                "so they don't support sync_group_type."
-            )
-        super().__init__(*args, **kwargs)
+    _supports_sync_groups = False
 
     @property
     def default_network_class(self):

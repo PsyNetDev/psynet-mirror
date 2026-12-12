@@ -1483,15 +1483,21 @@ def test_sync_group_errors_name_the_trial_maker_options(options, message):
 
 
 @pytest.mark.parametrize(
-    "maker_class", [ImitationChainTrialMaker, GeometricStaircaseTrialMaker]
+    "maker_class, kwargs",
+    [
+        (ImitationChainTrialMaker, {"chain_type": "within"}),
+        (GeometricStaircaseTrialMaker, {}),
+    ],
 )
-def test_one_answer_paradigms_refuse_sync_groups(maker_class):
-    with pytest.raises(ValueError, match="don't support sync_group_type"):
+def test_one_answer_paradigms_refuse_sync_groups(maker_class, kwargs):
+    with pytest.raises(ValueError, match="doesn't support sync_group_type"):
         maker_class(
             id_="refused",
             trial_class=None,
             node_class=None,
+            expected_trials_per_participant=3,
             start_nodes=[],
             max_nodes_per_chain=3,
             sync_group_type="pair",
+            **kwargs,
         )
