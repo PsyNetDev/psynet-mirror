@@ -77,6 +77,8 @@ class GraphChainPopulation(SQLBase, SQLMixin):
     With :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`, each sync group is one population, created
     when the group first reaches the trial maker. ``sync_group_id`` records the group,
     and ``generation`` is the generation its members are answering.
+    ``n_generations_scored`` counts the generations that
+    :meth:`~psynet.trial.graph.GraphChainTrialMaker.score_generation` has scored.
     """
 
     __tablename__ = "graph_chain_population"
@@ -88,6 +90,7 @@ class GraphChainPopulation(SQLBase, SQLMixin):
     structure = Column(PythonObject)
     sync_group_id = Column(Integer, ForeignKey("sync_group.id"), index=True)
     generation = Column(Integer)
+    n_generations_scored = Column(Integer, default=0, nullable=False)
 
     __table_args__ = (
         UniqueConstraint(
@@ -733,6 +736,7 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
     output_includes_failed_trial = Column(Boolean, default=False, nullable=False)
     made_from_failed_trial = Column(Boolean, default=False, nullable=False)
     output_without_responses = Column(Boolean, default=False, nullable=False)
+    score = Column(PythonObject)
 
     @property
     def failure_cascade(self):
@@ -1004,8 +1008,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         if missing:
             raise TypeError(f"Trial maker {id_!r} needs {', '.join(missing)}.")
         if wait_for_previous_generation is None:
-            wait_for_previous_generation = is_method_overridden(
-                self, GraphChainTrialMaker, "plan_generation"
+            wait_for_previous_generation = self.scores_generations or (
+                is_method_overridden(self, GraphChainTrialMaker, "plan_generation")
             )
         self.network_structure = network_structure
         self.network_structures = self._starting_structures(id_, network_structure)
@@ -1366,6 +1370,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 f"{generation} to have finished, but vertices {unfinished} "
                 "haven't finished it yet."
             )
+        return self._outputs(nodes, experiment)
+
+    def _outputs(self, nodes, experiment):
+        """Compute and return the outputs of ``nodes``, a dict of nodes by vertex ID."""
         self._compute_outputs(nodes.values(), experiment, participant=None)
         return {
             vertex_id: self._node_output(node, experiment, None)
@@ -1500,6 +1508,92 @@ class GraphChainTrialMaker(ChainTrialMaker):
         """
         return None
 
+    def score_generation(
+        self, experiment, population: "GraphChainPopulation", generation: int, outputs
+    ) -> Optional[dict]:
+        """
+        Optionally score each vertex of a finished generation.
+
+        Override this method to compute something from a whole generation once,
+        such as each player's payoff in a network game, instead of
+        recomputing it wherever it is needed. PsyNet calls it once for each
+        population and each generation from 0 to ``n_generations - 1``, as
+        soon as the generation has finished and before the next generation
+        is planned, and stores each vertex's score as its node's ``score``.
+        :meth:`plan_generation` can then read the previous generation's
+        scores, and a trial can read its node's ``parent.score``. Overriding
+        it turns on ``wait_for_previous_generation`` by default, so that the
+        scores are stored before the next generation starts.
+
+        If it raises, the error appears on the dashboard's errors page, and
+        PsyNet retries without planning the population's next generation. With
+        :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`, it runs
+        when the group finishes the round, and an error fails the group.
+
+        Parameters
+        ----------
+        experiment :
+            The experiment.
+
+        population :
+            The population whose generation finished.
+
+        generation :
+            The generation that finished.
+
+        outputs :
+            What each node of the generation produced, by vertex ID, as
+            :meth:`get_outputs` returns it.
+
+        Returns
+        -------
+        dict or None
+            Scores by vertex ID, for some or all of the generation's
+            vertices; a vertex left out keeps ``score = None``.
+
+        Examples
+        --------
+        ::
+
+            def score_generation(self, experiment, population, generation, outputs):
+                edges = self.get_network_structure(generation, population)["edges"]
+                return {
+                    v: sum(outputs[e["origin"]] for e in edges if e["target"] == v)
+                    for v in outputs
+                }
+        """
+        return None
+
+    @property
+    def scores_generations(self) -> bool:
+        """Whether :meth:`score_generation` is overridden."""
+        return is_method_overridden(self, GraphChainTrialMaker, "score_generation")
+
+    def _score_generation(self, experiment, population, generation):
+        """Score a finished generation and store each vertex's score on its node."""
+        nodes = self.get_nodes(generation, population)
+        outputs = self._outputs(nodes, experiment)
+        scores = self.score_generation(experiment, population, generation, outputs)
+        scores = scores or {}
+        unknown = sorted(set(scores) - set(nodes))
+        if unknown:
+            raise ValueError(
+                f"Trial maker {self.id!r}: score_generation returned scores for "
+                f"vertices {unknown}, which have no node at generation {generation}."
+            )
+        for vertex_id, score in scores.items():
+            nodes[vertex_id].score = score
+        population.n_generations_scored = generation + 1
+
+    def _score_finished_generations(self, experiment, population):
+        """Score each of the population's generations that has finished since the last call, in order."""
+        while population.n_generations_scored < self.n_generations:
+            generation = population.n_generations_scored
+            nodes = self.get_nodes(generation, population)
+            if not nodes or self._unfinished_vertices(generation, population, nodes):
+                return
+            self._score_generation(experiment, population, generation)
+
     @property
     def plans_generations(self) -> bool:
         """Whether generations wait to be planned before they start."""
@@ -1508,8 +1602,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         )
 
     def prepare_to_grow(self, experiment):
-        """Plan each population's next generation when it is due, then start any added vertices that are ready."""
-        if not self.plans_generations:
+        """Score finished generations and plan each population's next generation when it is due, then start any added vertices that are ready."""
+        if not (self.plans_generations or self.scores_generations):
             return
         for population in self.populations:
             # Another process planning this population, such as the growth
@@ -1520,26 +1614,47 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 .with_for_update(skip_locked=True)
             ):
                 continue
+            if self.scores_generations and not self._try_growth_step(
+                f"{type(self).__name__}.score_generation",
+                lambda: self._score_finished_generations(experiment, population),
+                f"Trial maker {self.id!r} could not score generation "
+                f"{population.n_generations_scored} of population "
+                f"{population.number} ({population.label!r}); retrying on the "
+                "next poll.",
+            ):
+                continue
+            if not self.plans_generations:
+                continue
             generation = self._next_unplanned_generation(population.number)
             if generation is None or not self._generation_is_due(
                 population.number, generation
             ):
                 continue
-            # One population's failing plan must not hold back the others.
-            try:
-                with db.session.begin_nested():
-                    with forbid_commits(f"{type(self).__name__}.plan_generation"):
-                        self._plan_generation(experiment, population, generation)
-            except Exception as error:
-                if is_transient_transaction_error(error):
-                    raise
-                self._report_growth_error(
-                    error,
-                    f"Trial maker {self.id!r} could not plan generation "
-                    f"{generation} of population {population.number} "
-                    f"({population.label!r}); retrying on the next poll.",
-                )
+            self._try_growth_step(
+                f"{type(self).__name__}.plan_generation",
+                lambda: self._plan_generation(experiment, population, generation),
+                f"Trial maker {self.id!r} could not plan generation "
+                f"{generation} of population {population.number} "
+                f"({population.label!r}); retrying on the next poll.",
+            )
         self._start_added_vertices(experiment)
+
+    def _try_growth_step(self, name, step, message):
+        """Run ``step`` in a savepoint, reporting an error with ``message`` instead of raising it.
+
+        One population's failing step must not hold back the others. Returns
+        whether the step succeeded.
+        """
+        try:
+            with db.session.begin_nested():
+                with forbid_commits(name):
+                    step()
+        except Exception as error:
+            if is_transient_transaction_error(error):
+                raise
+            self._report_growth_error(error, message)
+            return False
+        return True
 
     def _report_growth_error(self, error, message):
         """Record an error that holds back a population, notifying the researcher the first time.

@@ -1622,6 +1622,37 @@ def test_graph_failures_and_output_reads_lock_the_node(db_session, participant):
     assert _locked_elsewhere(head)
 
 
+class ScoredGraphTrialMaker(GrowthQueryGraphTrialMaker):
+    def score_generation(self, experiment, population, generation, outputs):
+        return {v: (generation, v) for v in outputs}
+
+    def plan_generation(self, experiment, population, generation):
+        nodes = self.get_nodes(generation - 1, population)
+        self.planned.append({v: node.score for v, node in nodes.items()})
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_generation_is_scored_before_the_next_is_planned(db_session, participant):
+    trial_maker = make_graph_trial_maker(
+        {"vertices": [1, 2], "edges": []}, maker_class=ScoredGraphTrialMaker
+    )
+    trial_maker.planned = []
+    trial_maker.create_networks_across(get_experiment())
+    (population,) = trial_maker.populations
+
+    finish_heads(trial_maker, participant, [1])
+    poll_growth(trial_maker)
+    assert population.n_generations_scored == 0 and trial_maker.planned == []
+
+    finish_heads(trial_maker, participant, [2])
+    poll_growth(trial_maker)
+    assert population.n_generations_scored == 1
+    assert trial_maker.planned == [{1: (0, 1), 2: (0, 2)}]
+
+
 @pytest.mark.parametrize(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
