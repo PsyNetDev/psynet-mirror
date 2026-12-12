@@ -2542,7 +2542,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         By default, this method is very simple: it just iterates over each
         bot in turn, and runs that bot from the beginning to the end
-        of the experiment.
+        of the experiment. After each bot it grows every chain network that
+        is ready, as the growth poller would, so that the next bot finds
+        the networks grown without waiting for the poller.
 
         Experiments can override this method to implement more complex logic.
         When doing so, it's worth familiarizing yourself a little with how
@@ -2553,6 +2555,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         """
         for bot in bots:
             self.run_bot(bot, time_factor=self.test_time_factor)
+            with transaction():
+                self._settle_networks()
 
     @classmethod
     def run_bot(
@@ -2568,6 +2572,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     def _check_bots(self, bots: List[Bot]):
         """Run the experiment's bot checks, then PsyNet's own, which can't be overridden."""
+        # The last answers can leave growth to the poller; do it now, so that
+        # the checks see every network finished.
+        self._settle_networks()
         self.test_check_bots(bots)
         for trial_maker in self.timeline.trial_makers.values():
             if getattr(trial_maker, "prepare_trials_in_advance", False):
@@ -2791,8 +2798,16 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         else:
             network.head.fail()
 
+    def _settle_networks(self):
+        """Grow every chain network that is ready, repeating until none is."""
+        for _ in range(100):
+            if not self.grow_networks():
+                return
+        logger.warning("Networks were still ready to grow after 100 rounds of growth.")
+
     @staticmethod
     def grow_networks():
+        """Grow every chain network that is ready, as the growth poller does, and return how many grew."""
         from psynet.timeline import _is_growable_trial_maker
 
         # The poller is the authoritative growth backstop for both across- and
@@ -2832,6 +2847,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 )
 
             logger.info("Finished growing networks.")
+        return len(networks)
 
     @scheduled_task("interval", seconds=2, max_instances=1)
     @staticmethod

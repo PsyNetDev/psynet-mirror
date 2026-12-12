@@ -443,7 +443,6 @@ class Exp(psynet.experiment.Experiment):
     )
 
     test_n_bots = 9 * N_POPULATIONS
-    test_time_factor = 0.1  # allow grow_network to keep up with the bots
 
     def test_check_bots(self, bots: List[Bot]):
         super().test_check_bots(bots)

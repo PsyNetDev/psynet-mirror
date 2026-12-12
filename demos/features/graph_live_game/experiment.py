@@ -136,9 +136,6 @@ class Exp(psynet.experiment.Experiment):
 
     def test_check_bots(self, bots: List[Bot]):
         super().test_check_bots(bots)
-        # Teammates' trials finish at the same moment, so the last growth of a
-        # chain can be left to the growth poller; do what it does now.
-        self.grow_networks()
         teams = {}
         for trial in EstimateTrial.query.filter_by(failed=False):
             teams.setdefault(trial.node, set()).add(trial.sync_group_id)

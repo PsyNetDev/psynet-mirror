@@ -205,7 +205,6 @@ class Exp(psynet.experiment.Experiment):
     timeline = get_timeline()
 
     test_n_bots = len(POPULATIONS) * len(VILLAGES) * N_GENERATIONS
-    test_time_factor = 0.02
 
     def test_check_bots(self, bots: List[Bot]):
         super().test_check_bots(bots)
