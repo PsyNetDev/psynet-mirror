@@ -387,8 +387,9 @@ members, give the grouper ``quorum=1`` and
 ``below_quorum="continue_without_group"``, which also works with
 ``sync_group_late_action="leave_group"``; otherwise the remaining members
 are failed at the next barrier as below quorum. A group that takes
-newcomers and removes late members also needs a ``top_up_wait``, because
-its barriers then have no other limit on how long they wait for newcomers:
+newcomers (``join_existing_groups=True``) and removes late members also
+needs a ``top_up_wait``, because its barriers then have no other limit on
+how long they wait for newcomers:
 
 .. code-block:: python
 
@@ -397,6 +398,7 @@ its barriers then have no other limit on how long they wait for newcomers:
         initial_group_size=3,
         quorum=1,
         below_quorum="continue_without_group",
+        join_existing_groups=True,
         top_up_wait=300,
     )
 

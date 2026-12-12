@@ -329,6 +329,10 @@ def _structure(vertices, pairs, label):
     return structure
 
 
+class _OutputNotReady(Exception):
+    """A node lost an answer it needed between the readiness check and computing its output."""
+
+
 class _SeedBundleMixin:
     """Read a graph chain definition, which lists the vertex's own content first and then its incoming vertices'."""
 
@@ -1668,6 +1672,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
             with db.session.begin_nested():
                 with forbid_commits(name):
                     step()
+        except _OutputNotReady as not_ready:
+            logger.info("%s Retrying on the next poll.", not_ready)
+            return False
         except Exception as error:
             if is_transient_transaction_error(error):
                 raise
@@ -2072,7 +2079,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
         participant = None
         if not check_readiness or self.network_is_ready_to_grow(network):
             head = network.head
-            seed_bundle = self.create_seed_bundle(head, experiment, participant)
+            try:
+                seed_bundle = self.create_seed_bundle(head, experiment, participant)
+            except _OutputNotReady as not_ready:
+                logger.info("%s Growing network %i later.", not_ready, network.id)
+                return False
             sources = [head, *head.get_incoming_nodes()]
             node = self.node_class(
                 seed_bundle,
@@ -2117,7 +2128,21 @@ class GraphChainTrialMaker(ChainTrialMaker):
         requests growing linked vertices from deadlocking.
         """
         for node in sorted(nodes, key=lambda node: node.id):
+            self._check_still_answered(node)
             self._node_output(node, experiment, participant)
+
+    def _check_still_answered(self, node):
+        """Raise ``_OutputNotReady`` if ``node`` lost an answer since it was found ready."""
+        node._lock()
+        if node.has_output:
+            return
+        node._reload_trials()
+        node_cls = type(node)
+        answered = self._head_answered_condition(node_cls)
+        if not db.session.scalar(select(answered).where(node_cls.id == node.id)):
+            raise _OutputNotReady(
+                f"Node {node.id} lost an answer before its output was computed."
+            )
 
     def _seed_bundle(
         self, vertex_id, center_content, incoming_nodes, experiment, participant
@@ -2188,9 +2213,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
         # the node needs no more answers.
         return node_cls.has_output.is_(True)
 
-    def _candidate_is_available(self):
+    def _candidate_is_available(self, participant):
         return and_(
-            super()._candidate_is_available(), self.node_class.has_output.is_(False)
+            super()._candidate_is_available(participant),
+            self.node_class.has_output.is_(False),
         )
 
     def network_ready_to_grow_condition(self, network_cls=None, node_cls=None):

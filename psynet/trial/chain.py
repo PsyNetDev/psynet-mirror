@@ -2577,7 +2577,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             participant.module_state.block,
         )
         query = self._candidate_query(participant, experiment)
-        available = self._candidate_is_available()
+        available = self._candidate_is_available(participant)
         order_by = self._candidate_order(participant, experiment)
 
         if self._filters_candidates_in_python():
@@ -2671,7 +2671,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             or_(network.max_size.is_(None), node.degree + 1 < network.max_size),
         )
         busy_with_demand = and_(
-            not_(self._candidate_is_available()),
+            not_(self._candidate_is_available(participant)),
             or_(not_(self._candidate_is_not_pending()), still_growing),
         )
         query = self._candidate_query(participant, experiment).filter(busy_with_demand)
@@ -2718,21 +2718,6 @@ class ChainTrialMaker(NetworkTrialMaker):
                 query = self.filter_by_participant_id(query, participant)
         elif not self.allow_revisiting_networks_in_across_chains:
             query = self.exclude_participated(query, participant)
-        if self.chain_type == "across" and self._counts_groups:
-            # A group must not answer the same node twice, even if only
-            # another member's trial still counts.
-            sync_group = participant.active_sync_groups[self.sync_group_type]
-            answered = (
-                db.session.query(Trial.id)
-                .filter(
-                    Trial.node_id == network.head_id,
-                    Trial.sync_group_id == sync_group.id,
-                    Trial.failed.is_(False),
-                    Trial.is_repeat_trial.is_(False),
-                )
-                .exists()
-            )
-            query = query.filter(~answered)
 
         # A failed recording must not silently turn into another capture of the
         # same answer. Exclude only this participant's failed head, leaving it
@@ -2775,9 +2760,24 @@ class ChainTrialMaker(NetworkTrialMaker):
             self.node_class.async_on_deploy_pending.is_not(True),
         )
 
-    def _candidate_is_available(self):
-        """Return a SQL condition for candidates that can take a trial now."""
+    def _candidate_is_available(self, participant):
+        """Return a SQL condition for candidates that can take a trial from ``participant`` now."""
         conditions = [self._candidate_is_not_pending()]
+        if self.chain_type == "across" and self._counts_groups:
+            # A group must not answer the same node twice, even if only
+            # another member's trial still counts. The chain stays a busy
+            # candidate, so the group can wait for its next node.
+            sync_group = participant.active_sync_groups[self.sync_group_type]
+            conditions.append(
+                ~db.session.query(Trial.id)
+                .filter(
+                    Trial.node_id == self.network_class.head_id,
+                    Trial.sync_group_id == sync_group.id,
+                    Trial.failed.is_(False),
+                    Trial.is_repeat_trial.is_(False),
+                )
+                .exists()
+            )
         if self._enforces_node_capacity:
             # Counting viable trials, not only finalized ones, includes the
             # trial submitted in this same request.
@@ -3571,6 +3571,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         assert isinstance(grown, bool)
         if grown:
             self._check_run_async_post_grow_network(network)
+        return grown
 
     @log_time_taken
     def grow_network(self, network, experiment, check_readiness=True):

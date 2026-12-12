@@ -7,8 +7,8 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import OperationalError
 
 from psynet.error import ErrorRecord
-from psynet.experiment import get_experiment
-from psynet.live_game import LiveGame
+from psynet.experiment import Experiment, get_experiment
+from psynet.live_game import LiveGame, LiveGamePage, PlayLiveGame
 from psynet.participant import Participant
 from psynet.perf_test.measure import busy_early_finish_stats
 from psynet.pytest_psynet import path_to_test_experiment
@@ -491,6 +491,7 @@ def test_a_group_does_not_answer_a_node_twice(db_session, participant, revisitin
         groups_per_node=2,
         max_trials_per_participant=10,
         allow_revisiting_networks_in_across_chains=revisiting,
+        wait_for_networks=True,
     )
     network = create_chain_network(maker, exp)
     initialize_trial_maker_state(maker, participant)
@@ -512,7 +513,8 @@ def test_a_group_does_not_answer_a_node_twice(db_session, participant, revisitin
         trial.sync_group_id = group.id
     db.session.flush()
 
-    assert maker.find_chains(participant, exp) == []
+    # The group waits for the chain's next node.
+    assert maker.find_chains(participant, exp) == "wait"
 
 
 def _locked_elsewhere(node):
@@ -1777,6 +1779,49 @@ def test_graph_growth_stays_in_the_callers_transaction(db_session, participant):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_growth_waits_when_an_answer_fails_before_the_output(
+    db_session, participant
+):
+    exp = get_experiment()
+    trial_maker = graph_trial_maker()
+    trial_maker.create_networks_across(exp)
+    network = GraphChainNetwork.query.filter_by(
+        trial_maker_id=trial_maker.id, vertex_id=1
+    ).one()
+    # Growth found the head ready just before its only answer failed.
+    add_trial(GrowthQueryGraphTrial, network.head, participant, failed=True)
+
+    assert not trial_maker.grow_network(network, exp, check_readiness=False)
+    assert network.head.degree == 0
+    assert not network.head.has_output
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_growth_error_fails_a_network_whose_head_has_an_output(
+    db_session, participant
+):
+    exp = get_experiment()
+    trial_maker = graph_trial_maker()
+    trial_maker.create_networks_across(exp)
+    network = GraphChainNetwork.query.filter_by(
+        trial_maker_id=trial_maker.id, vertex_id=1
+    ).one()
+    add_trial(GrowthQueryGraphTrial, network.head, participant)
+    network.head.create_seed(exp, None)
+
+    Experiment._fail_grown_network(network)
+
+    assert network.failed
+    assert network not in trial_maker.get_networks_ready_to_grow()
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_n_trials_still_required_counts_completed_trials_in_open_networks(
     db_session, participant
 ):
@@ -2713,3 +2758,13 @@ def test_vertex_holders_finish_when_no_vertex_is_left(db_session):
 def test_vertex_holders_refuses_live_games():
     with pytest.raises(TypeError, match="influence passes only along edges"):
         held_trial_maker(trial_class=LiveGameGraphTrial)
+
+    # Also when the trial class doesn't name the game it plays.
+    class UnnamedGameTrial:
+        live_game_class = None
+        trial_maker = held_trial_maker()
+
+    page = LiveGamePage("game", "Play.", "/static/game.js", time_estimate=5)
+    play = PlayLiveGame("main", NetworkGame, page, settings={}, max_wait_time=60)
+    with pytest.raises(TypeError, match="influence passes only along edges"):
+        play.barrier._check_trial(UnnamedGameTrial())

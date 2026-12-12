@@ -2790,7 +2790,11 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         """Mark a network's head (or its start node's trials) failed after a grow error."""
         if network.head is None:
             return
-        if network.head.is_start_node:
+        if getattr(network.head, "has_output", False):
+            # A graph node's output stays when its trials fail, so the
+            # network would only be grown, and fail, again.
+            network.fail(reason="grow_error")
+        elif network.head.is_start_node:
             for trial in network.head.all_trials:
                 trial.fail()
         else:
@@ -2856,21 +2860,24 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                     )
                 networks.extend(trial_maker.get_networks_ready_to_grow())
 
+        n_grown = 0
         if len(networks) > 0:
             logger.info("Growing %i networks...", len(networks))
             for network in networks:
-                exp._run_batch_item(
-                    partial(
-                        network.trial_maker.call_grow_network,
-                        network,
-                        check_readiness=False,
-                    ),
-                    fail=partial(Experiment._fail_grown_network, network),
-                    network=network,
+                n_grown += bool(
+                    exp._run_batch_item(
+                        partial(
+                            network.trial_maker.call_grow_network,
+                            network,
+                            check_readiness=False,
+                        ),
+                        fail=partial(Experiment._fail_grown_network, network),
+                        network=network,
+                    )
                 )
 
             logger.info("Finished growing networks.")
-        return len(networks)
+        return n_grown
 
     @scheduled_task("interval", seconds=2, max_instances=1)
     @staticmethod

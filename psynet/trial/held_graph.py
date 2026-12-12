@@ -51,6 +51,16 @@ logger = get_logger()
 _round_ending = ContextVar("held_graph_round_ending", default=False)
 
 
+def _live_game_refusal(trial_maker_id, trial_class):
+    """Return the error for a trial class that plays a live game with vertex holders."""
+    return TypeError(
+        f"Trial maker {trial_maker_id!r}: {trial_class.__name__} plays a live "
+        "game, which would let the vertices held by its players influence "
+        "each other within a generation. With vertex holders, influence "
+        "passes only along edges, from one generation to the next."
+    )
+
+
 class _PlanFailed(Exception):
     """``score_generation`` or ``plan_generation`` raised, or a plan couldn't be applied, during a round's release."""
 
@@ -148,13 +158,7 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
                 "sync group, so sync_group_type is required."
             )
         if trial_class.live_game_class is not None:
-            raise TypeError(
-                f"Trial maker {id_!r}: {trial_class.__name__} plays a live game, "
-                "which would let the vertices held by its players influence "
-                "each other within a generation. With vertex holders, "
-                "influence passes only along edges, from one generation to "
-                "the next."
-            )
+            raise _live_game_refusal(id_, trial_class)
         if (
             node_class.content_without_responses
             is GraphChainNode.content_without_responses
@@ -245,6 +249,9 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
 
     def _node_output(self, node, experiment, participant):
         return node.create_seed(experiment, participant, with_holders=True)
+
+    def _check_still_answered(self, node):
+        """Accept any node: a round ends with the answers it has."""
 
     def _try_to_prepare_trial_group(self, group, participants):
         """End the group's last round and start its next one."""
