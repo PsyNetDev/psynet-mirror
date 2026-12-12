@@ -1,0 +1,1 @@
+`ImitationChainTrialMaker` (with its audio and camera subclasses) and `GeometricStaircaseTrialMaker` now raise an error when given `sync_group_type`. Both pass on one participant's answer per node, so a group answering a node would have its teammates' trials failed or break the chain's growth.
