@@ -483,14 +483,15 @@ def test_groups_per_node_goes_with_sync_groups(kwargs, message):
 @pytest.mark.parametrize(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
+@pytest.mark.parametrize("revisiting", [False, True])
 @pytest.mark.usefixtures("in_experiment_directory")
-def test_a_revisiting_group_does_not_answer_a_node_twice(db_session, participant):
+def test_a_group_does_not_answer_a_node_twice(db_session, participant, revisiting):
     exp = get_experiment()
     maker = chain_trial_maker(
         sync_group_type="main",
         groups_per_node=2,
         max_trials_per_participant=10,
-        allow_revisiting_networks_in_across_chains=True,
+        allow_revisiting_networks_in_across_chains=revisiting,
     )
     network = create_chain_network(maker, exp)
     initialize_trial_maker_state(maker, participant)
@@ -1652,19 +1653,26 @@ def test_graph_invalid_plan_holds_back_only_its_population(
 def test_graph_output_counts_as_answered_after_its_trial_fails(
     db_session, participant, monkeypatch
 ):
-    trial_maker = make_graph_trial_maker({"vertices": [1], "edges": []})
+    trial_maker = make_graph_trial_maker(
+        {"vertices": [1], "edges": []}, wait_for_previous_generation=True
+    )
     monkeypatch.setattr("psynet.experiment.get_trial_maker", lambda _: trial_maker)
     trial_maker.create_networks_across(get_experiment())
     (network,) = graph_networks(trial_maker).values()
     required = network.n_trials_still_required
     trial = add_trial(GrowthQueryGraphTrial, network.head, participant)
-    trial_maker._node_output(network.head, get_experiment(), None)
+    output = trial_maker._node_output(network.head, get_experiment(), None)
     trial.fail(reason="late failure")
+    add_trial(GrowthQueryGraphTrial, network.head, new_participant(), finalized=False)
     db.session.flush()
 
     assert network.head.has_output
     assert network.n_trials_still_required == required - 1
     assert trial_maker.n_trials_still_required == required - 1
+    # Its output is final: an unfinished trial doesn't hold it back, and
+    # nobody else is given the node.
+    assert trial_maker.get_outputs(0) == {1: output}
+    assert not trial_maker._claim_node_capacity(network.head)
 
 
 @pytest.mark.parametrize(
@@ -1727,6 +1735,11 @@ def test_graph_generation_is_scored_before_the_next_is_planned(db_session, parti
     poll_growth(trial_maker)
     assert population.n_generations_scored == 2
     assert trial_maker.planned[-1] == {2: (1, 2)}
+
+    # A population with no chain left has nothing more to score.
+    graph_networks(trial_maker)[2].fail()
+    poll_growth(trial_maker)
+    assert population.n_generations_scored == 2
 
     with pytest.raises(ValueError, match="wait_for_previous_generation"):
         make_graph_trial_maker(

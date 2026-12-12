@@ -227,6 +227,8 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
     def create_networks_across(self, experiment):
         """Do nothing: each group's population is created when the group arrives."""
 
+    grows_from_poller = False
+
     def prepare_to_grow(self, experiment):
         """Do nothing: each round is planned when the group finishes the previous one."""
 

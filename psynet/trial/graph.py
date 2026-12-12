@@ -1411,7 +1411,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
             db.session.scalars(
                 select(node_cls.id).where(
                     node_cls.id.in_([node.id for node in nodes.values()]),
-                    self.local_head_ready_condition(node_cls),
+                    or_(
+                        node_cls.has_output.is_(True),
+                        self.local_head_ready_condition(node_cls),
+                    ),
                 )
             )
         )
@@ -1612,7 +1615,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
         while population.n_generations_scored < self.n_generations:
             generation = population.n_generations_scored
             nodes = self.get_nodes(generation, population)
-            if self._unfinished_vertices(generation, population, nodes):
+            # A population whose chains have all failed or been removed has
+            # nothing more to score.
+            if not nodes or self._unfinished_vertices(generation, population, nodes):
                 return
             self._score_generation(experiment, population, generation)
 
@@ -1780,7 +1785,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
         if not self.wait_for_previous_generation:
             return db.session.scalar(select(ready.exists()))
         # Every vertex taking trials at the previous generation must have
-        # finished it.
+        # finished it, and a population with no chain left plans nothing.
+        if not db.session.scalar(select(ready.exists())):
+            return False
         network = aliased(self.network_class)
         waiting = self._live_vertices(population, generation - 1, network).where(
             or_(network.id.is_(None), network.id.not_in(ready))

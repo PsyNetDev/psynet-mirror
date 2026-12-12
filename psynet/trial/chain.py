@@ -33,7 +33,7 @@ from typing import (
 )
 
 from dallinger import db
-from dallinger.models import Node, Vector
+from dallinger.models import Vector
 from sqlalchemy import (
     Boolean,
     Column,
@@ -2715,14 +2715,11 @@ class ChainTrialMaker(NetworkTrialMaker):
                 query = query.filter_by(sync_group_id=sync_group.id)
             else:
                 query = self.filter_by_participant_id(query, participant)
-        elif (
-            self.chain_type == "across"
-            and not self.allow_revisiting_networks_in_across_chains
-        ):
+        elif not self.allow_revisiting_networks_in_across_chains:
             query = self.exclude_participated(query, participant)
-        elif self._counts_groups:
-            # Revisiting chains must not let a group answer the same node
-            # twice, even if only another member's trial still counts.
+        if self.chain_type == "across" and self._counts_groups:
+            # A group must not answer the same node twice, even if only
+            # another member's trial still counts.
             sync_group = participant.active_sync_groups[self.sync_group_type]
             answered = (
                 db.session.query(Trial.id)
@@ -2730,6 +2727,7 @@ class ChainTrialMaker(NetworkTrialMaker):
                     Trial.node_id == network.head_id,
                     Trial.sync_group_id == sync_group.id,
                     Trial.failed.is_(False),
+                    Trial.is_repeat_trial.is_(False),
                 )
                 .exists()
             )
@@ -3286,11 +3284,19 @@ class ChainTrialMaker(NetworkTrialMaker):
         if not self._enforces_node_capacity:
             return True
         savepoint = db.session.begin_nested()
-        db.session.execute(
-            select(Node.id).where(Node.id == node.id).with_for_update(key_share=True)
+        node_cls = self.node_class
+        # Postgres rechecks the condition once it holds the lock, so a node
+        # answered without trials in the meantime isn't claimed.
+        unanswered = db.session.scalar(
+            select(node_cls.id)
+            .where(
+                node_cls.id == node.id,
+                ~self._answered_without_trials_condition(node_cls),
+            )
+            .with_for_update(key_share=True)
         )
         n_answers = count_viable_trials_for_node(node.id, self._counts_groups)
-        if n_answers < self.answers_per_node:
+        if unanswered is not None and n_answers < self.answers_per_node:
             savepoint.commit()
             return True
         savepoint.rollback()
