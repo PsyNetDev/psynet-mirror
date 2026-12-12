@@ -67,7 +67,7 @@ class Exp(psynet.experiment.Experiment):
             "see your own last estimate and your neighbours', and give a new one.",
             time_estimate=5,
         ),
-        SimpleGrouper(group_type="society", initial_group_size=GROUP_SIZE),
+        SimpleGrouper(group_type="society", initial_group_size=GROUP_SIZE, quorum=2),
         HeldGraphChainTrialMaker(
             id_="estimates",
             node_class=EstimateNode,
