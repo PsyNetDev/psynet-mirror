@@ -1,0 +1,6 @@
+Changed parts of the graph chain API so that a graph's network can change between generations:
+
+- `GraphChainTrialMaker` takes `n_generations`, the number of generations that take responses, instead of `max_nodes_per_chain`, which still works with a deprecation warning. Passing neither now raises an error.
+- `GraphChainNode.incoming_vertex_ids` and `outgoing_vertex_ids` describe the edges that built the node and that its output feeds, and `GraphChainNode` no longer takes them as constructor arguments. `GraphChainTrialMaker` no longer copies `network_structure` into the experiment's variables; read the network from `get_network_structure` instead. `generate_source_seed_bundles`, for subclasses that override it, now takes a network structure and returns each vertex's starting definition in a dict keyed by vertex ID.
+- Graph chains no longer fail nodes downstream when a trial fails, and ignore the deprecated `propagate_failure`. A trial that fails before its node's output is computed doesn't count. One that fails afterwards marks its node with `output_includes_failed_trial`, and marks the nodes made from that output, along its chain and its edges, with `made_from_failed_trial`.
+- `ChainNetwork.get_node_with_degree`, which PsyNet no longer used, is removed. To find a chain's node at a given degree, filter `network.alive_nodes` by `degree`.
