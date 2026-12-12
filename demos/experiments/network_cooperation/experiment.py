@@ -48,7 +48,7 @@ def get_timeline():
             group_type="society",
             initial_group_size=GROUP_SIZE,
             quorum=1,
-            below_quorum="fail",
+            below_quorum="continue_without_group",
         ),
         RewiringTrialMaker(
             id_="cooperation",

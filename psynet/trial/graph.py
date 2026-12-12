@@ -48,7 +48,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import aliased
 
 from ..data import SQLBase, SQLMixin, register_table
-from ..db import _call_after_commit
+from ..db import _call_after_commit, forbid_commits, is_transient_transaction_error
 from ..field import PythonObject
 from ..sync import LateAction
 from ..utils import (
@@ -485,6 +485,10 @@ class GraphChainTrial(_SeedBundleMixin, ChainTrial):
         the nodes made from it, down its chain and along its links, are
         marked ``made_from_failed_trial``.
         """
+        if not self.failed and self.finalized and not self.is_repeat_trial:
+            # The node's lock orders this with computing its output, so the
+            # output either leaves this trial out or gets marked.
+            self.node._lock()
         contributed = (
             not self.failed
             and self.finalized
@@ -631,6 +635,12 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         """Fail only this node's trials, not the nodes made from it."""
         return [lambda: self.alive_trials]
 
+    def _lock(self):
+        """Lock this node's row and reload it."""
+        # Refreshing would discard the node's unflushed changes.
+        db.session.flush()
+        db.session.refresh(self, with_for_update=True)
+
     def mark_output_includes_failed_trial(self):
         """Mark this node's output, and the nodes already made from it, as including a failed trial."""
         self.output_includes_failed_trial = True
@@ -667,10 +677,9 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         count, and a node with no other trials gets
         :meth:`content_without_responses` instead.
         """
-        if not self.has_output:
-            # Refreshing would discard the node's unflushed changes.
-            db.session.flush()
-            db.session.refresh(self, with_for_update=True)
+        # Also when the output exists, so that a node made from it sees
+        # whether a trial failing at the same time marked it.
+        self._lock()
         if not self.has_output:
             self._reload_trials()
             trials = self.completed_and_processed_trials
@@ -1246,6 +1255,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
         -------
         dict
             The outputs of the non-failed nodes at ``generation``, by vertex ID.
+
+        Raises
+        ------
+        RuntimeError
+            If a vertex of ``generation`` hasn't finished its trials yet.
         """
         if not self.wait_for_previous_generation:
             raise RuntimeError(
@@ -1257,11 +1271,34 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
         experiment = get_experiment()
         nodes = self.get_nodes(generation, population)
+        unfinished = self._unfinished_vertices(generation, population, nodes)
+        if unfinished:
+            raise RuntimeError(
+                f"Trial maker {self.id!r}: get_outputs needs generation "
+                f"{generation} to have finished, but vertices {unfinished} "
+                "haven't finished it yet."
+            )
         self._compute_outputs(nodes.values(), experiment, participant=None)
         return {
             vertex_id: self._node_output(node, experiment, None)
             for vertex_id, node in nodes.items()
         }
+
+    def _unfinished_vertices(self, generation, population, nodes):
+        """Return the vertices of ``generation`` without a node that has finished its trials or has an output."""
+        node_cls = self.node_class
+        finished = set(
+            db.session.scalars(
+                select(node_cls.id).where(
+                    node_cls.id.in_([node.id for node in nodes.values()]),
+                    self.local_head_ready_condition(node_cls),
+                )
+            )
+        )
+        vertices = self.get_network_structure(generation, population)["vertices"]
+        return sorted(
+            v for v in vertices if v not in nodes or nodes[v].id not in finished
+        )
 
     def _candidate_query(self, participant, experiment, *, focused=True):
         query = super()._candidate_query(participant, experiment, focused=focused)
@@ -1383,8 +1420,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
             # One population's failing plan must not hold back the others.
             try:
                 with db.session.begin_nested():
-                    self._plan_generation(experiment, population, generation)
+                    with forbid_commits(f"{type(self).__name__}.plan_generation"):
+                        self._plan_generation(experiment, population, generation)
             except Exception as error:
+                if is_transient_transaction_error(error):
+                    raise
                 self._report_growth_error(
                     error,
                     f"Trial maker {self.id!r} could not plan generation "
@@ -1664,8 +1704,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
         for vertex in ready_vertices:
             try:
                 with db.session.begin_nested():
-                    self._start_vertex(experiment, vertex)
+                    with forbid_commits(f"{type(self).__name__} starting a vertex"):
+                        self._start_vertex(experiment, vertex)
             except Exception as error:
+                if is_transient_transaction_error(error):
+                    raise
                 self._report_growth_error(
                     error,
                     f"Trial maker {self.id!r} could not start vertex "
@@ -1889,12 +1932,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
             )
         )
 
-    def _head_answered_condition(self, node_cls):
+    def _answered_without_trials_condition(self, node_cls):
         # Once computed, a node's output stays even if its trials fail, so
         # the node needs no more answers.
-        return or_(
-            node_cls.has_output.is_(True), super()._head_answered_condition(node_cls)
-        )
+        return node_cls.has_output.is_(True)
 
     def _candidate_is_available(self):
         return and_(

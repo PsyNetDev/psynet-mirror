@@ -15,6 +15,7 @@ for a newcomer. See :mod:`psynet.trial.graph` for the network structure
 tables that both trial makers share.
 """
 
+from contextvars import ContextVar
 from typing import Callable, Literal, Optional, Sequence, Type, Union
 
 from dallinger import db
@@ -43,6 +44,11 @@ from .graph import (
 from .main import TrialNode, _record_sync_group
 
 logger = get_logger()
+
+
+#: Whether a held round is ending, so that ``plan_generation`` can read the
+#: outputs of vertices that nobody answered.
+_round_ending = ContextVar("held_graph_round_ending", default=False)
 
 
 class _PlanFailed(Exception):
@@ -253,7 +259,8 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             if population is None:
                 population = self._create_group_population(experiment, group)
         self._init_released_members(group, participants, experiment)
-        if self._last_round_still_processing(group):
+        last_round = self._last_round(group)
+        if self._still_processing(last_round):
             # The nodes' outputs need these answers, so the group comes back
             # to the barrier once they are processed.
             for member in participants:
@@ -261,13 +268,18 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             return
         self._close_group_rounds(group)
         members = sorted(participants, key=lambda p: p.id)
-        with forbid_commits(f"{type(self).__name__} round with vertex holders"):
-            try:
-                with db.session.begin_nested():
-                    self._start_held_round(experiment, group, population, members)
-            except _PlanFailed as failure:
+        try:
+            with db.session.begin_nested():
+                # Inside the savepoint, so that a commit in plan_generation
+                # can't release it.
+                with forbid_commits(f"{type(self).__name__} round with vertex holders"):
+                    self._start_held_round(
+                        experiment, group, population, members, last_round
+                    )
+        except _PlanFailed as failure:
+            with forbid_commits(f"{type(self).__name__} round with vertex holders"):
                 self._fail_group(group, population, members, failure)
-                return
+            return
         self._start_group_round(group, members)
 
     def _fail_group(self, group, population, members, failure):
@@ -322,9 +334,9 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         db.session.flush()
         return population
 
-    def _start_held_round(self, experiment, group, population, members):
+    def _start_held_round(self, experiment, group, population, members, last_round):
         """Grow the population past the round just finished, if any, then give the members their vertices for the next one."""
-        previous, played = self._previous_holders(group)
+        previous, played = self._previous_holders(last_round)
         if population.generation is None:
             population.generation = 0
         elif played != population.generation:
@@ -352,9 +364,12 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             and network.target_n_nodes > generation
         }
         if not heads:
-            # The last generation is over, or no vertex is left to hold.
+            # The last generation is over, or no vertex is left to hold, so
+            # newcomers would have nothing to join.
             if isinstance(group, SimpleSyncGroup):
                 group.waits_when_empty = False
+            if group.accepts_top_ups:
+                group._close_to_top_ups()
             for member in members:
                 if generation < self.n_generations:
                     group.remove_participant(member, reason="finished")
@@ -415,31 +430,44 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             member.current_trial, member.trial_status = None, "exit"
         return staying, retired
 
-    def _last_round_still_processing(self, group):
-        """Whether a trial of the group's last round still awaits an asset deposit or its async post-trial."""
-        last_round = (
+    def _unfinished_vertices(self, generation, population, nodes):
+        # When a round ends, its vertices have finished even if nobody
+        # answered them, because they pass on content_without_responses.
+        if _round_ending.get():
+            return []
+        return super()._unfinished_vertices(generation, population, nodes)
+
+    def _last_round(self, group):
+        return (
             SyncGroupRound.query.filter_by(
                 sync_group_id=group.id, trial_maker_id=self.id
             )
             .order_by(SyncGroupRound.number.desc())
             .first()
         )
+
+    @staticmethod
+    def _still_processing(last_round):
+        """
+        Whether a trial of the last round has been answered but not finalized yet.
+
+        That covers a pending asset deposit or async post-trial, and the moment
+        after an async job succeeds and before its trial is finalized.
+        """
         return last_round is not None and any(
             not trial.failed
             and not trial.finalized
-            and (trial.asset_deposit_pending or trial.async_post_trial_pending)
+            and (
+                trial.complete
+                or trial.asset_deposit_pending
+                or trial.async_post_trial_pending
+            )
             for trial in last_round.trials
         )
 
-    def _previous_holders(self, group):
+    @staticmethod
+    def _previous_holders(last_round):
         """Return the vertex each member answered in the group's last round, by participant ID, and that round's generation."""
-        last_round = (
-            SyncGroupRound.query.filter_by(
-                sync_group_id=group.id, trial_maker_id=self.id
-            )
-            .order_by(SyncGroupRound.number.desc())
-            .first()
-        )
         if last_round is None or not last_round.trials:
             return {}, None
         holders = {
@@ -454,6 +482,7 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         """
         generation = population.generation + 1
         if generation < self.n_generations:
+            ending = _round_ending.set(True)
             try:
                 change = self.plan_generation(experiment, population, generation) or {}
                 self._apply_network_structure_change(
@@ -463,6 +492,8 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
                 if is_transient_transaction_error(err):
                     raise
                 raise _PlanFailed(generation) from err
+            finally:
+                _round_ending.reset(ending)
             # A vertex leaves with the last of its members. The plan saw the
             # network as it was, so it may already have removed the vertex.
             leavers = sorted(

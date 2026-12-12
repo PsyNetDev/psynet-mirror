@@ -380,11 +380,25 @@ a newcomer left without one sits out the round. A member never moves to
 another vertex, because they would carry what they saw outside the
 network's edges, so if ``plan_generation`` removes the vertex of a member
 who stays, that member finishes. Members who finish this way, and members
-who retire, leave the group, so if the group may shrink, give the grouper
-``quorum=1`` and ``below_quorum="fail"``, which lets the group go on with
-any number of members; otherwise the remaining members are failed at the
-next barrier as below quorum. The
-``features/graph_vertex_holders`` demo runs groups of three on a ring of four, so
+who retire, leave the group. So that the group goes on with any number of
+members, give the grouper ``quorum=1`` and
+``below_quorum="continue_without_group"``, which also works with
+``sync_group_late_action="leave_group"``; otherwise the remaining members
+are failed at the next barrier as below quorum. A group that takes
+newcomers and removes late members also needs a ``top_up_wait``, because
+its barriers then have no other limit on how long they wait for newcomers:
+
+.. code-block:: python
+
+    SimpleGrouper(
+        group_type="society",
+        initial_group_size=3,
+        quorum=1,
+        below_quorum="continue_without_group",
+        top_up_wait=300,
+    )
+
+The ``features/graph_vertex_holders`` demo runs groups of three on a ring of four, so
 one vertex is always empty.
 
 .. _gibbs_participant_groups:
