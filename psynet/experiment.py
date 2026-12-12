@@ -2526,6 +2526,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         bots = [BotDriver() for _ in range(self.test_n_bots)]
         self.test_serial_run_bots(bots)
+        self._settle_networks_before_checks()
 
         # At the checking stage, it's most convenient to test the actual Bot instances
         # rather than the BotDriver instances.
@@ -2572,16 +2573,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     def _check_bots(self, bots: List[Bot]):
         """Run the experiment's bot checks, then PsyNet's own, which can't be overridden."""
-        # The last answers can leave growth to the poller; do it now, so that
-        # the checks see every network finished. Growth skips populations
-        # that the poller is growing at that moment, so wait out one poll
-        # and settle again.
-        from psynet.timeline import _is_growable_trial_maker
-
-        if any(map(_is_growable_trial_maker, self.timeline.trial_makers.values())):
-            self._settle_networks()
-            time.sleep(2.5)
-            self._settle_networks()
         self.test_check_bots(bots)
         for trial_maker in self.timeline.trial_makers.values():
             if getattr(trial_maker, "prepare_trials_in_advance", False):
@@ -2804,6 +2795,26 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 trial.fail()
         else:
             network.head.fail()
+
+    def _settle_networks_before_checks(self):
+        """Finish the growth that the bots' last answers left to the growth poller, so that the bot checks see every network finished."""
+        from psynet.timeline import _is_growable_trial_maker
+
+        trial_makers = [
+            trial_maker
+            for trial_maker in self.timeline.trial_makers.values()
+            if _is_growable_trial_maker(trial_maker)
+            and getattr(trial_maker, "grows_from_poller", True)
+        ]
+        if not trial_makers:
+            return
+        with transaction():
+            self._settle_networks()
+        # Growth skips populations that the poller is growing at that
+        # moment, so wait out one poll and settle again.
+        time.sleep(2.5)
+        with transaction():
+            self._settle_networks()
 
     def _settle_networks(self):
         """Grow every chain network that is ready, repeating until none is."""
@@ -9120,6 +9131,7 @@ def _run_parallel_test(n_bots, time_factor, stagger_interval_s, check_bots):
     if errors:
         raise errors[0]
 
+    experiment._settle_networks_before_checks()
     with transaction():
         check_bots(Bot.query.all())
 

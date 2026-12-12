@@ -1,1 +1,1 @@
-`GraphicPrompt` now accepts frames that are submitted by clicking an object with `click_to_answer=True`, rather than requiring `activate_control_submit=True` in every frame when `prevent_control_submit=True`.
+`GraphicPrompt` with `prevent_control_submit=True` now accepts frames that are submitted by clicking an object with `click_to_answer=True`, rather than requiring a frame with `activate_control_submit=True`.
