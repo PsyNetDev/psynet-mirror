@@ -295,7 +295,7 @@ deviant lineage each generation and starts a newcomer.
 The same people throughout
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Use :class:`~psynet.trial.graph.HeldGraphChainTrialMaker`, with a
+Use :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`, with a
 ``sync_group_type``, to run the network with the same people throughout (see :ref:`concept_transmission_networks`). Each
 group that reaches the trial maker gets its own population, built from
 ``network_structure``. It can also be a function that takes ``group`` or
@@ -457,7 +457,7 @@ filter or check them in your analysis. All are ``False`` unless stated.
      - Graph chains: the node was made from an output marked
        ``output_includes_failed_trial``, down its chain or along an edge.
    * - ``output_without_responses``
-     - :class:`~psynet.trial.graph.HeldGraphChainTrialMaker`: nobody answered
+     - :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`: nobody answered
        the node, because its member timed out or nobody held its vertex, so
        its output is ``content_without_responses``.
 

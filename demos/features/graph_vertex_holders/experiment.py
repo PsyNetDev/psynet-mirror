@@ -12,9 +12,9 @@ from psynet.trial.graph import (
     GraphChainNode,
     GraphChainPopulation,
     GraphChainTrial,
-    HeldGraphChainTrialMaker,
     undirected_edges,
 )
+from psynet.trial.held_graph import HeldGraphChainTrialMaker
 
 GROUP_SIZE = 3
 N_GROUPS = 2

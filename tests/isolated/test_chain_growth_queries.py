@@ -27,9 +27,9 @@ from psynet.trial.graph import (
     GraphChainTrial,
     GraphChainTrialMaker,
     GraphChainVertex,
-    HeldGraphChainTrialMaker,
     undirected_edges,
 )
+from psynet.trial.held_graph import HeldGraphChainTrialMaker
 from psynet.trial.main import TrialNode
 from psynet.trial.static import StaticNetwork, StaticNode, StaticTrial, StaticTrialMaker
 
