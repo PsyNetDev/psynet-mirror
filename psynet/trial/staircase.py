@@ -194,6 +194,8 @@ class GeometricStaircaseTrialMaker(ChainTrialMaker):
     and ``max_passing_score``.
     """
 
+    _supports_sync_groups = False
+
     @property
     def default_network_class(self):
         return GeometricStaircaseChain

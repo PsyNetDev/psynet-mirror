@@ -127,6 +127,8 @@ class ImitationChainTrialMaker(ChainTrialMaker):
 
     performance_check_type = "consistency"
 
+    _supports_sync_groups = False
+
     @property
     def default_network_class(self):
         return ImitationChainNetwork

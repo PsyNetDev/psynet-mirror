@@ -467,9 +467,10 @@ nodes that a failed, finalized trial helped to create. See
 .. _graph_chain_failed_trials:
 
 Graph chains never fail nodes downstream, and their trial maker ignores
-``propagate_failure``. A trial that fails before its node's output is
-computed doesn't count, so the node waits for another response. Once the
-output exists, nothing is remade. Instead the node is marked
+``propagate_failure``. A node's output is computed and stored once, when
+the node finishes its trials, and everything that waits for the node waits
+for its output. A trial that fails before then doesn't count, so the node
+waits for another response. Once the output exists, nothing is remade. Instead the node is marked
 ``output_includes_failed_trial``, and every node made from that output, down
 its chain or along its edges, is marked ``made_from_failed_trial``, including
 nodes made later. Only the nodes made directly from that output are marked,

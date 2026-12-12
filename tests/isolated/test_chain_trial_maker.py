@@ -9,6 +9,7 @@ from dallinger import db
 from psynet.timeline import ModuleState
 from psynet.trial.chain import ChainNode, ChainTrial, ChainTrialMaker
 from psynet.trial.dense import DenseTrialMaker
+from psynet.trial.imitation_chain import ImitationChainTrialMaker
 from psynet.trial.main import (
     NetworkTrialMaker,
     Selection,
@@ -16,6 +17,7 @@ from psynet.trial.main import (
     TrialMaker,
     TrialMakerState,
 )
+from psynet.trial.staircase import GeometricStaircaseTrialMaker
 from psynet.trial.static import StaticNode, StaticTrial, StaticTrialMaker
 from psynet.utils import shuffle_with_max_run
 
@@ -1478,3 +1480,24 @@ def test_repeats_without_a_trial_limit_name_the_missing_argument():
 def test_sync_group_errors_name_the_trial_maker_options(options, message):
     with pytest.raises(ValueError, match=message):
         make_trial_maker(sync_group_type="main", **options)
+
+
+@pytest.mark.parametrize(
+    "maker_class, kwargs",
+    [
+        (ImitationChainTrialMaker, {"chain_type": "within"}),
+        (GeometricStaircaseTrialMaker, {}),
+    ],
+)
+def test_one_answer_paradigms_refuse_sync_groups(maker_class, kwargs):
+    with pytest.raises(ValueError, match="doesn't support sync_group_type"):
+        maker_class(
+            id_="refused",
+            trial_class=None,
+            node_class=None,
+            expected_trials_per_participant=3,
+            start_nodes=[],
+            max_nodes_per_chain=3,
+            sync_group_type="pair",
+            **kwargs,
+        )

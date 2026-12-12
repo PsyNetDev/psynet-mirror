@@ -390,6 +390,9 @@ class CreateAndRateTrialMakerMixin(object):
         Log the ratings behind each target selection.
     """
 
+    # Nodes count individual creators and raters.
+    _supports_sync_groups = False
+
     NEEDS_CREATORS = "needs_creators"
     WAITING_FOR_CREATORS = "waiting_for_creators"
     READY_FOR_RATERS = "ready_for_raters"
@@ -504,11 +507,6 @@ class CreateAndRateTrialMakerMixin(object):
         trial_maker_kwargs, mixin_kwargs = split_kwargs(
             self, kwargs, trial_maker_class, mixin_class
         )
-        if kwargs.get("sync_group_type") is not None:
-            raise ValueError(
-                "Create-and-rate trial makers count individual creators and "
-                "raters per node, so they don't support sync_group_type."
-            )
         trials_per_node = kwargs["n_creators"] + kwargs["n_raters"]
         trial_maker_kwargs["trials_per_node"] = trials_per_node
         return trial_maker_kwargs, mixin_kwargs

@@ -331,10 +331,6 @@ def _structure(vertices, pairs, label):
     return structure
 
 
-class _OutputNotReady(RuntimeError):
-    """A node lost an answer it needed between the readiness check and computing its output."""
-
-
 class _SeedBundleMixin:
     """Read a graph chain definition, which lists the vertex's own content first and then its incoming vertices'."""
 
@@ -615,11 +611,6 @@ class GraphChainTrial(_SeedBundleMixin, ChainTrial):
         if contributed:
             self.node.mark_output_includes_failed_trial()
 
-    def on_finalized(self):
-        super().on_finalized()
-        if self.trial_maker:
-            self.trial_maker._grow_after_finalized(self.node)
-
 
 class GraphChainNode(_SeedBundleMixin, ChainNode):
     """
@@ -799,8 +790,8 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         Return what this node produced, summarizing its trials only once.
 
         The next node of this chain and the next nodes of the chains it is
-        linked to all read this, so it is computed the first time any of them
-        needs it and stored, and they all get the same output even when
+        linked to all read this, so it is computed once, when the node finishes
+        its trials, and stored, and they all get the same output even when
         :meth:`summarize_trials` is random or expensive. Trials that fail
         afterwards don't change it. With ``with_holders``, as with
         :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`, trials that ended on their time limit don't
@@ -1379,8 +1370,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         answered. Inside :meth:`plan_generation`,
         ``get_outputs(generation - 1, population)`` gives the previous
         generation's outputs, so that a change can depend on them. An output
-        is computed once and stored, so the nodes made from it get the same
-        one.
+        is stored once, when its node finishes, so the nodes made from it
+        get the same one.
 
         It needs the whole generation to have finished, so it needs
         ``wait_for_previous_generation``, which is on by default when
@@ -1415,6 +1406,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
         experiment = get_experiment()
         nodes = self.get_nodes(generation, population)
+        self._store_outputs(nodes.values(), experiment)
         unfinished = self._unfinished_vertices(generation, population, nodes)
         if unfinished:
             raise RuntimeError(
@@ -1425,24 +1417,22 @@ class GraphChainTrialMaker(ChainTrialMaker):
         return self._outputs(nodes, experiment)
 
     def _outputs(self, nodes, experiment):
-        """Compute and return the outputs of ``nodes``, a dict of nodes by vertex ID."""
-        self._compute_outputs(nodes.values(), experiment, participant=None)
-        return {
-            vertex_id: self._node_output(node, experiment, None)
-            for vertex_id, node in nodes.items()
-        }
+        """Return the outputs of ``nodes``, a dict of finished nodes by vertex ID."""
+        if not self._store_outputs(nodes.values(), experiment):
+            raise RuntimeError(
+                f"Trial maker {self.id!r}: some of the nodes {sorted(nodes)} "
+                "haven't finished their trials."
+            )
+        return {vertex_id: node.output for vertex_id, node in nodes.items()}
 
     def _unfinished_vertices(self, generation, population, nodes):
-        """Return the vertices of ``generation`` without a node that has finished its trials or has an output."""
+        """Return the vertices of ``generation`` without a node that has an output."""
         node_cls = self.node_class
         finished = set(
             db.session.scalars(
                 select(node_cls.id).where(
                     node_cls.id.in_([node.id for node in nodes.values()]),
-                    or_(
-                        node_cls.has_output.is_(True),
-                        self.local_head_ready_condition(node_cls),
-                    ),
+                    node_cls.has_output.is_(True),
                 )
             )
         )
@@ -1668,7 +1658,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         )
 
     def prepare_to_grow(self, experiment):
-        """Score finished generations and plan each population's next generation when it is due, then start any added vertices that are ready."""
+        """Store finished nodes' outputs, score finished generations and plan each population's next generation when it is due, then start any added vertices that are ready."""
+        self._store_finished_outputs()
         if not (self.plans_generations or self.scores_generations):
             return
         locked = []
@@ -1723,9 +1714,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
             with db.session.begin_nested():
                 with forbid_commits(name):
                     step()
-        except _OutputNotReady as not_ready:
-            logger.info("%s Retrying on the next poll.", not_ready)
-            return False
         except Exception as error:
             if is_transient_transaction_error(error):
                 raise
@@ -1775,7 +1763,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         return generation
 
     def _ready_head_network_ids(self, population, generation):
-        """Select the IDs of a population's networks whose head at ``generation`` has finished its trials."""
+        """Select the IDs of a population's networks whose head at ``generation`` has its output."""
         network, node = aliased(self.network_class), aliased(self.node_class)
         return (
             select(network.id)
@@ -1785,7 +1773,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 network.population == population,
                 network.failed.is_(False),
                 node.degree == generation,
-                self.local_head_ready_condition(node),
+                node.has_output.is_(True),
             )
         )
 
@@ -1837,11 +1825,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
         return not db.session.scalar(select(waiting.exists()))
 
     def _plan_generation(self, experiment, population, generation):
-        if self.wait_for_previous_generation:
-            # Store the previous generation's outputs under their nodes'
-            # locks first, so that an answer failing now can't change what
-            # the plan saw.
-            self._outputs(self.get_nodes(generation - 1, population), experiment)
         change = self.plan_generation(experiment, population, generation) or {}
         self._apply_network_structure_change(population.number, generation, change)
         db.session.add(
@@ -2031,7 +2014,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         sources = _get_incoming_nodes(
             self.id, vertex.population, vertex.vertex_id, generation
         )
-        self._compute_outputs(sources, experiment, participant=None)
+        if not self._store_outputs(sources, experiment):
+            return
         seed = self._seed_bundle(
             vertex.vertex_id, vertex.seed, sources, experiment, participant=None
         )
@@ -2085,7 +2069,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
         # checking only targets that depend on this finalized node's vertex and
         # degree; the scheduled poller remains the correctness backstop.
         db.session.flush()
-        network_ids = self.get_candidate_network_ids_after_finalized_node(node)
+        self._store_finished_outputs([node.id])
+        network_ids = [
+            node.network_id,
+            *self.get_candidate_network_ids_after_finalized_node(node),
+        ]
         for network in self.get_networks_ready_to_grow(network_ids):
             self.call_grow_network(network, check_readiness=False)
 
@@ -2129,12 +2117,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
         participant = None
         if not check_readiness or self.network_is_ready_to_grow(network):
             head = network.head
-            try:
-                seed_bundle = self.create_seed_bundle(head, experiment, participant)
-            except _OutputNotReady as not_ready:
-                logger.info("%s Growing network %i later.", not_ready, network.id)
-                return False
             sources = [head, *head.get_incoming_nodes()]
+            if not self._store_outputs(sources, experiment):
+                return False
+            seed_bundle = self.create_seed_bundle(head, experiment, participant)
             node = self.node_class(
                 seed_bundle,
                 head.degree + 1,
@@ -2162,7 +2148,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
     def create_seed_bundle(self, head, experiment, participant):
         incoming_nodes = head.get_incoming_nodes()
-        self._compute_outputs([head, *incoming_nodes], experiment, participant)
         return self._seed_bundle(
             head.network.vertex_id,
             self._node_output(head, experiment, participant),
@@ -2171,33 +2156,62 @@ class GraphChainTrialMaker(ChainTrialMaker):
             participant,
         )
 
-    def _compute_outputs(self, nodes, experiment, participant):
-        """Compute the nodes' outputs in node ID order.
+    def _store_finished_outputs(self, node_ids=None):
+        """Store the output of each chain head of this trial maker that has finished its trials.
 
-        Computing an output locks the node's row, so a fixed order stops two
-        requests growing linked vertices from deadlocking.
+        Everything that waits for a node, such as the nodes made from it,
+        planning and scoring, waits for its output, which never changes once
+        stored. So a trial failing at any moment either counts before the
+        output is stored, or only marks it afterwards.
+        """
+        from ..experiment import Experiment, get_experiment
+
+        network, node = self.network_class, self.node_class
+        query = (
+            select(node)
+            .join(network, network.head_id == node.id)
+            .where(
+                network.trial_maker_id == self.id,
+                network.failed.is_(False),
+                node.failed.is_(False),
+                node.has_output.is_(False),
+                self.local_head_ready_condition(node),
+            )
+            .order_by(node.id)
+        )
+        if node_ids is not None:
+            query = query.where(node.id.in_(node_ids))
+        experiment = get_experiment()
+        for head in db.session.scalars(query).all():
+            Experiment._run_batch_item(
+                partial(self._store_output, head, experiment),
+                fail=partial(Experiment._fail_grown_network, head.network),
+                network=head.network,
+            )
+
+    def _store_outputs(self, nodes, experiment):
+        """Store the outputs of those of ``nodes`` that have finished their trials, and return whether they all have one.
+
+        Storing an output locks the node's row, so taking them in ID order
+        stops two requests growing linked vertices from deadlocking, and
+        orders the reads with trials failing at the same time.
         """
         nodes = sorted(nodes, key=lambda node: node.id)
-        # Check them all first, so that no output is stored for a growth
-        # that then waits.
         for node in nodes:
-            self._check_still_answered(node)
-        for node in nodes:
-            self._node_output(node, experiment, participant)
+            self._store_output(node, experiment)
+        return all(node.has_output for node in nodes)
 
-    def _check_still_answered(self, node):
-        """Lock ``node``, raising ``_OutputNotReady`` if it lost an answer since it was found ready."""
+    def _store_output(self, node, experiment):
+        """Lock ``node`` and store its output if it has finished its trials."""
         node._lock()
         if node.has_output:
             return
         node_cls = type(node)
-        ready = and_(
+        finished = and_(
             node_cls.failed.is_(False), self.local_head_ready_condition(node_cls)
         )
-        if not db.session.scalar(select(ready).where(node_cls.id == node.id)):
-            raise _OutputNotReady(
-                f"Node {node.id} lost an answer before its output was computed."
-            )
+        if db.session.scalar(select(finished).where(node_cls.id == node.id)):
+            node.create_seed(experiment, None)
 
     def _seed_bundle(
         self, vertex_id, center_content, incoming_nodes, experiment, participant
@@ -2222,12 +2236,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
         """
         Select the origins of edges into the target at ``generation`` that are not ready.
 
-        The origin is ready when its node at ``generation - 1`` has finished
-        its trials, or already has an output, which a later failed trial
-        doesn't take away. A failed origin never will, so its edge is ignored, as
-        :meth:`_generation_is_due` ignores it. Growth correlates the select and
-        tests that it is empty; :meth:`_growth_blockers` runs it to list the
-        origins.
+        The origin is ready when its node at ``generation - 1`` has its
+        output, which a later failed trial doesn't take away. A failed origin
+        never will, so its edge is ignored, as :meth:`_generation_is_due`
+        ignores it. Growth correlates the select and tests that it is empty;
+        :meth:`_growth_blockers` runs it to list the origins.
         """
         incoming_network = aliased(self.network_class)
         incoming_head = aliased(self.node_class)
@@ -2248,7 +2261,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
                     incoming_head.network_id == incoming_network.id,
                     incoming_head.degree == generation - 1,
                     incoming_head.failed.is_(False),
-                    self.local_head_ready_condition(incoming_head),
+                    incoming_head.has_output.is_(True),
                 ),
             )
             .where(
@@ -2284,6 +2297,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         generation = node_cls.degree + 1
         conditions = [
             super().network_ready_to_grow_condition(network_cls, node_cls),
+            node_cls.has_output.is_(True),
             ~self._missing_ready_incoming(
                 network_cls.population, network_cls.vertex_id, generation
             )

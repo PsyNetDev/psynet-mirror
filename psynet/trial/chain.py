@@ -1328,7 +1328,7 @@ class ChainTrial(Trial):
             # This is a latency fast path. The scheduled growth poller is still
             # responsible for eventual growth correctness if this callback is
             # missed or races with other work.
-            self.trial_maker.call_grow_network(network=self.network)
+            self.trial_maker._grow_after_finalized(self.node)
 
 
 class ChainTrialMakerState(NetworkTrialMakerState):
@@ -1709,6 +1709,12 @@ class ChainTrialMaker(NetworkTrialMaker):
         sync_group_waiting_message=None,
         sync_group_newcomer_max_wait: Optional[float] = None,
     ):
+        if sync_group_type is not None and not self._supports_sync_groups:
+            raise ValueError(
+                f"Trial maker {id_!r}: {type(self).__name__} makes each node "
+                "from one participant's answers, so it doesn't support "
+                "sync_group_type."
+            )
         if network_class is None:
             network_class = self.default_network_class
 
@@ -2993,6 +2999,10 @@ class ChainTrialMaker(NetworkTrialMaker):
     #: Whether, with ``sync_group_type``, a node's answer is a group's
     #: trials rather than one trial.
     _answers_are_groups = True
+    #: Whether the paradigm can be played in sync groups at all. Set it to
+    #: ``False`` where nodes are made from one participant's trials, for
+    #: example because the next node reads ``parent.trial``.
+    _supports_sync_groups = True
 
     @property
     def _counts_groups(self):
@@ -3563,6 +3573,10 @@ class ChainTrialMaker(NetworkTrialMaker):
         if ready:
             db.session.refresh(network)
         return ready
+
+    def _grow_after_finalized(self, node):
+        """Grow the networks that a trial finalized at ``node`` may have made ready."""
+        self.call_grow_network(node.network)
 
     def call_grow_network(self, network, check_readiness=True):
         from psynet.experiment import get_experiment

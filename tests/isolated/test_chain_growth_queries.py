@@ -518,6 +518,19 @@ def test_a_group_does_not_answer_a_node_twice(db_session, participant, revisitin
     assert maker.find_chains(participant, exp) == "wait"
 
 
+def fail_trials_before(monkeypatch, obj, method_name, trials):
+    """Fail ``trials`` just before ``obj.method_name`` runs, as if another request failed them right after a check."""
+    method = getattr(obj, method_name)
+
+    def failing_first(*args, **kwargs):
+        for trial in trials:
+            if not trial.failed:
+                trial.fail()
+        return method(*args, **kwargs)
+
+    monkeypatch.setattr(obj, method_name, failing_first)
+
+
 def _locked_elsewhere(node):
     """Whether another connection would fail to lock the node's row right now."""
     with db.engine.connect() as other, other.begin():
@@ -1157,16 +1170,19 @@ def test_graph_readiness_waits_for_all_incoming_heads(db_session, participant):
 
     add_trial(GrowthQueryGraphTrial, networks[3].head, participant, finalized=True)
     db.session.commit()
+    trial_maker.prepare_to_grow(get_experiment())
     ready_ids = {n.id for n in trial_maker.get_networks_ready_to_grow()}
     assert networks[3].id not in ready_ids
 
     add_trial(GrowthQueryGraphTrial, networks[1].head, participant, finalized=True)
     db.session.commit()
+    trial_maker.prepare_to_grow(get_experiment())
     ready_ids = {n.id for n in trial_maker.get_networks_ready_to_grow()}
     assert networks[3].id not in ready_ids
 
     add_trial(GrowthQueryGraphTrial, networks[2].head, participant, finalized=True)
     db.session.commit()
+    trial_maker.prepare_to_grow(get_experiment())
     ready_ids = {n.id for n in trial_maker.get_networks_ready_to_grow()}
     assert networks[3].id in ready_ids
 
@@ -1186,6 +1202,7 @@ def test_graph_failed_source_chain_does_not_block_its_targets(db_session, partic
             GrowthQueryGraphTrial, networks[vertex_id].head, participant, finalized=True
         )
     db.session.commit()
+    trial_maker.prepare_to_grow(get_experiment())
 
     ready_ids = {n.id for n in trial_maker.get_networks_ready_to_grow()}
     assert networks[3].id in ready_ids
@@ -1308,9 +1325,9 @@ def test_graph_final_nodes_do_not_wait_for_planning(db_session, participant):
     finish_heads(trial_maker, participant, [1, 2, 3])
     db.session.commit()
 
-    assert len(trial_maker.get_networks_ready_to_grow()) == 3
     trial_maker.prepare_to_grow(get_experiment())
     assert trial_maker.planned == []
+    assert len(trial_maker.get_networks_ready_to_grow()) == 3
 
 
 @pytest.mark.parametrize(
@@ -1402,28 +1419,21 @@ def test_graph_finalization_fast_path_is_scoped(db_session, participant, monkeyp
     trial.complete = True
 
     checked_network_ids = []
-    grow_calls = []
 
     def fake_get_networks_ready_to_grow(self, network_ids=None):
         checked_network_ids.append(set(network_ids))
         return []
-
-    def fake_call_grow_network(self, network, check_readiness=True):
-        grow_calls.append((network.id, check_readiness))
 
     monkeypatch.setattr(
         GrowthQueryGraphTrialMaker,
         "get_networks_ready_to_grow",
         fake_get_networks_ready_to_grow,
     )
-    monkeypatch.setattr(
-        GrowthQueryGraphTrialMaker, "call_grow_network", fake_call_grow_network
-    )
 
     trial.on_finalized()
 
-    assert grow_calls == [(networks[1].id, True)]
-    assert checked_network_ids == [{networks[2].id, networks[3].id}]
+    # Vertex 4's chain doesn't depend on vertex 1.
+    assert checked_network_ids == [{networks[v].id for v in [1, 2, 3]}]
 
 
 @pytest.mark.parametrize(
@@ -1448,6 +1458,7 @@ def test_graph_growth_processes_ready_cycle_as_one_wave(db_session, participant)
     for network in networks:
         add_trial(GrowthQueryGraphTrial, network.head, participant, finalized=True)
     db.session.commit()
+    trial_maker.prepare_to_grow(get_experiment())
 
     ready_networks = trial_maker.get_networks_ready_to_grow()
     assert {network.vertex_id for network in ready_networks} == {1, 2, 3}
@@ -1833,7 +1844,7 @@ def test_graph_growth_stays_in_the_callers_transaction(db_session, participant):
 )
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_growth_waits_when_an_answer_fails_before_the_output(
-    db_session, participant
+    db_session, participant, monkeypatch
 ):
     exp = get_experiment()
     trial_maker = graph_trial_maker()
@@ -1841,8 +1852,9 @@ def test_graph_growth_waits_when_an_answer_fails_before_the_output(
     network = GraphChainNetwork.query.filter_by(
         trial_maker_id=trial_maker.id, vertex_id=1
     ).one()
-    # Growth found the head ready just before its only answer failed.
-    add_trial(GrowthQueryGraphTrial, network.head, participant, failed=True)
+    trial = add_trial(GrowthQueryGraphTrial, network.head, participant)
+    assert trial_maker.network_is_ready_to_grow(network) is False
+    fail_trials_before(monkeypatch, trial_maker, "_store_output", [trial])
 
     assert not trial_maker.grow_network(network, exp, check_readiness=False)
     assert network.head.degree == 0
@@ -1853,7 +1865,7 @@ def test_graph_growth_waits_when_an_answer_fails_before_the_output(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-def test_graph_added_vertex_waits_when_its_source_loses_an_answer(
+def test_graph_output_is_not_stored_when_an_answer_fails_after_the_check(
     db_session, participant, monkeypatch
 ):
     trial_maker = make_graph_trial_maker(
@@ -1866,21 +1878,17 @@ def test_graph_added_vertex_waits_when_its_source_loses_an_answer(
         1: {"add_vertices": [4], "add_edges": [{"origin": 1, "target": 4}]}
     }
     trial_maker.create_networks_across(get_experiment())
-    finish_heads(trial_maker, participant, [1])
-    check = trial_maker._check_still_answered
-
-    def fail_answer_first(node):
-        # The answer fails just after the vertex was found ready.
-        for trial in node.alive_trials:
-            trial.fail()
-        check(node)
-
-    monkeypatch.setattr(trial_maker, "_check_still_answered", fail_answer_first)
+    head = graph_networks(trial_maker)[1].head
+    trial = add_trial(GrowthQueryGraphTrial, head, participant)
+    fail_trials_before(monkeypatch, trial_maker, "_store_output", [trial])
     n_errors = ErrorRecord.query.count()
 
     trial_maker.prepare_to_grow(get_experiment())
 
     assert ErrorRecord.query.count() == n_errors
+    assert not head.has_output
+    # Nothing that waits for the node went ahead.
+    assert trial_maker.planned == []
     assert 4 not in graph_networks(trial_maker)
 
 
@@ -2565,7 +2573,6 @@ def test_graph_outputs_refuse_a_generation_still_collecting(db_session, particip
 
     with pytest.raises(RuntimeError, match=r"vertices \[2\]"):
         trial_maker.get_outputs(0)
-    assert not graph_networks(trial_maker)[1].head.has_output
 
 
 def test_vertex_holders_needs_content_without_responses():
