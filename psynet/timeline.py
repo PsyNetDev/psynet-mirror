@@ -3959,7 +3959,7 @@ def _is_growable_trial_maker(trial_maker):
     from .trial.chain import ChainTrialMaker
     from .trial.static import StaticNetwork
 
-    if not isinstance(trial_maker, ChainTrialMaker):
+    if not isinstance(trial_maker, ChainTrialMaker) or not trial_maker.grows_when_ready:
         return False
     if trial_maker.network_class is not StaticNetwork:
         return True

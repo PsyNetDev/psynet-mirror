@@ -2614,6 +2614,10 @@ def test_vertex_holders_rounds(db_session):
     node = held_node
 
     assert play([a, b, c], timed_out=[b]) == {a: 0, b: 1, c: 2}
+    # A round's outputs wait for the round to end, even when asked for.
+    with pytest.raises(RuntimeError, match="haven't finished"):
+        trial_maker.get_outputs(0)
+    assert not node(0, 0).has_output
     assert play([a, b, c]) == {a: 0, b: 1, c: 2}
     # b's time-out counts as no response, so vertex 1 kept its content.
     assert node(0, 1).output_without_responses

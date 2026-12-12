@@ -2808,7 +2808,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             trial_maker
             for trial_maker in self.timeline.trial_makers.values()
             if _is_growable_trial_maker(trial_maker)
-            and getattr(trial_maker, "grows_from_poller", True)
         ]
         if not trial_makers:
             return
