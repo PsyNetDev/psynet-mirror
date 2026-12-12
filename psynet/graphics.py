@@ -737,7 +737,10 @@ class GraphicPrompt(GraphicMixin, Prompt):
         for frame in self.frames:
             if frame.activate_control_response:
                 response_activated = True
-            if frame.activate_control_submit:
+            # Clicking a click_to_answer object submits the page too.
+            if frame.activate_control_submit or any(
+                obj.click_to_answer for obj in frame.objects
+            ):
                 submit_activated = True
         if self.prevent_control_response and not response_activated:
             raise ValueError(
@@ -745,7 +748,7 @@ class GraphicPrompt(GraphicMixin, Prompt):
             )
         if self.prevent_control_submit and not submit_activated:
             raise ValueError(
-                "if prevent_control_submit == True, then at least one frame must have activate_control_submit == True"
+                "if prevent_control_submit == True, then at least one frame must have activate_control_submit == True or an object with click_to_answer == True"
             )
         return True
 

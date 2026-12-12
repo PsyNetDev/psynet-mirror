@@ -2,7 +2,7 @@ from importlib import resources
 
 import pytest
 
-from psynet.graphics import Frame, GraphicObject, GraphicPrompt, Image, Text
+from psynet.graphics import Circle, Frame, GraphicObject, GraphicPrompt, Image, Text
 from psynet.timeline import MediaSpec
 
 
@@ -124,7 +124,7 @@ def test_validate_prompt():
         )
     assert (
         str(e.value)
-        == "if prevent_control_submit == True, then at least one frame must have activate_control_submit == True"
+        == "if prevent_control_submit == True, then at least one frame must have activate_control_submit == True or an object with click_to_answer == True"
     )
 
     prompt = GraphicPrompt(
@@ -143,6 +143,13 @@ def test_validate_prompt():
         prevent_control_submit=True,
     )
     assert isinstance(prompt, GraphicPrompt)
+
+    # Clicking an object with click_to_answer submits the page.
+    GraphicPrompt(
+        dimensions=[300, 300],
+        frames=[Frame([Circle("c", x=150, y=150, radius=10, click_to_answer=True)])],
+        prevent_control_submit=True,
+    )
 
 
 def test_max_viewport_height_constructor_and_css_width():

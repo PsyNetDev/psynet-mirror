@@ -227,6 +227,104 @@ def undirected_edges(pairs) -> list:
     return [{"origin": origin, "target": target} for origin, target in directed]
 
 
+def undirected_pairs(edges) -> set:
+    """
+    Return the pairs of vertices that edges join, ignoring direction.
+
+    The inverse of :func:`undirected_edges`.
+
+    Parameters
+    ----------
+    edges :
+        Edges such as ``network_structure["edges"]``.
+
+    Returns
+    -------
+    set
+        Pairs of vertex IDs as sorted tuples, such as ``{(0, 1), (1, 2)}``.
+    """
+    return {tuple(sorted((edge["origin"], edge["target"]))) for edge in edges}
+
+
+def ring(n: int, label: Optional[str] = None) -> dict:
+    """
+    Return a network structure of ``n`` vertices in a ring, each linked both ways to its two neighbours.
+
+    Parameters
+    ----------
+    n :
+        The number of vertices, numbered from 0.
+
+    label :
+        The population's condition label, if any.
+
+    Returns
+    -------
+    dict
+        A ``network_structure`` for :class:`GraphChainTrialMaker`.
+    """
+    return _structure(range(n), [(v, (v + 1) % n) for v in range(n)], label)
+
+
+def complete(n: int, label: Optional[str] = None) -> dict:
+    """
+    Return a network structure of ``n`` vertices, each linked both ways to every other.
+
+    Parameters
+    ----------
+    n :
+        The number of vertices, numbered from 0.
+
+    label :
+        The population's condition label, if any.
+
+    Returns
+    -------
+    dict
+        A ``network_structure`` for :class:`GraphChainTrialMaker`.
+    """
+    return _structure(
+        range(n), [(a, b) for a in range(n) for b in range(a + 1, n)], label
+    )
+
+
+def lattice(rows: int, cols: int, label: Optional[str] = None) -> dict:
+    """
+    Return a network structure of a grid, each vertex linked both ways to the vertices beside, above and below it.
+
+    Parameters
+    ----------
+    rows, cols :
+        The grid's size. Vertices are numbered row by row from 0, so the
+        vertex in row ``r`` and column ``c`` is ``r * cols + c``.
+
+    label :
+        The population's condition label, if any.
+
+    Returns
+    -------
+    dict
+        A ``network_structure`` for :class:`GraphChainTrialMaker`. Add
+        ``"blocks"`` or ``"participant_groups"`` to it as needed.
+    """
+    pairs = []
+    for r in range(rows):
+        for c in range(cols):
+            v = r * cols + c
+            if c + 1 < cols:
+                pairs.append((v, v + 1))
+            if r + 1 < rows:
+                pairs.append((v, v + cols))
+    return _structure(range(rows * cols), pairs, label)
+
+
+def _structure(vertices, pairs, label):
+    structure = {"vertices": list(vertices), "edges": undirected_edges(pairs)}
+    if label is not None:
+        structure["label"] = label
+    return structure
+
+
 class _SeedBundleMixin:
     """Read a graph chain definition, which lists the vertex's own content first and then its incoming vertices'."""
 
@@ -235,6 +333,12 @@ class _SeedBundleMixin:
         """The content of this vertex's own previous node (or its starting content)."""
         (item,) = [item for item in self.definition if item["is_center"]]
         return item["content"]
+
+    @property
+    def contents(self) -> dict:
+        """The vertex's own previous content and its incoming vertices', by vertex ID, its own first."""
+        center = next(item for item in self.definition if item["is_center"])
+        return {center["vertex_id"]: center["content"], **self.incoming_contents}
 
     @property
     def incoming_contents(self) -> dict:
