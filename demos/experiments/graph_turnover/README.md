@@ -1,22 +1,31 @@
-# README
+# Lineage turnover
 
-Lineage turnover in a network of transmission chains, loosely after the
-replacement design of Jacobs and Campbell (1961), where an exaggerated
-estimate was seeded in a group and members were replaced over generations.
+Lineages that end and are replaced in a network of transmission chains,
+loosely after the replacement design of Jacobs and Campbell (1961), where an
+exaggerated estimate was seeded in a group and members were replaced over
+generations.
 
-Four lineages start in a ring, all seeded with an exaggerated estimate of a
-line's length. Each participant sees the previous estimates of their lineage
-and its neighbours, and gives their own. After each generation, the lineage
-whose estimate strayed furthest from the group's mean ends, and a newcomer
-lineage starts. The newcomer has no estimate of its own and learns from two
-randomly chosen lineages.
+## What participants do
 
-The choice depends on the whole previous generation. Because the trial maker
-overrides `plan_generation`, no lineage starts a generation until every
-lineage has finished the one before. Then `plan_generation` reads the
-answers with `get_outputs` and returns the change, giving the newcomer no
-starting estimate with `"seed": None`. The `GraphChainGeneration` table in the export
-records each generation's change.
+Each participant sees the previous estimates of a line's length from their
+lineage and its neighbours, and gives their own. Four lineages start in a
+ring, all seeded with an exaggerated estimate.
+
+## What it shows
+
+- A network change that depends on the answers. After each generation,
+  `plan_generation` reads the estimates with `get_outputs`, ends the lineage
+  whose estimate strayed furthest from the group's mean, and starts a
+  newcomer lineage that learns from two randomly chosen lineages.
+- An added vertex without content of its own, with `"seed": None`.
+- Because the trial maker overrides `plan_generation`, no lineage starts a
+  generation until every lineage has finished the one before.
+
+## Data you get
+
+The node and trial tables, and the `GraphChainGeneration` table, which
+records each generation's change: which lineage ended and which started.
+`GraphChainVertex` records the generations each lineage ran for.
 
 ## Usage
 
