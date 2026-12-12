@@ -2589,8 +2589,15 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     def _check_bots(self, bots: List[Bot]):
         """Run the experiment's bot checks, then PsyNet's own, which can't be overridden."""
         # The last answers can leave growth to the poller; do it now, so that
-        # the checks see every network finished.
-        self._settle_networks()
+        # the checks see every network finished. Growth skips populations
+        # that the poller is growing at that moment, so wait out one poll
+        # and settle again.
+        from psynet.timeline import _is_growable_trial_maker
+
+        if any(map(_is_growable_trial_maker, self.timeline.trial_makers.values())):
+            self._settle_networks()
+            time.sleep(2.5)
+            self._settle_networks()
         self.test_check_bots(bots)
         for trial_maker in self.timeline.trial_makers.values():
             if getattr(trial_maker, "prepare_trials_in_advance", False):

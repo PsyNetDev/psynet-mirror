@@ -2722,12 +2722,13 @@ class ChainTrialMaker(NetworkTrialMaker):
             query = self.exclude_participated(query, participant)
         elif self._counts_groups:
             # Revisiting chains must not let a group answer the same node
-            # twice; the leader's own trial marks the group's answer.
+            # twice, even if only another member's trial still counts.
+            sync_group = participant.active_sync_groups[self.sync_group_type]
             answered = (
                 db.session.query(Trial.id)
                 .filter(
                     Trial.node_id == network.head_id,
-                    Trial.participant_id == participant.id,
+                    Trial.sync_group_id == sync_group.id,
                     Trial.failed.is_(False),
                 )
                 .exists()

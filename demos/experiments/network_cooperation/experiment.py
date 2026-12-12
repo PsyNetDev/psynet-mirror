@@ -191,7 +191,12 @@ class RewiringTrialMaker(HeldGraphChainTrialMaker):
         edges = self.get_network_structure(generation, population)["edges"]
         points = {}
         for v, action in actions.items():
-            neighbours = [e["origin"] for e in edges if e["target"] == v]
+            # A member who left has no action this round.
+            neighbours = [
+                e["origin"]
+                for e in edges
+                if e["target"] == v and e["origin"] in actions
+            ]
             received = BENEFIT * sum(bool(actions[n]["cooperate"]) for n in neighbours)
             given = COST * len(neighbours) if action["cooperate"] else 0
             points[v] = received - given
