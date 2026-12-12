@@ -250,8 +250,9 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
     def _node_output(self, node, experiment, participant):
         return node.create_seed(experiment, participant, with_holders=True)
 
-    def _check_still_answered(self, node):
-        """Accept any node: a round ends with the answers it has."""
+    def _store_output(self, node, experiment):
+        """Store the node's output whatever its trials: a round ends with the answers it has."""
+        node.create_seed(experiment, None, with_holders=True)
 
     def _try_to_prepare_trial_group(self, group, participants):
         """End the group's last round and start its next one."""

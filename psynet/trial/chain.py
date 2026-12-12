@@ -1328,7 +1328,7 @@ class ChainTrial(Trial):
             # This is a latency fast path. The scheduled growth poller is still
             # responsible for eventual growth correctness if this callback is
             # missed or races with other work.
-            self.trial_maker.call_grow_network(network=self.network)
+            self.trial_maker._grow_after_finalized(self.node)
 
 
 class ChainTrialMakerState(NetworkTrialMakerState):
@@ -3569,6 +3569,10 @@ class ChainTrialMaker(NetworkTrialMaker):
         if ready:
             db.session.refresh(network)
         return ready
+
+    def _grow_after_finalized(self, node):
+        """Grow the networks that a trial finalized at ``node`` may have made ready."""
+        self.call_grow_network(node.network)
 
     def call_grow_network(self, network, check_readiness=True):
         from psynet.experiment import get_experiment
