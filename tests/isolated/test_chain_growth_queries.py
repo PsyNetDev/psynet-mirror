@@ -2313,6 +2313,10 @@ def test_vertex_holders_rounds(db_session):
     heads = {n["vertex_id"]: n for n in population["nodes"] if n["generation"] == 1}
     assert heads[0]["holder"] == a.id
     assert heads[0]["status"] == "waiting" and heads[0]["waiting_for"]["round"]
+    # It also shows what each finished node passed on.
+    done = {n["vertex_id"]: n for n in population["nodes"] if n["generation"] == 0}
+    assert done[0]["output"] == repr(a.id)
+    assert done[1]["output"] == "kept" and done[1]["output_without_responses"]
 
     # b has left: vertex 1 leaves with them, and the plan adds vertex 9.
     assert play([a, c]) == {a: 0, c: 2}

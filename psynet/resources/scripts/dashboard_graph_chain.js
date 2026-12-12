@@ -407,6 +407,10 @@
         if (node && node.summary !== null) {
             rows.push(["Started with", node.summary]);
         }
+        if (node && node.output !== null) {
+            const source = node.output_without_responses ? " (nobody answered, so content_without_responses)" : "";
+            rows.push(["Output", `${node.output}${source}`]);
+        }
         if (vertex) {
             const until = vertex.last_generation === null ? " onwards" : ` to ${vertex.last_generation}`;
             rows.push(["In the network", `generation ${vertex.first_generation}${until}`]);

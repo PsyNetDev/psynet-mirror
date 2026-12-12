@@ -21,12 +21,8 @@ from sqlalchemy import func, select
 
 from psynet.data import db
 from psynet.trial.chain import _answer_key
-from psynet.trial.graph import (
-    GraphChainEdge,
-    GraphChainGeneration,
-    GraphChainVertex,
-    HeldGraphChainTrialMaker,
-)
+from psynet.trial.graph import GraphChainEdge, GraphChainGeneration, GraphChainVertex
+from psynet.trial.held_graph import HeldGraphChainTrialMaker
 from psynet.trial.main import Trial
 from psynet.utils import get_logger
 
@@ -47,7 +43,7 @@ def graph_chain_dashboard_data(trial_maker):
         whole previous generation; ``n_generations``; ``counts_groups``,
         whether trial counts are in sync groups (``groups_per_node``);
         ``vertex_holders``, whether groups hold the vertices, as with
-        :class:`~psynet.trial.graph.HeldGraphChainTrialMaker`; and
+        :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`; and
         ``populations``, one entry per population, with its ``number``,
         ``label`` and ``sync_group_id``, its ``vertices`` and ``edges`` with
         the generations they apply to, ``planned_generations``, ``nodes``
@@ -186,6 +182,8 @@ def _node_states(trial_maker):
             "n_pending_trials": n_pending,
             "target_n_trials": node.target_n_trials,
             "summary": _summarize_content(node),
+            "output": _summarize_answer(node.output) if node.has_output else None,
+            "output_without_responses": node.output_without_responses,
             "trials": trials.get(node.id, []),
             "holder": _holder(trials.get(node.id, [])) if holders else None,
             "waiting_for": None,
@@ -273,6 +271,8 @@ def _unstarted_vertex_state(trial_maker, population, vertex):
         "n_pending_trials": 0,
         "target_n_trials": None,
         "summary": None,
+        "output": None,
+        "output_without_responses": False,
         "trials": [],
         "status": "not_started",
         "holder": None,
