@@ -71,7 +71,7 @@ class Exp(psynet.experiment.Experiment):
             group_type="society",
             initial_group_size=GROUP_SIZE,
             quorum=1,
-            below_quorum="fail",
+            below_quorum="continue_without_group",
         ),
         HeldGraphChainTrialMaker(
             id_="estimates",

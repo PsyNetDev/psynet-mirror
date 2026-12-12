@@ -364,9 +364,12 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             and network.target_n_nodes > generation
         }
         if not heads:
-            # The last generation is over, or no vertex is left to hold.
+            # The last generation is over, or no vertex is left to hold, so
+            # newcomers would have nothing to join.
             if isinstance(group, SimpleSyncGroup):
                 group.waits_when_empty = False
+            if group.accepts_top_ups:
+                group._close_to_top_ups()
             for member in members:
                 if generation < self.n_generations:
                     group.remove_participant(member, reason="finished")

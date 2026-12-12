@@ -2491,13 +2491,15 @@ def test_vertex_holders_finish_when_no_vertex_is_left(db_session):
     trial_maker.changes = {1: {"remove_vertices": [0, 1, 2]}}
     a, b, c, d = [new_participant() for _ in range(4)]
     group = holders_group([a, b, c])
+    group.accepts_top_ups = True
 
     play_round(trial_maker, group, [a, b, c])
     group.add_participant(d)
     assert play_round(trial_maker, group, [a, b, c, d]) == {}
     # The newcomer never held a vertex, but finishes rather than waiting.
     assert d.trial_status == "exit"
-    assert not group.waits_when_empty
+    # Later newcomers would have nothing to join.
+    assert not group.waits_when_empty and not group.accepts_top_ups
 
 
 def test_vertex_holders_refuses_live_games():
