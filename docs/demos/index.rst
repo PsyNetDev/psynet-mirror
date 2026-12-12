@@ -301,7 +301,7 @@ Chains
 
 `experiments/graph <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/graph>`__
     ``GraphChainTrialMaker`` with chains on a lattice, using necklaces of
-    colored beads, in two independent populations.
+    colored beads, in two independent populations. :ref:`graph_chains`.
 
 `experiments/graph_turnover <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/graph_turnover>`__
     Lineage turnover in a graph of transmission chains: each generation,

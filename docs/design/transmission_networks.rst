@@ -17,22 +17,10 @@ other chains, and you choose which, so you decide who learns from whom.
 Cultural evolution researchers also call these networked transmission
 chains.
 
-In PsyNet you build one with a graph chain trial maker (:ref:`graph_chains`).
-The demos (see :doc:`/demos/index`) cover the three kinds of network it
-supports. `Two ways to run a network`_ explains them, with teams as a
-variant of new people at each step:
-
-- **New people at each step**: ``graph`` (a lattice),
-  ``graph_network_changes`` (a grid that grows and shrinks on a schedule),
-  ``graph_turnover`` (chains that end and are replaced) and
-  ``network_melodies``;
-- **New teams at each step**, each answering a node together:
-  ``graph_live_game`` (teams that play a live game);
-- **The same people throughout**, each holding one chain: ``graph_vertex_holders``
-  and ``network_cooperation``.
-
-To see how the choices on this page combine in a real study, see the
-`Two example studies`_ at the end.
+In PsyNet you build one with a graph chain trial maker (see
+:doc:`/code/writing_a_network_experiment`). To see how the choices on this
+page combine in a real study, see the `Two example studies`_ at the end, and
+the `Demos`_ that run them.
 
 From chains to networks
 -----------------------
@@ -277,11 +265,12 @@ their neighbours (see :doc:`live_games`).
 When a trial fails
 ------------------
 
-A trial that fails before its node grows doesn't count towards the node,
-which waits for another response instead (see :doc:`chains`). A trial that
-fails after its node has grown changes nothing: the nodes already made from
-it, down its chain and along its links, stay, and are marked as made from a
-failed trial. Unlike in a single chain, failure never travels downstream,
+A trial that fails while its node is still collecting responses doesn't
+count towards the node, which waits for another response instead (see
+:doc:`chains`). A trial that fails after its node has all its responses
+changes nothing: the node's output, which the nodes made from it down its
+chain and along its links receive, stays, and those nodes are marked as made
+from a failed trial. Unlike in a single chain, failure never travels downstream,
 because downstream in a network soon means most of the network. The rule is
 the same in both ways of running a network, and the export records the
 marks, so you can trace their influence or leave them out of an analysis.
@@ -395,6 +384,21 @@ cooperation lasted only when links could change often, which comparing
 populations with fixed and changing links tests again. With tenure, members
 retire after a fixed number of rounds and newcomers take over their chains,
 which asks whether a norm of cooperation outlives the people who set it.
+
+Demos
+-----
+
+The demos (see :doc:`/demos/index`) cover both ways to run a network.
+
+- **Different people at each step**: ``graph`` (a lattice, in two
+  populations), ``graph_network_changes`` (a grid that grows and shrinks on a
+  schedule), ``graph_turnover`` (lineages that end and are replaced) and
+  ``network_melodies`` (the melody study);
+- **Teams at each step**, each answering a node together by playing a live
+  game: ``graph_live_game``;
+- **The same people throughout**, each holding one chain:
+  ``graph_vertex_holders`` (the smallest example) and
+  ``network_cooperation`` (the cooperation study).
 
 Further reading
 ---------------

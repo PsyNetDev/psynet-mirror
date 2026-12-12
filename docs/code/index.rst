@@ -44,6 +44,7 @@ has written, checking it, and changing it yourself.
    writing_a_trial_maker
    trials/keeping_a_task_on_one_page
    writing_a_chain_experiment
+   writing_a_network_experiment
    trials/create_and_rate
    trials/participant_and_trial_failure
 
