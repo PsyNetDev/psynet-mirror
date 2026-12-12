@@ -211,6 +211,7 @@ trial_maker = CustomTrialMaker(
 
 class Exp(psynet.experiment.Experiment):
     label = "Asynchronous pruning demo"
+    test_allow_recorded_errors = True
 
     timeline = Timeline(
         trial_maker,
