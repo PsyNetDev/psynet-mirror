@@ -2843,8 +2843,13 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                     with db.session.begin_nested():
                         with forbid_commits("ChainTrialMaker.prepare_to_grow"):
                             trial_maker.prepare_to_grow(exp)
-                except Exception:
-                    logger.exception(
+                except Exception as error:
+                    log = (
+                        logger.warning
+                        if is_transient_transaction_error(error)
+                        else logger.exception
+                    )
+                    log(
                         "Trial maker %r could not prepare to grow its networks; "
                         "retrying on the next poll.",
                         trial_maker.id,
