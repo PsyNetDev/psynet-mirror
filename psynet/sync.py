@@ -3723,7 +3723,10 @@ class SimpleGrouper(Grouper):
             SimpleSyncGroup.group_type == self.group_type,
             SimpleSyncGroup.active.is_(True),
             SimpleSyncGroup.accepts_top_ups.is_(True),
-            SimpleSyncGroup.n_active_participants > 0,
+            or_(
+                SimpleSyncGroup.n_active_participants > 0,
+                SimpleSyncGroup.waits_when_empty.is_(True),
+            ),
         )
 
         if self.max_group_size is not None:
@@ -3814,7 +3817,7 @@ class SimpleGrouper(Grouper):
         n_admitted = len(group.active_participants)
         group.n_active_participants = n_admitted
         n_seats_taken = n_admitted + len(group.pending_participants)
-        return n_admitted > 0 and (
+        return (n_admitted > 0 or group.stays_open_while_empty) and (
             self.max_group_size is None or n_seats_taken < self.max_group_size
         )
 
@@ -3825,7 +3828,11 @@ class SimpleGrouper(Grouper):
     def _join_existing_groups(self, participant: Participant, *, wait=False):
         group = self._claim_group_to_join(participant, wait=wait)
         if group is not None:
-            group._add_link(participant, admitted=not group.uses_admission_points)
+            group._add_link(
+                participant,
+                admitted=not group.uses_admission_points
+                or not group.active_participants,
+            )
             assert participant.active_sync_groups[self.group_type] == group
             group.check_numbers()
             group.check_leader()
@@ -5989,6 +5996,27 @@ class SimpleSyncGroup(SyncGroup):
     #: How many members an admission point waits for, up to ``top_up_wait``;
     #: see ``SimpleGrouper(target_group_size=...)``.
     target_group_size = Column(Integer)
+    #: Whether the group stays open for newcomers once all its members have
+    #: left, while it accepts top-ups and for up to ``top_up_wait`` after it
+    #: fell below its quorum; see :attr:`stays_open_while_empty`.
+    waits_when_empty = Column(Boolean, default=False)
+
+    @property
+    def stays_open_while_empty(self) -> bool:
+        """Whether this group, with no members left, still waits for newcomers.
+
+        Set :attr:`waits_when_empty` for a group whose game newcomers can
+        resume on their own, such as
+        :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`'s.
+        A newcomer joining an empty group is admitted at once, because no
+        member is left to reach an admission point.
+        """
+        if not (self.waits_when_empty and self.accepts_top_ups and self.active):
+            return False
+        if self.top_up_wait is None or self.below_quorum_since is None:
+            return True
+        ends = self.below_quorum_since + timedelta(seconds=self.top_up_wait)
+        return timenow() < ends
 
     def remove_participant(self, participant: Participant, reason: RemovalReason):
         super().remove_participant(participant, reason=reason)
@@ -7906,6 +7934,7 @@ def check_sync_groups():
                     group.n_active_participants == 0
                     and not group.dissolving
                     and not group.pending_participants
+                    and not getattr(group, "stays_open_while_empty", False)
                 ):
                     group.close()
                 session.commit()

@@ -1616,10 +1616,16 @@ class ParticipantDriver:
         """
         Take pages until a condition is met.
         """
+        from .error import recorded_error_seen
+
         while not condition(self):
             if not self.is_working:
                 raise RuntimeError(
                     "Participant finished the experiment before condition was met."
+                )
+            if recorded_error_seen.is_set():
+                raise RuntimeError(
+                    "Stopped because the experiment recorded an error; see below."
                 )
             self.take_page(render_pages, time_factor)
 

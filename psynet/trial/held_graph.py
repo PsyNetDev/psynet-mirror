@@ -20,8 +20,13 @@ from typing import Callable, Literal, Optional, Sequence, Type, Union
 from dallinger import db
 from sqlalchemy import false, func, select
 
-from ..db import forbid_commits
-from ..sync import LateAction, SyncGroupRound, _execute_advisory_xact_lock
+from ..db import forbid_commits, is_transient_transaction_error
+from ..sync import (
+    LateAction,
+    SimpleSyncGroup,
+    SyncGroupRound,
+    _execute_advisory_xact_lock,
+)
 from ..utils import (
     NoArgumentProvided,
     call_function_with_context,
@@ -38,6 +43,14 @@ from .graph import (
 from .main import TrialNode, _record_sync_group
 
 logger = get_logger()
+
+
+class _PlanFailed(Exception):
+    """``plan_generation`` raised, or returned a change that can't be applied, during a round's release."""
+
+    def __init__(self, generation):
+        super().__init__(f"plan_generation failed for generation {generation}")
+        self.generation = generation
 
 
 class HeldGraphChainTrialMaker(GraphChainTrialMaker):
@@ -249,8 +262,39 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         self._close_group_rounds(group)
         members = sorted(participants, key=lambda p: p.id)
         with forbid_commits(f"{type(self).__name__} round with vertex holders"):
-            self._start_held_round(experiment, group, population, members)
+            try:
+                with db.session.begin_nested():
+                    self._start_held_round(experiment, group, population, members)
+            except _PlanFailed as failure:
+                self._fail_group(group, population, members, failure)
+                return
         self._start_group_round(group, members)
+
+    def _fail_group(self, group, population, members, failure):
+        """Record a failed plan, notifying the researcher, then fail the group's members and close it.
+
+        Called while handling ``failure``, after the round's changes were rolled back.
+        """
+        error = failure.__cause__
+        label = f" ({population.label})" if population.label else ""
+        self._report_growth_error(
+            error,
+            f"{type(self).__name__} {self.id!r}: plan_generation failed for "
+            f"population {population.number}{label} at generation "
+            f"{failure.generation}, so the population ended and its group's "
+            "members were failed.",
+        )
+        if isinstance(group, SimpleSyncGroup):
+            group.waits_when_empty = False
+            if group.accepts_top_ups:
+                group._close_to_top_ups()
+        for member in members:
+            group._remove_without_quorum_check(member, "group_dissolved")
+            member.fail("plan_generation failed")
+            member.current_trial, member.trial_status = None, "exit"
+        group.check_numbers()
+        if group.n_active_participants == 0:
+            group.close()
 
     def _create_group_population(self, experiment, group):
         """Create the population of a group reaching the trial maker for the first time."""
@@ -271,6 +315,10 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         population = self._create_population(
             experiment, number, structure, sync_group_id=group.id
         )
+        # Newcomers can resume the population after every member has left,
+        # for example when a whole cohort retires together.
+        if isinstance(group, SimpleSyncGroup):
+            group.waits_when_empty = True
         db.session.flush()
         return population
 
@@ -305,6 +353,8 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         }
         if not heads:
             # The last generation is over, or no vertex is left to hold.
+            if isinstance(group, SimpleSyncGroup):
+                group.waits_when_empty = False
             for member in members:
                 if generation < self.n_generations:
                     group.remove_participant(member, reason="finished")
@@ -404,8 +454,15 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         """
         generation = population.generation + 1
         if generation < self.n_generations:
-            change = self.plan_generation(experiment, population, generation) or {}
-            self._apply_network_structure_change(population.number, generation, change)
+            try:
+                change = self.plan_generation(experiment, population, generation) or {}
+                self._apply_network_structure_change(
+                    population.number, generation, change
+                )
+            except Exception as err:
+                if is_transient_transaction_error(err):
+                    raise
+                raise _PlanFailed(generation) from err
             # A vertex leaves with the last of its members. The plan saw the
             # network as it was, so it may already have removed the vertex.
             leavers = sorted(

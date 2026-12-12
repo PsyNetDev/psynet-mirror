@@ -1281,8 +1281,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
         With :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`, it is called at the start of
         each round after the first, once the whole group has finished the previous one,
-        while the group is being released for the round, so an error fails
-        that release instead of waiting for a poll. It sees the vertices of
+        while the group is being released for the round. There an error, or
+        a change that can't be applied, is recorded and notified the same
+        way, but ends the population: its group's members are failed and the
+        group closes. It sees the vertices of
         members who have just left, which are removed after its change is
         applied.
 

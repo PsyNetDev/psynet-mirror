@@ -2374,22 +2374,29 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     test_n_bots = 1
     test_mode = "serial"
     test_time_factor = 0.0
+    #: Bot tests fail if the experiment records an error while they run (see
+    #: the dashboard's errors page). Set to ``True`` for an experiment that
+    #: records errors on purpose; group divergences still fail the test.
+    test_allow_recorded_errors = False
 
     def test_experiment(self):
+        from .error import fail_on_recorded_errors
+
         os.environ["PASSTHROUGH_ERRORS"] = "True"
         self._check_static_spa_contracts()
 
-        if self.test_mode == "serial" or self.test_n_bots == 1:
-            self._test_experiment_serial()
-        elif self.test_mode == "parallel":
-            _run_parallel_test(
-                n_bots=self.test_n_bots,
-                time_factor=self.test_time_factor,
-                stagger_interval_s=self.test_parallel_stagger_interval_s,
-                check_bots=self._check_bots,
-            )
-        else:
-            raise ValueError(f"Invalid test mode: {self.test_mode}")
+        with fail_on_recorded_errors(allow_errors=self.test_allow_recorded_errors):
+            if self.test_mode == "serial" or self.test_n_bots == 1:
+                self._test_experiment_serial()
+            elif self.test_mode == "parallel":
+                _run_parallel_test(
+                    n_bots=self.test_n_bots,
+                    time_factor=self.test_time_factor,
+                    stagger_interval_s=self.test_parallel_stagger_interval_s,
+                    check_bots=self._check_bots,
+                )
+            else:
+                raise ValueError(f"Invalid test mode: {self.test_mode}")
 
         self._report_request_statistics()
         self._report_async_job_cpu_time()

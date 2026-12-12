@@ -2314,9 +2314,12 @@ def test_vertex_holders_newcomers_resume_after_everyone_retired(db_session):
     a, b, c = [new_participant() for _ in range(3)]
     group = holders_group([a, b])
 
+    group.accepts_top_ups = True
     assert play_round(trial_maker, group, [a, b]) == {a: 0, b: 1}
-    # Both retire with nobody to take over, so generation 1 waits.
+    # Both retire with nobody to take over, so generation 1 waits, and the
+    # empty group stays open for newcomers.
     assert play_round(trial_maker, group, [a, b]) == {}
+    assert group.n_active_participants == 0 and group.stays_open_while_empty
     group.add_participant(c)
     assert play_round(trial_maker, group, [c]) == {c: 0}
     assert c.current_trial.node.degree == 1
@@ -2344,6 +2347,26 @@ def test_vertex_holders_wait_for_async_post_trial(db_session):
     trial.async_post_trial_complete = trial.finalized = True
     assert play_round(trial_maker, group, [a, b, c]) == {a: 0, b: 1, c: 2}
     assert held_node(1, 1).own_content == b.id
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_vertex_holders_plan_error_fails_the_group(db_session):
+    trial_maker = held_trial_maker()
+    trial_maker.changes = {1: {"add_vertices": [0]}}
+    a, b, c = [new_participant() for _ in range(3)]
+    group = holders_group([a, b, c])
+    n_errors = ErrorRecord.query.count()
+
+    play_round(trial_maker, group, [a, b, c])
+    assert play_round(trial_maker, group, [a, b, c]) == {}
+
+    assert all(m.failed and m.trial_status == "exit" for m in [a, b, c])
+    assert not group.active
+    assert ErrorRecord.query.count() == n_errors + 1
+    assert not held_node(0, 0).has_output
 
 
 class AsyncDeployHeldNode(HeldGraphNode):
@@ -2395,6 +2418,7 @@ def test_vertex_holders_finish_when_no_vertex_is_left(db_session):
     assert play_round(trial_maker, group, [a, b, c, d]) == {}
     # The newcomer never held a vertex, but finishes rather than waiting.
     assert d.trial_status == "exit"
+    assert not group.waits_when_empty
 
 
 def test_vertex_holders_refuses_live_games():
