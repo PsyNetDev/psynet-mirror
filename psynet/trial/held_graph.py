@@ -15,6 +15,7 @@ for a newcomer. See :mod:`psynet.trial.graph` for the network structure
 tables that both trial makers share.
 """
 
+from contextvars import ContextVar
 from typing import Callable, Literal, Optional, Sequence, Type, Union
 
 from dallinger import db
@@ -43,6 +44,11 @@ from .graph import (
 from .main import TrialNode, _record_sync_group
 
 logger = get_logger()
+
+
+#: Whether a held round is ending, so that ``plan_generation`` can read the
+#: outputs of vertices that nobody answered.
+_round_ending = ContextVar("held_graph_round_ending", default=False)
 
 
 class _PlanFailed(Exception):
@@ -421,6 +427,13 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             member.current_trial, member.trial_status = None, "exit"
         return staying, retired
 
+    def _unfinished_vertices(self, generation, population, nodes):
+        # When a round ends, its vertices have finished even if nobody
+        # answered them, because they pass on content_without_responses.
+        if _round_ending.get():
+            return []
+        return super()._unfinished_vertices(generation, population, nodes)
+
     def _last_round(self, group):
         return (
             SyncGroupRound.query.filter_by(
@@ -466,6 +479,7 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         """
         generation = population.generation + 1
         if generation < self.n_generations:
+            ending = _round_ending.set(True)
             try:
                 change = self.plan_generation(experiment, population, generation) or {}
                 self._apply_network_structure_change(
@@ -475,6 +489,8 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
                 if is_transient_transaction_error(err):
                     raise
                 raise _PlanFailed(generation) from err
+            finally:
+                _round_ending.reset(ending)
             # A vertex leaves with the last of its members. The plan saw the
             # network as it was, so it may already have removed the vertex.
             leavers = sorted(

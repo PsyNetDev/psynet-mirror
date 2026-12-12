@@ -1230,6 +1230,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
         -------
         dict
             The outputs of the non-failed nodes at ``generation``, by vertex ID.
+
+        Raises
+        ------
+        RuntimeError
+            If a vertex of ``generation`` hasn't finished its trials yet.
         """
         if not self.wait_for_previous_generation:
             raise RuntimeError(
@@ -1241,11 +1246,34 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
         experiment = get_experiment()
         nodes = self.get_nodes(generation, population)
+        unfinished = self._unfinished_vertices(generation, population, nodes)
+        if unfinished:
+            raise RuntimeError(
+                f"Trial maker {self.id!r}: get_outputs needs generation "
+                f"{generation} to have finished, but vertices {unfinished} "
+                "haven't finished it yet."
+            )
         self._compute_outputs(nodes.values(), experiment, participant=None)
         return {
             vertex_id: self._node_output(node, experiment, None)
             for vertex_id, node in nodes.items()
         }
+
+    def _unfinished_vertices(self, generation, population, nodes):
+        """Return the vertices of ``generation`` without a node that has finished its trials or has an output."""
+        node_cls = self.node_class
+        finished = set(
+            db.session.scalars(
+                select(node_cls.id).where(
+                    node_cls.id.in_([node.id for node in nodes.values()]),
+                    self.local_head_ready_condition(node_cls),
+                )
+            )
+        )
+        vertices = self.get_network_structure(generation, population)["vertices"]
+        return sorted(
+            v for v in vertices if v not in nodes or nodes[v].id not in finished
+        )
 
     def _candidate_query(self, participant, experiment, *, focused=True):
         query = super()._candidate_query(participant, experiment, focused=focused)

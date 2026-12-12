@@ -2183,6 +2183,22 @@ def test_graph_outputs_need_a_finished_generation():
         trial_maker.get_outputs(0)
 
 
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_outputs_refuse_a_generation_still_collecting(db_session, participant):
+    trial_maker = make_graph_trial_maker(
+        {"vertices": [1, 2], "edges": []}, maker_class=PlannedGraphTrialMaker
+    )
+    trial_maker.create_networks_across(get_experiment())
+    finish_heads(trial_maker, participant, [1])
+
+    with pytest.raises(RuntimeError, match=r"vertices \[2\]"):
+        trial_maker.get_outputs(0)
+    assert not graph_networks(trial_maker)[1].head.has_output
+
+
 def test_vertex_holders_needs_content_without_responses():
     with pytest.raises(TypeError, match="content_without_responses"):
         HeldGraphChainTrialMaker(
