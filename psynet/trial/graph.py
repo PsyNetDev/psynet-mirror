@@ -590,8 +590,8 @@ class GraphChainTrial(_SeedBundleMixin, ChainTrial):
         Before its node's output is computed, a failed trial just doesn't
         count, and the node waits for another response. Afterwards nothing
         is remade: the node is marked ``output_includes_failed_trial``, and
-        the nodes made from it, down its chain and along its links, are
-        marked ``made_from_failed_trial``.
+        the nodes made directly from it, down its chain and along its links,
+        are marked ``made_from_failed_trial``.
         """
         if not self.failed and self.finalized and not self.is_repeat_trial:
             # The node's lock orders this with computing its output, so the
@@ -906,8 +906,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         Deprecated and ignored. A trial that fails before its node's output
         is computed doesn't count, and the node waits for another response.
         One that fails afterwards changes nothing but marks: its node gets
-        ``output_includes_failed_trial``, and the nodes made from it, down its
-        chain and along its links, get ``made_from_failed_trial``.
+        ``output_includes_failed_trial``, and the nodes made directly from it,
+        down its chain and along its links, get ``made_from_failed_trial``.
 
     stay_in_population
         If ``True`` (the default), a participant only takes trials in the

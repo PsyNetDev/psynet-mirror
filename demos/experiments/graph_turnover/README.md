@@ -14,7 +14,7 @@ randomly chosen lineages.
 The choice depends on the whole previous generation. Because the trial maker
 overrides `plan_generation`, no lineage starts a generation until every
 lineage has finished the one before. Then `plan_generation` reads the
-answers with `get_nodes` and returns the change, giving the newcomer no
+answers with `get_outputs` and returns the change, giving the newcomer no
 starting estimate with `"seed": None`. The `GraphChainGeneration` table in the export
 records each generation's change.
 
