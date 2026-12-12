@@ -485,6 +485,10 @@ class GraphChainTrial(_SeedBundleMixin, ChainTrial):
         the nodes made from it, down its chain and along its links, are
         marked ``made_from_failed_trial``.
         """
+        if not self.failed and self.finalized and not self.is_repeat_trial:
+            # The node's lock orders this with computing its output, so the
+            # output either leaves this trial out or gets marked.
+            self.node._lock()
         contributed = (
             not self.failed
             and self.finalized
@@ -631,6 +635,12 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         """Fail only this node's trials, not the nodes made from it."""
         return [lambda: self.alive_trials]
 
+    def _lock(self):
+        """Lock this node's row and reload it."""
+        # Refreshing would discard the node's unflushed changes.
+        db.session.flush()
+        db.session.refresh(self, with_for_update=True)
+
     def mark_output_includes_failed_trial(self):
         """Mark this node's output, and the nodes already made from it, as including a failed trial."""
         self.output_includes_failed_trial = True
@@ -667,10 +677,9 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         count, and a node with no other trials gets
         :meth:`content_without_responses` instead.
         """
-        if not self.has_output:
-            # Refreshing would discard the node's unflushed changes.
-            db.session.flush()
-            db.session.refresh(self, with_for_update=True)
+        # Also when the output exists, so that a node made from it sees
+        # whether a trial failing at the same time marked it.
+        self._lock()
         if not self.has_output:
             self._reload_trials()
             trials = self.completed_and_processed_trials

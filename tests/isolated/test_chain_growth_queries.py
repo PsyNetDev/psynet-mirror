@@ -1597,6 +1597,28 @@ def test_graph_output_counts_as_answered_after_its_trial_fails(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_failures_and_output_reads_lock_the_node(db_session, participant):
+    exp = get_experiment()
+    trial_maker = make_graph_trial_maker({"vertices": [1], "edges": []})
+    trial_maker.create_networks_across(exp)
+    head = graph_networks(trial_maker)[1].head
+    trial = add_trial(GrowthQueryGraphTrial, head, participant)
+    trial_maker._node_output(head, exp, None)
+    db.session.commit()
+
+    # Failing a trial that may be in the output waits for whoever computes it.
+    trial.fail(reason="late failure")
+    assert _locked_elsewhere(head) and head.output_includes_failed_trial
+    db.session.commit()
+    # Reading the output waits for a trial failing at the same time.
+    trial_maker._node_output(head, exp, None)
+    assert _locked_elsewhere(head)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_plan_that_commits_is_rolled_back(db_session, participant):
     class CommittingPlan(GrowthQueryGraphTrialMaker):
         def plan_generation(self, experiment, population, generation):
