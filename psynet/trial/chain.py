@@ -43,6 +43,7 @@ from sqlalchemy import (
     UniqueConstraint,
     and_,
     case,
+    false,
     func,
     or_,
     true,
@@ -2279,6 +2280,7 @@ class ChainTrialMaker(NetworkTrialMaker):
                 .group_by(Trial.network_id)
                 .subquery()
             )
+        credited = self._answers_credited_without_trials(viable)
         n_without_target, still_required = db.session.execute(
             select(
                 func.count(network.id).filter(network.target_n_trials.is_(None)),
@@ -2287,11 +2289,15 @@ class ChainTrialMaker(NetworkTrialMaker):
                 # are never offered again, so their shortfall cannot be filled.
                 func.sum(
                     func.greatest(
-                        network.target_n_trials - func.coalesce(completed.c.n, 0), 0
+                        network.target_n_trials
+                        - func.coalesce(completed.c.n, 0)
+                        - func.coalesce(credited.c.n, 0),
+                        0,
                     )
                 ).filter(network.full.is_(False), network.failed.is_(False)),
             )
             .outerjoin(completed, completed.c.network_id == network.id)
+            .outerjoin(credited, credited.c.network_id == network.id)
             .where(
                 network.trial_maker_id == self.id,
                 true() if network_ids is None else network.id.in_(network_ids),
@@ -2299,6 +2305,35 @@ class ChainTrialMaker(NetworkTrialMaker):
         ).one()
         assert n_without_target == 0
         return int(still_required or 0)
+
+    def _answers_credited_without_trials(self, viable):
+        """
+        Select, by network, the answers that nodes needing no more answers are still short of.
+
+        Such nodes, for example graph nodes whose output has been computed,
+        count as fully answered even if some of their trials have since failed.
+        """
+        node = self.node_class
+        answer = _answer_key(Trial.__table__) if self._counts_groups else Trial.id
+        n_viable = (
+            select(func.count(answer.distinct()))
+            .where(Trial.node_id == node.id, *viable)
+            .correlate(node)
+            .scalar_subquery()
+        )
+        return (
+            select(
+                node.network_id,
+                func.sum(func.greatest(node.target_n_trials - n_viable, 0)).label("n"),
+            )
+            .where(
+                node.failed.is_(False),
+                node.target_n_trials.is_not(None),
+                self._answered_without_trials_condition(node),
+            )
+            .group_by(node.network_id)
+            .subquery()
+        )
 
     #########################
     # Participated networks #
@@ -3391,10 +3426,18 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     def _head_answered_condition(self, node_cls):
         """SQL condition for a node having all the answers it needs."""
-        return and_(
-            node_cls.target_n_trials.is_not(None),
-            self._completed_trial_count_for_node(node_cls) >= node_cls.target_n_trials,
+        return or_(
+            self._answered_without_trials_condition(node_cls),
+            and_(
+                node_cls.target_n_trials.is_not(None),
+                self._completed_trial_count_for_node(node_cls)
+                >= node_cls.target_n_trials,
+            ),
         )
+
+    def _answered_without_trials_condition(self, node_cls):
+        """SQL condition for a node that needs no more answers, whatever its trials."""
+        return false()
 
     def network_ready_to_grow_condition(self, network_cls=None, node_cls=None):
         if network_cls is None:

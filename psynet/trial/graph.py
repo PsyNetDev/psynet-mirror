@@ -1906,12 +1906,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
             )
         )
 
-    def _head_answered_condition(self, node_cls):
+    def _answered_without_trials_condition(self, node_cls):
         # Once computed, a node's output stays even if its trials fail, so
         # the node needs no more answers.
-        return or_(
-            node_cls.has_output.is_(True), super()._head_answered_condition(node_cls)
-        )
+        return node_cls.has_output.is_(True)
 
     def _candidate_is_available(self):
         return and_(

@@ -1543,6 +1543,28 @@ def test_graph_invalid_plan_holds_back_only_its_population(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_output_counts_as_answered_after_its_trial_fails(
+    db_session, participant, monkeypatch
+):
+    trial_maker = make_graph_trial_maker({"vertices": [1], "edges": []})
+    monkeypatch.setattr("psynet.experiment.get_trial_maker", lambda _: trial_maker)
+    trial_maker.create_networks_across(get_experiment())
+    (network,) = graph_networks(trial_maker).values()
+    required = network.n_trials_still_required
+    trial = add_trial(GrowthQueryGraphTrial, network.head, participant)
+    trial_maker._node_output(network.head, get_experiment(), None)
+    trial.fail(reason="late failure")
+    db.session.flush()
+
+    assert network.head.has_output
+    assert network.n_trials_still_required == required - 1
+    assert trial_maker.n_trials_still_required == required - 1
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_plan_that_commits_is_rolled_back(db_session, participant):
     class CommittingPlan(GrowthQueryGraphTrialMaker):
         def plan_generation(self, experiment, population, generation):
