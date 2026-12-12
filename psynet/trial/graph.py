@@ -60,7 +60,7 @@ from ..utils import (
     warn_from_caller,
 )
 from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
-from .main import _record_sync_group
+from .main import TrialNode, _record_sync_group
 
 logger = get_logger()
 
@@ -210,7 +210,7 @@ class GraphChainGeneration(SQLBase, SQLMixin):
 
 def undirected_edges(pairs) -> list:
     """
-    Return edges in both directions between each pair of vertices.
+    Return edges in both directions between each pair of vertices, without duplicates.
 
     Parameters
     ----------
@@ -224,11 +224,10 @@ def undirected_edges(pairs) -> list:
         :meth:`GraphChainTrialMaker.plan_generation` take, for example
         ``[{"origin": 0, "target": 1}, {"origin": 1, "target": 0}, ...]``.
     """
-    return [
-        {"origin": origin, "target": target}
-        for a, b in pairs
-        for origin, target in [(a, b), (b, a)]
-    ]
+    directed = dict.fromkeys(
+        (origin, target) for a, b in pairs for origin, target in [(a, b), (b, a)]
+    )
+    return [{"origin": origin, "target": target} for origin, target in directed]
 
 
 class _SeedBundleMixin:
@@ -1284,7 +1283,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         next generation waits.
 
         With :class:`HeldGraphChainTrialMaker`, it is called at the start of
-        each round, once the whole group has finished the previous one,
+        each round after the first, once the whole group has finished the previous one,
         while the group is being released for the round, so an error fails
         that release instead of waiting for a poll. It sees the vertices of
         members who have just left, which are removed after its change is
@@ -1390,17 +1389,22 @@ class GraphChainTrialMaker(ChainTrialMaker):
         if message in reported:
             logger.warning("%s (%s: %s)", message, type(error).__name__, error)
             return
-        reported.add(message)
         logger.error(message)
         token, log_line_number = Experiment._record_error(error)
-        _call_after_commit(
-            partial(
-                Experiment.log_to_notifier,
-                token,
-                log_line_number,
-                formatted_traceback=traceback.format_exc(),
-            )
+        notify = partial(
+            Experiment.log_to_notifier,
+            token,
+            log_line_number,
+            formatted_traceback=traceback.format_exc(),
         )
+
+        def after_commit():
+            # Only once the error record is saved, so a rolled-back poll
+            # reports the error again.
+            reported.add(message)
+            notify()
+
+        _call_after_commit(after_commit)
 
     def _next_unplanned_generation(self, population):
         last = db.session.scalar(
@@ -2038,6 +2042,12 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
                 "- If it is an action taken each round, such as a contribution "
                 'or vote, return a "no action" value, such as None or 0.'
             )
+        if node_class.async_on_deploy is not TrialNode.async_on_deploy:
+            raise TypeError(
+                f"{node_class.__name__} defines async_on_deploy, which "
+                "vertex holders don't support: the next round's trials start "
+                "as soon as its nodes exist, before an async job could run."
+            )
         self.tenure = tenure
         self.replace_leavers = replace_leavers
         super().__init__(
@@ -2123,6 +2133,12 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             if population is None:
                 population = self._create_group_population(experiment, group)
         self._init_released_members(group, participants, experiment)
+        if self._last_round_still_processing(group):
+            # The nodes' outputs need these answers, so the group comes back
+            # to the barrier once they are processed.
+            for member in participants:
+                member.current_trial, member.trial_status = None, "wait"
+            return
         self._close_group_rounds(group)
         members = sorted(participants, key=lambda p: p.id)
         with forbid_commits(f"{type(self).__name__} round with vertex holders"):
@@ -2241,6 +2257,22 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             group.remove_participant(member, reason="finished")
             member.current_trial, member.trial_status = None, "exit"
         return staying, retired
+
+    def _last_round_still_processing(self, group):
+        """Whether a trial of the group's last round still awaits an asset deposit or its async post-trial."""
+        last_round = (
+            SyncGroupRound.query.filter_by(
+                sync_group_id=group.id, trial_maker_id=self.id
+            )
+            .order_by(SyncGroupRound.number.desc())
+            .first()
+        )
+        return last_round is not None and any(
+            not trial.failed
+            and not trial.finalized
+            and (trial.asset_deposit_pending or trial.async_post_trial_pending)
+            for trial in last_round.trials
+        )
 
     def _previous_holders(self, group):
         """Return the vertex each member answered in the group's last round, by participant ID, and that round's generation."""

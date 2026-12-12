@@ -1501,6 +1501,7 @@ def test_graph_invalid_plan_holds_back_only_its_population(
 
     n_errors = ErrorRecord.query.count()
     trial_maker.prepare_to_grow(get_experiment())
+    db.session.commit()
     trial_maker.prepare_to_grow(get_experiment())
 
     planned = GraphChainGeneration.query.filter_by(trial_maker_id=trial_maker.id)
@@ -2112,6 +2113,13 @@ class HeldGraphTrialMaker(HeldGraphChainTrialMaker):
         return self.changes.get(generation)
 
 
+def test_undirected_edges_of_a_two_vertex_ring_are_not_repeated():
+    assert undirected_edges([(0, 1), (1, 0)]) == [
+        {"origin": 0, "target": 1},
+        {"origin": 1, "target": 0},
+    ]
+
+
 def test_graph_outputs_need_a_finished_generation():
     trial_maker = make_graph_trial_maker({"vertices": [0], "edges": []})
     with pytest.raises(RuntimeError, match="wait_for_previous_generation"):
@@ -2313,6 +2321,41 @@ def test_vertex_holders_newcomers_resume_after_everyone_retired(db_session):
     assert play_round(trial_maker, group, [c]) == {c: 0}
     assert c.current_trial.node.degree == 1
     assert trial_maker.get_network_structure(1)["vertices"] == [0, 1, 2]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_vertex_holders_wait_for_async_post_trial(db_session):
+    trial_maker = held_trial_maker()
+    a, b, c = [new_participant() for _ in range(3)]
+    group = holders_group([a, b, c])
+
+    play_round(trial_maker, group, [a, b, c])
+    trial = b.current_trial
+    trial.finalized, trial.async_post_trial_requested = False, True
+    db.session.flush()
+
+    trial_maker._try_to_prepare_trial_group(group, [a, b, c])
+    assert {m.trial_status for m in [a, b, c]} == {"wait"}
+    assert not held_node(0, 1).has_output
+
+    trial.async_post_trial_complete = trial.finalized = True
+    assert play_round(trial_maker, group, [a, b, c]) == {a: 0, b: 1, c: 2}
+    assert held_node(1, 1).own_content == b.id
+
+
+class AsyncDeployHeldNode(HeldGraphNode):
+    async_on_deploy_cpu_heavy = False
+
+    def async_on_deploy(self):
+        pass
+
+
+def test_vertex_holders_refuse_async_on_deploy():
+    with pytest.raises(TypeError, match="async_on_deploy"):
+        held_trial_maker(node_class=AsyncDeployHeldNode)
 
 
 class NetworkGame(LiveGame):
