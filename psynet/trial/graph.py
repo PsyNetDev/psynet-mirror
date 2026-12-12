@@ -28,6 +28,7 @@ keeps a plan from racing with growth in participant requests.
 """
 
 import traceback
+from collections import Counter
 from functools import partial
 from typing import Callable, Literal, Optional, Sequence, Type, Union
 
@@ -58,6 +59,7 @@ from ..utils import (
     warn_from_caller,
 )
 from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from .main import Trial
 
 logger = get_logger()
 
@@ -748,6 +750,21 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         """Fail only this node's trials, not the nodes made from it."""
         return [lambda: self.alive_trials]
 
+    def fail(self, reason=None):
+        """
+        Fail the node.
+
+        Once its output has been computed, other nodes may already be made
+        from it, and nothing will remake it, so the vertex's chain fails too:
+        the vertices it feeds then go on without it, as with any failed chain.
+        """
+        super().fail(reason)
+        if self.has_output and not self.network.failed:
+            self.network.fail(
+                reason=f"Node {self.id} failed after its output was computed "
+                f"(reason: {reason})"
+            )
+
     def _lock(self):
         """Lock this node's row and reload it."""
         # Refreshing would discard the node's unflushed changes.
@@ -1185,6 +1202,13 @@ class GraphChainTrialMaker(ChainTrialMaker):
         return network
 
     def create_graph_topology(self, network_structure, blocks, groups, population=0):
+        pairs = Counter((e["origin"], e["target"]) for e in network_structure["edges"])
+        repeated = sorted(pair for pair, n in pairs.items() if n > 1)
+        if repeated:
+            raise ValueError(
+                f"Trial maker {self.id!r}: the network structure repeats the "
+                f"edges {repeated}."
+            )
         for vertex_id in network_structure["vertices"]:
             db.session.add(
                 GraphChainVertex(
@@ -1416,16 +1440,27 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
     def _candidate_query(self, participant, experiment, *, focused=True):
         query = super()._candidate_query(participant, experiment, focused=focused)
-        participated = participant.module_state.participated_networks
-        if self.stay_in_population and self.n_populations > 1 and participated:
-            first = aliased(self.network_class)
-            query = query.filter(
-                self.network_class.population
-                == select(first.population)
-                .where(first.id == participated[0])
-                .scalar_subquery()
-            )
+        if self.stay_in_population and self.n_populations > 1:
+            population = self._first_population(participant)
+            if population is not None:
+                query = query.filter(self.network_class.population == population)
         return query
+
+    def _first_population(self, participant):
+        """Return the population of the first trial here of the participant or their group, if any."""
+        # From the database, not the module state, so that it holds across
+        # runs of the trial maker and for a group's new leader.
+        takers = [Trial.participant_id == participant.id]
+        group = self._active_sync_group(participant)
+        if group is not None:
+            takers.append(Trial.sync_group_id == group.id)
+        return db.session.scalar(
+            select(self.network_class.population)
+            .join(Trial, Trial.network_id == self.network_class.id)
+            .where(self.network_class.trial_maker_id == self.id, or_(*takers))
+            .order_by(Trial.id)
+            .limit(1)
+        )
 
     def plan_generation(
         self, experiment, population: "GraphChainPopulation", generation: int
@@ -1786,6 +1821,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
         return not db.session.scalar(select(waiting.exists()))
 
     def _plan_generation(self, experiment, population, generation):
+        if self.wait_for_previous_generation:
+            # Store the previous generation's outputs under their nodes'
+            # locks first, so that an answer failing now can't change what
+            # the plan saw.
+            self._outputs(self.get_nodes(generation - 1, population), experiment)
         change = self.plan_generation(experiment, population, generation) or {}
         self._apply_network_structure_change(population.number, generation, change)
         db.session.add(

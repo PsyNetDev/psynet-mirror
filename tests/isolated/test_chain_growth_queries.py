@@ -1331,7 +1331,8 @@ def test_graph_participants_stay_in_their_first_population(
     first = GraphChainNetwork.query.filter_by(
         trial_maker_id=trial_maker.id, population=1, vertex_id=1
     ).one()
-    participant.module_state.participated_networks = [first.id]
+    # A trial from an earlier run, which this run's module state doesn't list.
+    add_trial(GrowthQueryGraphTrial, first.head, participant)
 
     chains = trial_maker.find_chains(participant, get_experiment())
 
@@ -1829,6 +1830,34 @@ def test_graph_added_vertex_waits_when_its_source_loses_an_answer(
 
     assert ErrorRecord.query.count() == n_errors
     assert 4 not in graph_networks(trial_maker)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_failing_a_graph_node_whose_output_was_read_fails_its_chain(
+    db_session, participant
+):
+    exp = get_experiment()
+    trial_maker = graph_trial_maker()
+    trial_maker.create_networks_across(exp)
+    network = graph_networks(trial_maker)[1]
+    for _ in range(2):
+        add_trial(GrowthQueryGraphTrial, network.head, participant)
+        assert trial_maker.grow_network(network, exp, check_readiness=False)
+
+    network.head.parent.fail()
+
+    # Its targets would otherwise wait forever for a node at its generation.
+    assert network.failed
+
+
+def test_graph_network_structure_refuses_repeated_edges():
+    edges = [{"origin": 1, "target": 2}] * 2
+    trial_maker = make_graph_trial_maker({"vertices": [1, 2], "edges": edges})
+    with pytest.raises(ValueError, match="repeats the edges"):
+        trial_maker.create_graph_topology(trial_maker.network_structure, {}, {})
 
 
 @pytest.mark.parametrize(
