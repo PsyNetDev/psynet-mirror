@@ -117,7 +117,9 @@ Failure propagation
 ``propagate_failure`` (default ``True`` for chain trial makers) decides
 whether failing a trial also fails the objects built from it. When a
 finalized trial contributed to the next node in a chain, failing the trial
-fails that node (``node.child``) and its descendants. An incomplete trial
+fails that node (``node.child``) and its descendants. Graph chains ignore
+``propagate_failure`` and never fail nodes downstream; they mark them
+instead (see :ref:`failed trials in graph chains <graph_chain_failed_trials>`). An incomplete trial
 never contributed to a node, so failing it does not propagate. Enable
 propagation only where the later objects' validity depends on the failed
 trial.

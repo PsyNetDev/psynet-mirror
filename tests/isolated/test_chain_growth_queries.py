@@ -6,6 +6,7 @@ from dallinger.models import Node
 from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import OperationalError
 
+from psynet.error import ErrorRecord
 from psynet.experiment import get_experiment
 from psynet.live_game import LiveGame
 from psynet.participant import Participant
@@ -1498,11 +1499,15 @@ def test_graph_invalid_plan_holds_back_only_its_population(
     trial_maker.create_networks_across(get_experiment())
     finish_heads(trial_maker, participant, [1, 2])
 
+    n_errors = ErrorRecord.query.count()
+    trial_maker.prepare_to_grow(get_experiment())
     trial_maker.prepare_to_grow(get_experiment())
 
     planned = GraphChainGeneration.query.filter_by(trial_maker_id=trial_maker.id)
     assert [g.population for g in planned] == [0]
     assert "can't be reused" in caplog.text
+    # Recorded for the dashboard once, not on every poll.
+    assert ErrorRecord.query.count() == n_errors + 1
 
 
 @pytest.mark.parametrize(
