@@ -3459,6 +3459,11 @@ class ChainTrialMaker(NetworkTrialMaker):
         transaction is growing it, and then reloads it, so that two
         transactions can't both grow the same head.
         """
+        # This runs for every finalized trial, so rule out networks that
+        # can't grow, such as static ones, before querying and locking.
+        head = network.head
+        if network.failed or network.full or head is None or not head.can_spawn:
+            return False
         db.session.flush()
         ready = (
             db.session.execute(

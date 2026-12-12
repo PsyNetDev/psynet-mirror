@@ -27,6 +27,8 @@ growth poller (:meth:`GraphChainTrialMaker.prepare_to_grow`), which is what
 keeps a plan from racing with growth in participant requests.
 """
 
+import traceback
+from functools import partial
 from typing import Callable, Literal, Optional, Sequence, Type, Union
 
 from dallinger import db
@@ -47,7 +49,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import aliased
 
 from ..data import SQLBase, SQLMixin, register_table
-from ..db import forbid_commits
+from ..db import _call_after_commit, forbid_commits
 from ..field import PythonObject
 from ..sync import LateAction, SyncGroupRound, _execute_advisory_xact_lock
 from ..utils import (
@@ -1293,8 +1295,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
         generation has finished. With ``wait_for_previous_generation=False``,
         it calls it as soon as any of the population's vertices is ready to
         start the generation, when others may still be finishing the previous
-        one. If it raises, the error is logged and PsyNet tries again on the
-        next poll, while the population's next generation waits.
+        one. If it raises, the error is recorded and the researcher notified
+        once, and PsyNet tries again on every poll, while the population's
+        next generation waits.
 
         With :class:`HeldGraphChainTrialMaker`, it is called at the start of
         each round, once the whole group has finished the previous one,
@@ -1382,16 +1385,38 @@ class GraphChainTrialMaker(ChainTrialMaker):
             try:
                 with db.session.begin_nested():
                     self._plan_generation(experiment, population, generation)
-            except Exception:
-                logger.exception(
-                    "Trial maker %r could not plan generation %i of population "
-                    "%i (%r); retrying on the next poll.",
-                    self.id,
-                    generation,
-                    population.number,
-                    population.label,
+            except Exception as error:
+                self._report_growth_error(
+                    error,
+                    f"Trial maker {self.id!r} could not plan generation "
+                    f"{generation} of population {population.number} "
+                    f"({population.label!r}); retrying on the next poll.",
                 )
         self._start_added_vertices(experiment)
+
+    def _report_growth_error(self, error, message):
+        """Record an error that holds back a population, notifying the researcher the first time.
+
+        The poller retries every few seconds, so later occurrences of the same
+        error are only logged briefly.
+        """
+        from ..experiment import Experiment
+
+        reported = self.__dict__.setdefault("_reported_growth_errors", set())
+        if message in reported:
+            logger.warning("%s (%s: %s)", message, type(error).__name__, error)
+            return
+        reported.add(message)
+        logger.error(message)
+        token, log_line_number = Experiment._record_error(error)
+        _call_after_commit(
+            partial(
+                Experiment.log_to_notifier,
+                token,
+                log_line_number,
+                formatted_traceback=traceback.format_exc(),
+            )
+        )
 
     def _next_unplanned_generation(self, population):
         last = db.session.scalar(
@@ -1636,13 +1661,12 @@ class GraphChainTrialMaker(ChainTrialMaker):
             try:
                 with db.session.begin_nested():
                     self._start_vertex(experiment, vertex)
-            except Exception:
-                logger.exception(
-                    "Trial maker %r could not start vertex %i of population %i; "
+            except Exception as error:
+                self._report_growth_error(
+                    error,
+                    f"Trial maker {self.id!r} could not start vertex "
+                    f"{vertex.vertex_id} of population {vertex.population}; "
                     "retrying on the next poll.",
-                    self.id,
-                    vertex.vertex_id,
-                    vertex.population,
                 )
 
     def _start_vertex(self, experiment, vertex):

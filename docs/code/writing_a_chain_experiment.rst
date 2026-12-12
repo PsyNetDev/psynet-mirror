@@ -269,9 +269,9 @@ the previous generation's answers. If the changes are fixed in advance, as in
 this demo, pass ``wait_for_previous_generation=False``: then PsyNet plans a
 generation as soon as any vertex is ready to start it, while other vertices
 may still be finishing the previous one. If ``plan_generation`` raises, the
-error goes to the server log (the clock process) and PsyNet tries again on
-the next poll; that population's next generation waits meanwhile, but other
-populations carry on.
+error appears on the dashboard's errors page, the researcher is notified
+once, and PsyNet tries again on every poll; that population's next
+generation waits until the plan succeeds, but other populations carry on.
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.get_outputs` returns
 what each node of a generation produced, by vertex ID, so
 ``self.get_outputs(generation - 1, population)`` gives the previous
@@ -427,13 +427,18 @@ participant fails a check. ``propagate_failure`` (default ``True``) fails the
 nodes that a failed, finalized trial helped to create. See
 :doc:`/code/trials/participant_and_trial_failure`.
 
+.. _graph_chain_failed_trials:
+
 Graph chains never fail nodes downstream, and their trial maker ignores
 ``propagate_failure``. A trial that fails before its node's output is
 computed doesn't count, so the node waits for another response. Once the
 output exists, nothing is remade. Instead the node is marked
 ``output_includes_failed_trial``, and every node made from that output, down
 its chain or along its edges, is marked ``made_from_failed_trial``, including
-nodes made later. Filter on these columns in your analysis if you need to.
+nodes made later. Only the nodes made directly from that output are marked,
+not the generations after them, so to drop everything descended from it,
+follow ``incoming_nodes`` and the chain forwards from the marked nodes in
+your analysis.
 
 Where the data goes
 -------------------
