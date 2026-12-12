@@ -1456,7 +1456,8 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     groups_per_node
         With ``sync_group_type``, the number of groups that answer each node,
-        1 by default. Each group gives a node one answer, made of a trial
+        1 by default, and always 1 for within chains, which belong to one
+        group. A group never answers the same node twice. Each group gives a node one answer, made of a trial
         from each member, and a node keeps its group if some members drop
         out; it then gets ``answered_by_reduced_group``. Recruitment with
         ``recruit_mode="n_trials"`` counts each answer still needed as a
@@ -1863,6 +1864,15 @@ class ChainTrialMaker(NetworkTrialMaker):
             raise ValueError(
                 f"Trial maker {id_!r}: trials_per_node and groups_per_node "
                 f"must be at least 1, got {answers_per_node!r}."
+            )
+        if (
+            chain_type == "within"
+            and groups_per_node is not None
+            and groups_per_node > 1
+        ):
+            raise ValueError(
+                f"Trial maker {id_!r}: a within chain belongs to one group, so "
+                "groups_per_node can't be more than 1."
             )
         self.trials_per_node = trials_per_node
         self.groups_per_node = groups_per_node
@@ -2710,6 +2720,19 @@ class ChainTrialMaker(NetworkTrialMaker):
             and not self.allow_revisiting_networks_in_across_chains
         ):
             query = self.exclude_participated(query, participant)
+        elif self._counts_groups:
+            # Revisiting chains must not let a group answer the same node
+            # twice; the leader's own trial marks the group's answer.
+            answered = (
+                db.session.query(Trial.id)
+                .filter(
+                    Trial.node_id == network.head_id,
+                    Trial.participant_id == participant.id,
+                    Trial.failed.is_(False),
+                )
+                .exists()
+            )
+            query = query.filter(~answered)
 
         # A failed recording must not silently turn into another capture of the
         # same answer. Exclude only this participant's failed head, leaving it

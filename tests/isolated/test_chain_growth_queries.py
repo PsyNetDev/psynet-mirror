@@ -455,11 +455,43 @@ def test_growth_sees_trials_finalized_by_another_transaction(db_session, partici
     [
         (dict(sync_group_type="main", trials_per_node=1), "pass groups_per_node"),
         (dict(groups_per_node=1), "needs sync_group_type"),
+        (
+            dict(
+                sync_group_type="main",
+                groups_per_node=2,
+                chain_type="within",
+                chains_per_participant=1,
+                chains_per_experiment=None,
+                recruit_mode="n_participants",
+                target_n_participants=1,
+            ),
+            "belongs to one group",
+        ),
     ],
 )
 def test_groups_per_node_goes_with_sync_groups(kwargs, message):
     with pytest.raises(ValueError, match=message):
         chain_trial_maker(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_a_revisiting_group_does_not_answer_a_node_twice(db_session, participant):
+    exp = get_experiment()
+    maker = chain_trial_maker(
+        sync_group_type="main",
+        groups_per_node=2,
+        max_trials_per_participant=10,
+        allow_revisiting_networks_in_across_chains=True,
+    )
+    network = create_chain_network(maker, exp)
+    initialize_trial_maker_state(maker, participant)
+    add_trial(GrowthQueryTrial, network.head, participant).sync_group_id = 1
+    db.session.flush()
+
+    assert maker.find_chains(participant, exp) == []
 
 
 def _locked_elsewhere(node):
