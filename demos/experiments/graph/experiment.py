@@ -3,7 +3,6 @@ from collections import Counter
 from typing import List
 
 import numpy as np
-from markupsafe import Markup
 from scipy import stats
 
 import psynet.experiment
@@ -19,14 +18,12 @@ from psynet.trial.graph import (
     GraphChainTrialMaker,
     lattice,
 )
-from psynet.utils import get_logger
-
-logger = get_logger()
-
 
 COLOR_OPTIONS = ["red", "green", "blue"]
 NECKLACE_LENGTH = 9
+GRID_SIZE = 3
 N_POPULATIONS = 2
+N_GENERATIONS = 3
 
 
 class NecklaceCircle(Circle):
@@ -49,7 +46,7 @@ class NecklaceCircle(Circle):
         The circle's radius.
 
     **kwargs
-        Additional parameters passed to :class:`~psynet.graphic.GraphicObject`.
+        Additional parameters passed to :class:`~psynet.graphics.GraphicObject`.
     """
 
     def __init__(
@@ -162,6 +159,11 @@ class NecklaceInteractivePage(ModularPage):
         return chosen_state
 
 
+def random_necklace():
+    """Return a necklace with a random color on each bead."""
+    return [random.randrange(len(COLOR_OPTIONS)) for _ in range(NECKLACE_LENGTH)]
+
+
 def necklace(necklace_id, x, y, coloring, interactive=False):
     """Return a row of circles, one per bead, colored by ``coloring``."""
     return [
@@ -192,7 +194,7 @@ class CustomTrial(GraphChainTrial):
         page_2 = NecklaceInteractivePage(
             label="reproduce",
             prompt="Recolor the present necklace like the necklace you just chose.",
-            necklace_state=CustomNode.generate_class_seed(),
+            necklace_state=random_necklace(),
         )
 
         return [page_1, page_2]
@@ -201,9 +203,7 @@ class CustomTrial(GraphChainTrial):
 class CustomNode(GraphChainNode):
     @staticmethod
     def generate_class_seed(vertex=None):
-        return [
-            random.randint(0, len(COLOR_OPTIONS) - 1) for i in range(NECKLACE_LENGTH)
-        ]
+        return random_necklace()
 
     def summarize_trials(self, trials: list, experiment, participant):
         answers = np.array([trial.answer["reproduce"] for trial in trials])
@@ -227,31 +227,9 @@ class Exp(psynet.experiment.Experiment):
     timeline = Timeline(
         MainConsent(),
         InfoPage(
-            Markup(
-                """
-            <p>
-            This experiment implements a simple task on a square lattice.
-            This is done by specifying an approppriate dictionary of edges and vertices which in
-            turn is passed to <code>GraphChainTrialMaker</code> through <code>network_structure</code>.
-            The dictionary should take the following form:
-            </p>
-            <code>
-            {
-                "vertices": [1,2],
-                "edges": [{"origin": 1, "target": 2}]
-            }
-            </code>
-        """
-            ),
-            time_estimate=10,
-        ),
-        InfoPage(
-            Markup(
-                """
-            The task itself consists of choosing a stimulus from one of your neighbours
-            on the lattice and replicating it.
-        """
-            ),
+            "In each trial you will see a few necklaces of colored beads. "
+            "Choose the one you like most, then recolor another necklace to "
+            "match it.",
             time_estimate=5,
         ),
         InfoPage("Let's begin!", time_estimate=3),
@@ -260,11 +238,10 @@ class Exp(psynet.experiment.Experiment):
             trial_class=CustomTrial,
             node_class=CustomNode,
             # Independent copies of the grid; each participant stays in one.
-            network_structure=[grid(3)] * N_POPULATIONS,
-            chain_type="across",
-            n_generations=3,
-            expected_trials_per_participant=3,
-            max_trials_per_participant=3,
+            network_structure=[grid(GRID_SIZE)] * N_POPULATIONS,
+            n_generations=N_GENERATIONS,
+            expected_trials_per_participant=GRID_SIZE,
+            max_trials_per_participant=GRID_SIZE,
             chains_per_participant=None,
             trials_per_node=1,
             chain_order="balanced",
@@ -273,12 +250,16 @@ class Exp(psynet.experiment.Experiment):
             recruit_mode="n_trials",
             target_n_participants=None,
             max_trials_per_block=1,
-            choose_participant_group=lambda participant: f"col_{participant.id % 3}",
+            # Each participant takes one column of the grid, a vertex from
+            # each row, which max_trials_per_block=1 keeps to one per row.
+            choose_participant_group=lambda participant: (
+                f"col_{participant.id % GRID_SIZE}"
+            ),
         ),
         InfoPage("You finished the experiment!", time_estimate=0),
     )
 
-    test_n_bots = 9 * N_POPULATIONS
+    test_n_bots = GRID_SIZE**2 * N_POPULATIONS
 
     def test_check_bots(self, bots: List[Bot]):
         super().test_check_bots(bots)
@@ -286,12 +267,14 @@ class Exp(psynet.experiment.Experiment):
             trial.node.population for trial in CustomTrial.query.filter_by(failed=False)
         )
         # Every chain of every population took a trial at each generation.
-        assert populations == {p: 9 * 3 for p in range(N_POPULATIONS)}
+        assert populations == {
+            p: GRID_SIZE**2 * N_GENERATIONS for p in range(N_POPULATIONS)
+        }
 
     def test_check_bot(self, bot: Bot, **kwargs):
-        assert len(bot.alive_trials) == 3
+        assert len(bot.alive_trials) == GRID_SIZE
 
-        expected_group = f"col_{bot.id % 3}"
+        expected_group = f"col_{bot.id % GRID_SIZE}"
         assert bot.module_states["graph_demo"][-1].participant_group == expected_group
         for trial in bot.alive_trials:
             assert trial.participant_group == expected_group

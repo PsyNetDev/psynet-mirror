@@ -1,18 +1,31 @@
-# README
+# A network that changes on a schedule
 
-A `GraphChainTrialMaker` whose network changes on a fixed schedule. It starts
-as a 2 × 2 grid, gains a third row at generation 2 and loses its top-left
-corner at generation 3. Each participant sees the numbers of one vertex and
-its neighbours and enters their average.
+A `GraphChainTrialMaker` whose network starts as a 2 × 2 grid, gains a third
+row at generation 2 and loses its top-left corner at generation 3. It is the
+smallest graph chain demo to start from.
 
-The trial maker overrides `plan_generation`, which PsyNet calls once per
-generation before that generation's first node is created. The bot checks show
-what the changes mean:
+## What participants do
 
-- the new row starts at generation 2 from the row above, and its vertices
-  only see each other from generation 3;
-- the removed corner takes no trials at generation 3, but its last trials
-  still feed its neighbours' generation 3 nodes.
+Each participant sees the numbers of one vertex and its neighbours and
+enters their average.
+
+## What it shows
+
+- `plan_generation`, which PsyNet calls once per generation before that
+  generation's first node is created, returning a fixed schedule of changes.
+- `wait_for_previous_generation=False`, because the changes don't depend on
+  the answers, so each vertex starts a generation as soon as its neighbours
+  are ready.
+- What the changes mean, in the bot checks: the new row starts at
+  generation 2 from the row above, and its vertices see each other from
+  generation 3; the removed corner takes no trials at generation 3, but its
+  last answers still feed its neighbours' generation 3 nodes.
+
+## Data you get
+
+The node and trial tables, and the `GraphChainVertex`, `GraphChainEdge` and
+`GraphChainGeneration` tables, from which you can rebuild the grid at each
+generation.
 
 ## Usage
 

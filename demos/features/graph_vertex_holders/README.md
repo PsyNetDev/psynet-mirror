@@ -1,15 +1,28 @@
-# README
+# The same people throughout
 
-A graph chain run with the same people throughout, using
-`HeldGraphChainTrialMaker`. Groups of three each get their own copy of a four-person
-ring, and each member holds one vertex for the whole game. Every round, each
-member sees their own last estimate and their neighbours', and gives a new
-one. Once the whole group has answered, every vertex grows at once.
+The smallest `HeldGraphChainTrialMaker` demo: groups of three each get their
+own copy of a four-person ring, and each member holds one vertex for the
+whole game.
 
-The fourth vertex has nobody on it, so every round its node has no
-responses. `EstimateNode.content_without_responses` says what happens then:
-an estimate is a state, so the vertex keeps it, and its neighbours keep
-seeing it. The node is marked `output_without_responses`.
+## What participants do
+
+Every round, each member sees their own last estimate and their neighbours',
+and gives a new one. Once the whole group has answered, the next round
+starts.
+
+## What it shows
+
+- Rounds with the same people throughout: every vertex grows at once when
+  the group finishes a round.
+- `content_without_responses`: the fourth vertex has nobody on it, so every
+  round its node has no responses. An estimate is a state, so the vertex
+  keeps it, and its neighbours keep seeing it.
+
+## Data you get
+
+The node and trial tables, with the group that played each trial in
+`sync_group_id`, and nodes nobody answered marked `output_without_responses`.
+Each group's population is in the `GraphChainPopulation` table.
 
 ## Usage
 

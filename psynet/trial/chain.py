@@ -1324,7 +1324,7 @@ class ChainTrial(Trial):
     def on_finalized(self):
         super().on_finalized()
         self.node.update_status()
-        if self.trial_maker:
+        if self.trial_maker and self.trial_maker.grows_when_ready:
             # This is a latency fast path. The scheduled growth poller is still
             # responsible for eventual growth correctness if this callback is
             # missed or races with other work.
@@ -3003,6 +3003,11 @@ class ChainTrialMaker(NetworkTrialMaker):
     #: ``False`` where nodes are made from one participant's trials, for
     #: example because the next node reads ``parent.trial``.
     _supports_sync_groups = True
+    #: Whether PsyNet grows networks as soon as they are ready, from the
+    #: growth poller and when a trial is finalized. Set it to ``False`` in a
+    #: trial maker that grows its networks itself, for example at the end of
+    #: a round.
+    grows_when_ready = True
 
     @property
     def _counts_groups(self):
@@ -3489,6 +3494,8 @@ class ChainTrialMaker(NetworkTrialMaker):
             network_cls = self.network_class
         if node_cls is None:
             node_cls = self.node_class
+        if not self.grows_when_ready:
+            return false()
         return and_(
             network_cls.failed.is_(False),
             network_cls.full.is_(False),
@@ -3573,6 +3580,16 @@ class ChainTrialMaker(NetworkTrialMaker):
         if ready:
             db.session.refresh(network)
         return ready
+
+    def _fail_after_grow_error(self, network):
+        """Fail what made ``network`` ready to grow, after growing it raised, so that it isn't grown again."""
+        if network.head is None:
+            return
+        if network.head.is_start_node:
+            for trial in network.head.all_trials:
+                trial.fail()
+        else:
+            network.head.fail()
 
     def _grow_after_finalized(self, node):
         """Grow the networks that a trial finalized at ``node`` may have made ready."""

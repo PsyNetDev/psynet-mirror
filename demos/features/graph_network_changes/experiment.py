@@ -119,7 +119,7 @@ class Exp(psynet.experiment.Experiment):
 
         trial_vertices = defaultdict(list)
         for trial in AverageTrial.query.filter_by(failed=False).all():
-            trial_vertices[trial.node.degree].append(trial.node.vertex_id)
+            trial_vertices[trial.node.generation].append(trial.node.vertex_id)
         assert {g: sorted(v) for g, v in trial_vertices.items()} == (
             EXPECTED_TRIAL_VERTICES
         )
@@ -129,12 +129,13 @@ class Exp(psynet.experiment.Experiment):
         nodes = AverageNode.query.filter_by(trial_maker_id="growing_grid").all()
         for node in nodes:
             assert list(node.incoming_contents) == node.incoming_vertex_ids, (
-                node.degree,
+                node.generation,
                 node.vertex_id,
             )
 
         sources = {
-            (node.vertex_id, node.degree): node.incoming_vertex_ids for node in nodes
+            (node.vertex_id, node.generation): node.incoming_vertex_ids
+            for node in nodes
         }
         # The new row starts from the row above; its edges from each other
         # apply from the next generation.

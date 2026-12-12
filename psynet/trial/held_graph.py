@@ -15,11 +15,10 @@ for a newcomer. See :mod:`psynet.trial.graph` for the network structure
 tables that both trial makers share.
 """
 
-from contextvars import ContextVar
 from typing import Callable, Literal, Optional, Sequence, Type, Union
 
 from dallinger import db
-from sqlalchemy import false, func, select
+from sqlalchemy import func, select
 
 from ..db import forbid_commits, is_transient_transaction_error
 from ..sync import (
@@ -34,7 +33,6 @@ from ..utils import (
     get_logger,
 )
 from .graph import (
-    GraphChainGeneration,
     GraphChainNode,
     GraphChainPopulation,
     GraphChainTrial,
@@ -46,13 +44,7 @@ from .main import TrialNode, _record_sync_group
 logger = get_logger()
 
 
-#: Whether a held round is ending, so that ``plan_generation`` can read the
-#: outputs of vertices that nobody answered.
-_round_ending = ContextVar("held_graph_round_ending", default=False)
-
-
 def _live_game_refusal(trial_maker_id, trial_class):
-    """Return the error for a trial class that plays a live game with vertex holders."""
     return TypeError(
         f"Trial maker {trial_maker_id!r}: {trial_class.__name__} plays a live "
         "game, which would let the vertices held by its players influence "
@@ -231,28 +223,14 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
     def create_networks_across(self, experiment):
         """Do nothing: each group's population is created when the group arrives."""
 
-    grows_from_poller = False
+    # A population grows when its group finishes a round.
+    grows_when_ready = False
 
-    def prepare_to_grow(self, experiment):
-        """Do nothing: each round is planned when the group finishes the previous one."""
-
-    def network_ready_to_grow_condition(self, network_cls=None, node_cls=None):
-        """Never grow from the poller: a population grows when its group finishes a round."""
-        return false()
-
-    def get_networks_ready_to_grow(self, network_ids=None):
-        """Return no networks: a population grows when its group finishes a round."""
-        return []
-
-    def _grow_after_finalized(self, node):
-        """Do nothing: a population grows when its group finishes a round."""
-
-    def _node_output(self, node, experiment, participant):
-        return node.create_seed(experiment, participant, with_holders=True)
+    def _check_live_game(self, trial_class):
+        raise _live_game_refusal(self.id, trial_class)
 
     def _store_output(self, node, experiment):
-        """Store the node's output whatever its trials: a round ends with the answers it has."""
-        node.create_seed(experiment, None, with_holders=True)
+        """Do nothing: outputs are stored when the round ends, with the answers it has."""
 
     def _try_to_prepare_trial_group(self, group, participants):
         """End the group's last round and start its next one."""
@@ -441,13 +419,6 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             member.current_trial, member.trial_status = None, "exit"
         return staying, retired
 
-    def _unfinished_vertices(self, generation, population, nodes):
-        # When a round ends, its vertices have finished even if nobody
-        # answered them, because they pass on content_without_responses.
-        if _round_ending.get():
-            return []
-        return super()._unfinished_vertices(generation, population, nodes)
-
     def _last_round(self, group):
         return (
             SyncGroupRound.query.filter_by(
@@ -492,54 +463,38 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         A vertex stays while any member of ``kept_ids`` held it last round.
         """
         generation = population.generation + 1
-        ending = _round_ending.set(True)
+        # The round's chains, whose heads took trials. A vertex the plan
+        # removes still grows its final node.
+        playing = [
+            network
+            for network in self.network_class.query.filter_by(
+                trial_maker_id=self.id, population=population.number, failed=False
+            ).order_by(self.network_class.head_id)
+            if network.head.degree == generation - 1
+            and network.target_n_nodes >= generation
+        ]
+        # Every vertex passes on an output, content_without_responses if
+        # nobody answered it. In node ID order, as in _store_outputs.
+        for network in playing:
+            network.head.create_seed(experiment, None, with_holders=True)
         hook, hook_generation = "score_generation", generation - 1
         try:
             if self.scores_generations:
                 self._score_generation(experiment, population, generation - 1)
             hook, hook_generation = "plan_generation", generation
             if generation < self.n_generations:
-                change = self.plan_generation(experiment, population, generation) or {}
-                self._apply_network_structure_change(
-                    population.number, generation, change
-                )
+                # A vertex leaves with the last of its members. The plan sees
+                # the network as it was, so it may remove the vertex itself.
+                leavers = set(previous.values()) - {
+                    v for pid, v in previous.items() if pid in kept_ids
+                }
+                self._plan_generation(experiment, population, generation, leavers)
         except Exception as err:
             if is_transient_transaction_error(err):
                 raise
             raise _PlanFailed(hook_generation, hook) from err
-        finally:
-            _round_ending.reset(ending)
-        if generation < self.n_generations:
-            # A vertex leaves with the last of its members. The plan saw the
-            # network as it was, so it may already have removed the vertex.
-            leavers = sorted(
-                set(previous.values())
-                - {v for pid, v in previous.items() if pid in kept_ids}
-                - set(change.get("remove_vertices", []))
-            )
-            self._apply_network_structure_change(
-                population.number, generation, {"remove_vertices": leavers}
-            )
-            if leavers:
-                change = {
-                    **change,
-                    "remove_vertices": leavers
-                    + list(change.get("remove_vertices", [])),
-                }
-            db.session.add(
-                GraphChainGeneration(
-                    trial_maker_id=self.id,
-                    population=population.number,
-                    generation=generation,
-                    change=change,
-                )
-            )
-        for network in self.network_class.query.filter_by(
-            trial_maker_id=self.id, population=population.number, failed=False
-        ):
-            head = network.head
-            if head.degree == generation - 1 and network.target_n_nodes >= generation:
-                self.grow_network(network, experiment, check_readiness=False)
+        for network in playing:
+            self.grow_network(network, experiment, check_readiness=False)
         for vertex in self._vertices_without_networks().filter(
             GraphChainVertex.population == population.number,
             GraphChainVertex.first_generation == generation,

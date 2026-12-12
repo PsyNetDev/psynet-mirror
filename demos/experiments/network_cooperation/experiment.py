@@ -101,7 +101,7 @@ class ChoiceTrial(GraphChainTrial):
 
     def show_trial(self, experiment, participant):
         me = self.node.vertex_id
-        round_ = self.node.degree
+        round_ = self.node.generation
         # A player who left still passes on their last action, but is gone.
         players = self.trial_maker.get_nodes(round_, self.node.population)
         neighbours = {
@@ -147,7 +147,7 @@ class ChoiceTrial(GraphChainTrial):
 
     def last_round_summary(self):
         """Say what the participant chose last round and how many points it earned."""
-        if self.node.degree == 0:
+        if self.node.generation == 0:
             return ""
         verb = "cooperated" if self.own_content["cooperate"] else "didn't cooperate"
         return (

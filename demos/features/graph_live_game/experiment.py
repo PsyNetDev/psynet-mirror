@@ -140,7 +140,7 @@ class Exp(psynet.experiment.Experiment):
         for trial in EstimateTrial.query.filter_by(failed=False):
             teams.setdefault(trial.node, set()).add(trial.sync_group_id)
         # Each node that takes answers was answered by one whole team.
-        assert sorted((n.degree, n.vertex_id) for n in teams) == [
+        assert sorted((n.generation, n.vertex_id) for n in teams) == [
             (g, v) for g in range(N_GENERATIONS) for v in NETWORK["vertices"]
         ]
         assert all(len(team) == 1 for team in teams.values())

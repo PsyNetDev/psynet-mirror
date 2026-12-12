@@ -1,27 +1,37 @@
-# README
+# Cooperation when people choose their partners
 
-Cooperation when people choose their partners, one of the example studies
-on the social transmission networks design page. Groups of four play
-several rounds with the same people (`HeldGraphChainTrialMaker`), each member holding
-one vertex of a ring.
+One of the example studies on the
+[social transmission networks](https://psynetdev.gitlab.io/PsyNet/design/transmission_networks.html)
+design page. Groups of four play several rounds with the same people, each
+member holding one vertex of a ring.
+
+## What participants do
 
 Each round, a member sees how many points they earned last round and what
-their neighbours chose, then chooses whether to cooperate: cooperating
-costs them 50 points for each neighbour and gives each neighbour 100.
-Groups alternate between two conditions. In the "fixed" condition the
-network stays a ring. In the "changing" condition, a second page lets
-members cut links and ask for new ones. A cut takes effect on its own, and
-a new link needs both people to ask for it.
+their neighbours chose, then chooses whether to cooperate: cooperating costs
+them 50 points for each neighbour and gives each neighbour 100. Groups
+alternate between two conditions. In the "fixed" condition the network stays
+a ring. In the "changing" condition, a second page lets members cut links and
+ask for new ones. A cut takes effect on its own, and a new link needs both
+people to ask for it.
 
-The rewiring happens in `RewiringTrialMaker.plan_generation`, which reads
-the last round's choices with `get_outputs` and returns the next round's
-network change. Because the change depends on everyone's answers, the
-group moves from round to round together.
+## What it shows
 
-Among the bots, one always free rides, and the others cooperate when at
-least half their neighbours did, cut links to defectors and ask to link
-with everyone else. `test_check_bots` checks that the "fixed" networks stay
-rings and that the "changing" ones cut the free rider off.
+- `HeldGraphChainTrialMaker`, with groups alternating between conditions
+  through a `network_structure` function.
+- `score_generation`, which computes each member's points from a whole round
+  once, and stores them as the nodes' scores for the next round to show.
+- An adaptive network: `RewiringTrialMaker.plan_generation` reads the last
+  round's choices with `get_outputs` and returns the next round's network.
+- Bots with a strategy: one always free rides, and `test_check_bots` checks
+  that the "changing" networks cut it off.
+
+## Data you get
+
+The node and trial tables, with each node's choice, its `score` (the
+member's points) and the group that played it, the `GraphChainPopulation`
+table with each group's condition as its label, and the
+`GraphChainGeneration` table with each round's rewiring.
 
 ## Usage
 

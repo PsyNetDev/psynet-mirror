@@ -8,7 +8,7 @@ from sqlalchemy.exc import OperationalError
 
 from psynet.dashboard.graph_chain import graph_chain_dashboard_data
 from psynet.error import ErrorRecord
-from psynet.experiment import Experiment, get_experiment
+from psynet.experiment import get_experiment
 from psynet.live_game import LiveGame, LiveGamePage, PlayLiveGame
 from psynet.participant import Participant
 from psynet.perf_test.measure import busy_early_finish_stats
@@ -1936,7 +1936,7 @@ def test_graph_growth_error_fails_a_network_whose_head_has_an_output(
     add_trial(GrowthQueryGraphTrial, network.head, participant)
     network.head.create_seed(exp, None)
 
-    Experiment._fail_grown_network(network)
+    trial_maker._fail_after_grow_error(network)
 
     assert network.failed
     assert network not in trial_maker.get_networks_ready_to_grow()
@@ -2666,12 +2666,21 @@ def test_vertex_holders_rounds(db_session):
     node = held_node
 
     assert play([a, b, c], timed_out=[b]) == {a: 0, b: 1, c: 2}
+    # A round's outputs wait for the round to end, even when asked for.
+    with pytest.raises(RuntimeError, match="haven't finished"):
+        trial_maker.get_outputs(0)
+    assert not node(0, 0).has_output
     assert play([a, b, c]) == {a: 0, b: 1, c: 2}
     # b's time-out counts as no response, so vertex 1 kept its content.
     assert node(0, 1).output_without_responses
     assert node(1, 1).own_content == "kept"
     assert node(1, 0).own_content == a.id
     assert node(1, 0).population_label == "population 0"
+    assert {n.vertex_id for n in HeldGraphNode.query.filter_by(generation=1)} == {
+        0,
+        1,
+        2,
+    }
     # The plan for each round sees what the round before produced.
     assert trial_maker.outputs_seen[1] == {0: a.id, 1: "kept", 2: c.id}
     # The dashboard shows who holds each vertex, and that answered vertices

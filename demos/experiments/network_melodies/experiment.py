@@ -217,11 +217,11 @@ class Exp(psynet.experiment.Experiment):
                 *trial.node.incoming_vertex_ids,
             ]
         for node in nodes:
-            if node.degree < N_GENERATIONS:
+            if node.generation < N_GENERATIONS:
                 assert trials[node.id] == 1
             # Ring villages hear two others; fully connected ones hear three.
             expected = 2 if populations[node.population] == "ring" else 3
             assert len(node.incoming_contents) == expected
-            if node.degree > 0:
+            if node.generation > 0:
                 (trial,) = node.parent.viable_trials
                 assert node.own_content == trial.answer["melody"]

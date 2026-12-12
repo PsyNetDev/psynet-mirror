@@ -46,6 +46,7 @@ from sqlalchemy import (
     or_,
     select,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import aliased
 
 from ..data import SQLBase, SQLMixin, register_table
@@ -402,6 +403,21 @@ def _vertex_exists_at(generation):
     )
 
 
+def _vertex_takes_trials_at(generation):
+    """SQL condition for vertices whose node at ``generation`` takes trials.
+
+    A vertex removed at ``generation`` still has a node there, its final
+    node, which takes none.
+    """
+    return and_(
+        GraphChainVertex.first_generation <= generation,
+        or_(
+            GraphChainVertex.last_generation.is_(None),
+            GraphChainVertex.last_generation > generation,
+        ),
+    )
+
+
 def _same_vertex(network, trial_maker_id, population, vertex_id):
     """SQL condition for ``network`` being the chain of one vertex of one population."""
     return and_(
@@ -637,7 +653,6 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         degree: int,
         network,
         experiment,
-        propagate_failure: bool,
         vertex_id: int,
         participant=None,
         participant_group=None,
@@ -651,14 +666,21 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
             degree=degree,
             network=network,
             experiment=experiment,
-            propagate_failure=propagate_failure,
+            # Graph chains mark the nodes made from a failed trial instead.
+            propagate_failure=False,
             participant=participant,
             participant_group=participant_group,
             block=block,
         )
 
+    @hybrid_property
+    def generation(self) -> int:
+        """The node's generation: its position along the chain, the same as ``degree``."""
+        return self.degree
+
     @staticmethod
     def generate_class_seed(vertex=None):
+        """Return the starting content of ``vertex``, the vertex ID; node classes must override it."""
         raise NotImplementedError
 
     def create_definition_from_seed(self, seed, experiment, participant):
@@ -992,7 +1014,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
         sync_group_newcomer_max_wait: Optional[float] = None,
     ):
         if chain_type == "within":
-            raise NotImplementedError  # UNCLEAR TO ME HOW TO UNITE THE ON-DEMAND CREATION OF WITHIN CHAINS AND THE PRE-DFINED GRAPH NETWORK STRUCTURE
+            raise ValueError(
+                f"Trial maker {id_!r}: graph chains run across participants, so "
+                'chain_type must be "across".'
+            )
         if max_nodes_per_chain is not None:
             if n_generations is not None:
                 raise ValueError(
@@ -1174,7 +1199,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 degree=0,
                 network=None,
                 experiment=experiment,
-                propagate_failure=self.propagate_failure,
                 vertex_id=vertex_id,
                 participant=None,
                 block=blocks.get(vertex_id, None),
@@ -1238,15 +1262,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
                     first_generation=0,
                 )
             )
-
-    def get_incoming_vertex_ids(self, target, network_structure):
-        edges = network_structure["edges"]
-        return sorted(e["origin"] for e in edges if e["target"] == target)
-
-    def get_outgoing_vertex_ids(self, source, network_structure):
-        edges = network_structure["edges"]
-        outgoing_vertex_ids = [e["target"] for e in edges if e["origin"] == source]
-        return outgoing_vertex_ids
 
     def get_network_structure(
         self, generation: int, population: Optional[int] = None
@@ -1350,10 +1365,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 GraphChainNetwork.failed.is_(False),
                 self.node_class.degree == generation,
                 self.node_class.failed.is_(False),
-                or_(
-                    GraphChainVertex.last_generation.is_(None),
-                    GraphChainVertex.last_generation > generation,
-                ),
+                _vertex_takes_trials_at(generation),
             )
             .all()
         )
@@ -1800,11 +1812,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             .where(
                 GraphChainVertex.trial_maker_id == self.id,
                 GraphChainVertex.population == population,
-                GraphChainVertex.first_generation <= generation,
-                or_(
-                    GraphChainVertex.last_generation.is_(None),
-                    GraphChainVertex.last_generation > generation,
-                ),
+                _vertex_takes_trials_at(generation),
                 or_(network.id.is_(None), network.failed.is_(False)),
             )
         )
@@ -1824,9 +1832,22 @@ class GraphChainTrialMaker(ChainTrialMaker):
         )
         return not db.session.scalar(select(waiting.exists()))
 
-    def _plan_generation(self, experiment, population, generation):
+    def _plan_generation(self, experiment, population, generation, leavers=()):
+        """Apply and record the change that :meth:`plan_generation` returns for ``generation``.
+
+        ``leavers`` are vertices that leave the network at ``generation``
+        whatever the plan, because their holders left, and are recorded
+        with the plan's removals.
+        """
         change = self.plan_generation(experiment, population, generation) or {}
         self._apply_network_structure_change(population.number, generation, change)
+        removed = list(change.get("remove_vertices", []))
+        leavers = sorted(set(leavers) - set(removed))
+        if leavers:
+            self._apply_network_structure_change(
+                population.number, generation, {"remove_vertices": leavers}
+            )
+            change = {**change, "remove_vertices": leavers + removed}
         db.session.add(
             GraphChainGeneration(
                 trial_maker_id=self.id,
@@ -2024,7 +2045,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
             degree=generation,
             network=None,
             experiment=experiment,
-            propagate_failure=self.propagate_failure,
             vertex_id=vertex.vertex_id,
             participant=None,
             block=vertex.block,
@@ -2037,11 +2057,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         self.create_graph_network(
             experiment,
             start_node,
-            target_n_nodes=(
-                self.n_generations
-                if vertex.last_generation is None
-                else vertex.last_generation
-            ),
+            target_n_nodes=self._last_generation(vertex),
         )
         logger.info(
             "Trial maker %r started vertex %i of population %i at generation %i.",
@@ -2054,13 +2070,23 @@ class GraphChainTrialMaker(ChainTrialMaker):
     def _n_answers_still_required(self):
         n_answers = super()._n_answers_still_required()
         for vertex in self._vertices_without_networks():
-            last = (
-                self.n_generations
-                if vertex.last_generation is None
-                else vertex.last_generation
-            )
-            n_answers += max(0, last - vertex.first_generation) * self.answers_per_node
+            n_generations = self._last_generation(vertex) - vertex.first_generation
+            n_answers += max(0, n_generations) * self.answers_per_node
         return n_answers
+
+    def _last_generation(self, vertex):
+        """Return the generation of ``vertex``'s final node, which takes no trials."""
+        if vertex.last_generation is None:
+            return self.n_generations
+        return vertex.last_generation
+
+    def _fail_after_grow_error(self, network):
+        if network.head is not None and network.head.has_output:
+            # The output stays when its trials fail, so the network would
+            # only be grown, and fail, again.
+            network.fail(reason="grow_error")
+        else:
+            super()._fail_after_grow_error(network)
 
     def _grow_after_finalized(self, node):
         """Grow the networks that a newly finalized node has made ready."""
@@ -2126,7 +2152,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 head.degree + 1,
                 network,
                 experiment,
-                self.propagate_failure,
                 network.vertex_id,
                 participant=participant,
                 block=network.block,
@@ -2185,7 +2210,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         for head in db.session.scalars(query).all():
             Experiment._run_batch_item(
                 partial(self._store_output, head, experiment),
-                fail=partial(Experiment._fail_grown_network, head.network),
+                fail=partial(self._fail_after_grow_error, head.network),
                 network=head.network,
             )
 
@@ -2356,11 +2381,14 @@ class GraphChainTrialMaker(ChainTrialMaker):
             v: self.node_class.generate_class_seed(v)
             for v in network_structure["vertices"]
         }
+        incoming = {v: [] for v in network_structure["vertices"]}
+        for edge in network_structure["edges"]:
+            incoming[edge["target"]].append(edge["origin"])
         return {
             v: [{"vertex_id": v, "content": contents[v], "is_center": True}]
             + [
                 {"vertex_id": u, "content": contents[u], "is_center": False}
-                for u in self.get_incoming_vertex_ids(v, network_structure)
+                for u in sorted(incoming[v])
             ]
             for v in network_structure["vertices"]
         }

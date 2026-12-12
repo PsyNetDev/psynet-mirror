@@ -2695,6 +2695,9 @@ class TrialMaker(Module):
     def n_viable_participants(self):
         return
 
+    def _check_live_game(self, trial_class):
+        """Raise an error if this trial maker can't run ``trial_class``, whose trials play a live game."""
+
     def prepare_trial(self, experiment, participant):
         """
         Prepares and returns a trial to administer the participant.
