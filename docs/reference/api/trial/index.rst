@@ -15,6 +15,7 @@ Trial
    gibbs
    audio_gibbs
    graph
+   held_graph
    imitation_chain
    main
    media_gibbs

@@ -817,3 +817,35 @@ def test_handle_error_async_job(db_session, launched_experiment, trial):
     error_record = ErrorRecord.query.one()
     assert error_record.async_job_id == job.id
     assert error_record.trial_id == trial.id
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("static")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_bot_tests_fail_and_stop_when_the_experiment_records_an_error(
+    db_session, monkeypatch
+):
+    from psynet import error
+
+    monkeypatch.setattr(error, "_RECORDED_ERROR_POLL_SECONDS", 0.05)
+    db.session.add(ErrorRecord(ValueError("From an earlier run.")))
+    db.session.commit()
+    with pytest.raises(error.ExperimentRecordedErrors, match="During the run"):
+        with error.fail_on_recorded_errors():
+            db.session.add(ErrorRecord(ValueError("During the run.")))
+            db.session.commit()
+            assert _wait_for(error.recorded_error_seen.is_set)
+            raise RuntimeError("A bot stopped early.")
+    with error.fail_on_recorded_errors(allow_errors=True):
+        db.session.add(ErrorRecord(ValueError("Recorded on purpose.")))
+        db.session.commit()
+
+
+def _wait_for(condition, timeout=5):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True

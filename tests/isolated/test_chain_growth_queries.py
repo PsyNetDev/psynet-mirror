@@ -28,9 +28,9 @@ from psynet.trial.graph import (
     GraphChainTrial,
     GraphChainTrialMaker,
     GraphChainVertex,
-    HeldGraphChainTrialMaker,
     undirected_edges,
 )
+from psynet.trial.held_graph import HeldGraphChainTrialMaker
 from psynet.trial.main import TrialNode
 from psynet.trial.static import StaticNetwork, StaticNode, StaticTrial, StaticTrialMaker
 
@@ -411,16 +411,44 @@ def test_a_sync_group_takes_one_place_on_a_node(db_session, participant):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-def test_a_chain_grows_once_every_group_has_answered(db_session, participant):
+def test_a_chain_grows_once_every_group_has_answered(
+    db_session, participant, monkeypatch
+):
     trial_maker = chain_trial_maker(sync_group_type="main", groups_per_node=2)
+    monkeypatch.setattr("psynet.experiment.get_trial_maker", lambda _: trial_maker)
     network = create_chain_network(trial_maker, get_experiment())
+    head = network.head
     for group_id in (1, 2):
         assert not trial_maker.network_is_ready_to_grow(network)
+        assert not head.reached_target_n_trials
         for _ in range(2):
-            add_trial(
-                GrowthQueryTrial, network.head, participant
-            ).sync_group_id = group_id
+            add_trial(GrowthQueryTrial, head, participant).sync_group_id = group_id
+        # The chain's remaining answers count groups, not trials.
+        assert network.n_trials_still_required == network.target_n_trials - group_id
+    assert head.reached_target_n_trials
     assert trial_maker.network_is_ready_to_grow(network)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_growth_sees_trials_finalized_by_another_transaction(db_session, participant):
+    trial_maker = chain_trial_maker()
+    network = create_chain_network(trial_maker, get_experiment())
+    head = network.head
+    trial = add_trial(GrowthQueryTrial, head, participant, finalized=False)
+    trial.complete = True
+    assert head.completed_and_processed_trials == []
+    # As another transaction would, leaving the session's copy stale.
+    table = GrowthQueryTrial.__table__
+    db.session.execute(
+        table.update().where(table.c.id == trial.id).values(finalized=True)
+    )
+    assert head.completed_and_processed_trials == []
+
+    head._reload_trials()
+    assert head.completed_and_processed_trials == [trial]
 
 
 @pytest.mark.parametrize(
@@ -1608,10 +1636,11 @@ def test_n_trials_still_required_counts_completed_trials_in_open_networks(
 )
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_static_surplus_trials_do_not_offset_other_nodes_shortfall(
-    db_session, participant
+    db_session, participant, monkeypatch
 ):
     exp = get_experiment()
     trial_maker = static_trial_maker(target_trials_per_node=1)
+    monkeypatch.setattr("psynet.experiment.get_trial_maker", lambda _: trial_maker)
     surplus, empty, failed = [
         create_chain_network(trial_maker, exp, network_class=StaticNetwork)
         for _ in range(3)
@@ -2373,9 +2402,12 @@ def test_vertex_holders_newcomers_resume_after_everyone_retired(db_session):
     a, b, c = [new_participant() for _ in range(3)]
     group = holders_group([a, b])
 
+    group.accepts_top_ups = True
     assert play_round(trial_maker, group, [a, b]) == {a: 0, b: 1}
-    # Both retire with nobody to take over, so generation 1 waits.
+    # Both retire with nobody to take over, so generation 1 waits, and the
+    # empty group stays open for newcomers.
     assert play_round(trial_maker, group, [a, b]) == {}
+    assert group.n_active_participants == 0 and group.stays_open_while_empty
     group.add_participant(c)
     assert play_round(trial_maker, group, [c]) == {c: 0}
     assert c.current_trial.node.degree == 1
@@ -2403,6 +2435,26 @@ def test_vertex_holders_wait_for_async_post_trial(db_session):
     trial.async_post_trial_complete = trial.finalized = True
     assert play_round(trial_maker, group, [a, b, c]) == {a: 0, b: 1, c: 2}
     assert held_node(1, 1).own_content == b.id
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_vertex_holders_plan_error_fails_the_group(db_session):
+    trial_maker = held_trial_maker()
+    trial_maker.changes = {1: {"add_vertices": [0]}}
+    a, b, c = [new_participant() for _ in range(3)]
+    group = holders_group([a, b, c])
+    n_errors = ErrorRecord.query.count()
+
+    play_round(trial_maker, group, [a, b, c])
+    assert play_round(trial_maker, group, [a, b, c]) == {}
+
+    assert all(m.failed and m.trial_status == "exit" for m in [a, b, c])
+    assert not group.active
+    assert ErrorRecord.query.count() == n_errors + 1
+    assert not held_node(0, 0).has_output
 
 
 class AsyncDeployHeldNode(HeldGraphNode):
@@ -2454,6 +2506,7 @@ def test_vertex_holders_finish_when_no_vertex_is_left(db_session):
     assert play_round(trial_maker, group, [a, b, c, d]) == {}
     # The newcomer never held a vertex, but finishes rather than waiting.
     assert d.trial_status == "exit"
+    assert not group.waits_when_empty
 
 
 def test_vertex_holders_refuses_live_games():

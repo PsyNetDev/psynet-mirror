@@ -844,6 +844,43 @@ def test_grouper_does_not_join_a_group_without_active_members(
 @pytest.mark.parametrize(
     "experiment_directory", [path_to_test_experiment("consents")], indirect=True
 )
+def test_a_group_that_waits_when_empty_admits_a_newcomer_until_its_top_up_wait(
+    in_experiment_directory, db_session
+):
+    exp = get_experiment()
+    (member,), group = _sync_group_of(exp, db_session, 1, group_type="quorum")
+    group.accepts_top_ups = group.uses_admission_points = group.waits_when_empty = True
+    group.top_up_wait = 60
+    member.fail("left")
+    db_session.commit()
+    check_sync_groups()
+    db_session.refresh(group)
+    assert group.active
+    grouper = SimpleGrouper(
+        group_type="quorum",
+        initial_group_size=2,
+        max_group_size=None,
+        join_existing_groups=True,
+        use_admission_points=True,
+        target_group_size=2,
+        top_up_wait=60,
+    )
+    (newcomer,) = _working_participants(exp, 1)
+    grouper._join_existing_groups(newcomer)
+    # Nobody is left to reach an admission point, so the newcomer is admitted.
+    assert group.active_participants == [newcomer]
+
+    newcomer.fail("left")
+    group.below_quorum_since = timenow() - timedelta(seconds=61)
+    db_session.commit()
+    check_sync_groups()
+    db_session.refresh(group)
+    assert not group.active
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("consents")], indirect=True
+)
 def test_simultaneous_joins_do_not_overfill_a_group(
     in_experiment_directory, db_session
 ):
