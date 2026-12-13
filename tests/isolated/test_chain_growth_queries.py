@@ -478,10 +478,28 @@ def test_manual_growth_still_requires_answers(db_session, participant, graph):
         network = create_chain_network(maker, exp)
     maker.grows_when_ready = False
     assert not maker.grow_network(network, exp, check_readiness=False)
-    add_trial(maker.trial_class, network.head, participant)
+    start = network.head
+    add_trial(maker.trial_class, start, participant)
     assert not maker.get_networks_ready_to_grow()
     assert maker.grow_network(network, exp, check_readiness=False)
     assert network.head.degree == 1
+
+    # A second caller still sees the original head. Even if the new head
+    # already has an answer, the old growth request must not reuse it.
+    from sqlalchemy.orm.attributes import set_committed_value
+
+    current = network.head
+    add_trial(maker.trial_class, current, participant, answer=42)
+    maker.prepare_to_grow(exp)
+    set_committed_value(network, "head", start)
+    set_committed_value(network, "head_id", start.id)
+    assert not maker.grow_network(network, exp, check_readiness=False)
+    db.session.refresh(network)
+    assert network.head == current
+    assert maker.grow_network(network, exp, check_readiness=False)
+    assert network.full and network.head.parent == current
+    assert (network.head.own_content if graph else network.head.definition["x"]) == 42
+    assert sorted(n.degree for n in network.alive_nodes) == [0, 1, 2]
 
 
 @pytest.mark.parametrize(
@@ -550,8 +568,11 @@ def test_groups_per_node_goes_with_sync_groups(kwargs, message):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.parametrize("revisiting", [False, True])
+@pytest.mark.parametrize("all_failed", [False, True])
 @pytest.mark.usefixtures("in_experiment_directory")
-def test_a_group_does_not_answer_a_node_twice(db_session, participant, revisiting):
+def test_a_group_does_not_answer_a_node_twice(
+    db_session, participant, revisiting, all_failed
+):
     exp = get_experiment()
     maker = chain_trial_maker(
         sync_group_type="main",
@@ -574,14 +595,22 @@ def test_a_group_does_not_answer_a_node_twice(db_session, participant, revisitin
     db_session.add(group)
     for member in (participant, follower):
         group.add_participant(member)
-    # Only the follower's trial still counts for the group.
-    for member, failed in [(participant, True), (follower, False)]:
+    # Invalidating the last answer frees a place, not the team's history.
+    for member, failed in [(participant, True), (follower, all_failed)]:
         trial = add_trial(GrowthQueryTrial, network.head, member, failed=failed)
         trial.sync_group_id = group.id
     db.session.flush()
 
     # The group waits for the chain's next node.
     assert maker.find_chains(participant, exp) == "wait"
+    if all_failed:
+        head = network.head
+        for group_id in (group.id + 1, group.id + 2):
+            add_trial(
+                GrowthQueryTrial, head, new_participant()
+            ).sync_group_id = group_id
+        assert maker.grow_network(network, exp)
+        assert not head.answered_by_reduced_group
 
 
 def fail_trials_before(monkeypatch, obj, method_name, trials):
@@ -1222,6 +1251,26 @@ def finish_heads(trial_maker, participant, vertex_ids):
     networks = graph_networks(trial_maker)
     for vertex_id in vertex_ids:
         add_trial(GrowthQueryGraphTrial, networks[vertex_id].head, participant)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_growth_respects_custom_seed_bundle(db_session, participant):
+    class CustomMaker(GrowthQueryGraphTrialMaker):
+        def create_seed_bundle(self, head, experiment, participant):
+            bundle = super().create_seed_bundle(head, experiment, participant)
+            bundle[0]["content"] = "custom"
+            return bundle
+
+    maker = make_graph_trial_maker(ring(2), maker_class=CustomMaker)
+    maker.create_networks_across(get_experiment())
+    finish_heads(maker, participant, [0, 1])
+    network = graph_networks(maker)[0]
+    assert maker.call_grow_network(network, check_readiness=False)
+    assert network.head.own_content == "custom"
+    assert network.head.incoming_vertex_ids == [1]
 
 
 def poll_growth(trial_maker):
@@ -2908,8 +2957,11 @@ def test_held_round_advances_when_a_late_member_leaves_mid_trial(db_session, rep
 )
 @pytest.mark.usefixtures("in_experiment_directory")
 @pytest.mark.parametrize("earlier_barrier", [False, True])
+@pytest.mark.parametrize(
+    "at_release", ["unfinished", "processing", "finalized", "failed"]
+)
 def test_held_round_ignores_a_response_submitted_after_removal(
-    db_session, earlier_barrier
+    db_session, earlier_barrier, at_release
 ):
     maker = held_trial_maker(replace_leavers=True)
     a, b, c = [new_participant() for _ in range(3)]
@@ -2928,9 +2980,18 @@ def test_held_round_ignores_a_response_submitted_after_removal(
     assert a.trial_status == "wait"
     late = b.current_trial
     assert late.sync_group_outcome == ("stayed" if earlier_barrier else "late")
-    late.answer = 4321
-    late.complete = late.finalized = first.finalized = True
+    if at_release != "unfinished":
+        late.answer, late.complete = 4321, True
+        late.finalized = at_release == "finalized"
+    if at_release == "failed":
+        late.fail(reason="invalid response")
+    first.finalized = True
     assert play_round(maker, group, [a]) == {a: 0}
+    if at_release in ("unfinished", "processing"):
+        late.answer, late.complete, late.finalized = 4321, True, True
+        db.session.flush()
+    assert {n.head.degree for n in graph_networks(maker).values()} == {1}
+    assert held_node(0, 1).output_without_responses
     assert maker.outputs_seen[1] == {0: a.id, 1: "kept", 2: c.id}
     assert held_node(1, 0).incoming_contents == {1: "kept", 2: c.id}
 
