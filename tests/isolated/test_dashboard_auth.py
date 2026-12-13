@@ -144,6 +144,19 @@ def experiment(monkeypatch, tmp_path):
     return exp
 
 
+@pytest.mark.parametrize("data, status", [(None, 404), ({}, 200)])
+def test_trial_maker_dashboard_distinguishes_absent_and_empty_data(
+    client, experiment, data, status
+):
+    maker = Mock(id="ratings", dashboard_page_title="Ratings")
+    maker.dashboard_data.return_value = data
+    experiment.timeline.trial_makers = {maker.id: maker}
+    response = client.get(
+        "/dashboard/trial_maker/data?trial_maker_id=ratings", headers=LOGIN
+    )
+    assert response.status_code == status
+
+
 def test_export_trigger_only_builds_the_export_on_post(client, experiment):
     page = client.get("/dashboard/export/trigger?assets=none", headers=LOGIN)
     assert page.status_code == 200
