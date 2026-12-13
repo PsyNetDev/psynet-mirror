@@ -102,6 +102,42 @@ class Candidate:
     network: "ChainNetwork"
 
 
+def _trial_status(trial, *, held=False, output_without_responses=False):
+    """Classify an assignment, independently of whether it is a repeat.
+
+    Works on both trials and selected rows. A held round can discard a
+    response even after an earlier barrier recorded that the holder stayed.
+    Only held rounds discard timeouts; ordinary chains can summarize them.
+    """
+    if trial.failed:
+        return "failed"
+    if held and (
+        trial.left_sync_group_mid_trial
+        or (output_without_responses and not trial.finalized)
+    ):
+        return "abandoned"
+    if trial.finalized:
+        return "timed out" if trial.time_limit_reached else "complete"
+    if trial.complete or trial.async_post_trial_pending or trial.asset_deposit_pending:
+        return "processing"
+    return "in progress"
+
+
+def _viable_answer(trial=Trial):
+    """SQL: a non-repeat assignment reserves capacity until it fails."""
+    return and_(trial.is_repeat_trial.is_(False), trial.failed.is_(False))
+
+
+def _submitted_answer(trial=Trial):
+    """SQL: recruitment credits a response even while it is processing."""
+    return and_(_viable_answer(trial), trial.complete.is_(True))
+
+
+def _finalized_answer(trial=Trial):
+    """SQL: chain growth requires processing to have finished too."""
+    return and_(_submitted_answer(trial), trial.finalized.is_(True))
+
+
 def _answer_key(trial_table):
     """Return a SQL expression with one value per answer: the trial's group, or the trial itself if it has none."""
     return func.coalesce(trial_table.c.sync_group_id, -trial_table.c.id)
@@ -124,11 +160,7 @@ def _count_viable_trials_for_nodes(
         return {}
     rows = (
         db.session.query(Trial.node_id, _answer_count(by_group))
-        .filter(
-            Trial.node_id.in_(ids),
-            Trial.is_repeat_trial.is_(False),
-            Trial.failed.is_(False),
-        )
+        .filter(Trial.node_id.in_(ids), _viable_answer())
         .group_by(Trial.node_id)
         .all()
     )
@@ -272,11 +304,7 @@ def _viable_trial_count_expression(node_id, by_group=False):
     return (
         select(_answer_count(by_group))
         .select_from(Trial)
-        .where(
-            Trial.node_id == node_id,
-            Trial.is_repeat_trial.is_(False),
-            Trial.failed.is_(False),
-        )
+        .where(Trial.node_id == node_id, _viable_answer())
         .scalar_subquery()
     )
 
@@ -298,12 +326,7 @@ def count_completed_trials_for_networks(
         return {}
     rows = (
         db.session.query(Trial.network_id, func.count(Trial.id))
-        .filter(
-            Trial.network_id.in_(ids),
-            Trial.failed.is_(False),
-            Trial.complete.is_(True),
-            Trial.is_repeat_trial.is_(False),
-        )
+        .filter(Trial.network_id.in_(ids), _submitted_answer())
         .group_by(Trial.network_id)
         .all()
     )
@@ -1068,16 +1091,15 @@ class ChainNode(TrialNode):
     def var(self):
         return VarStore(self)
 
-    # @property
-    # def ready_to_spawn(self):
-    #     return self.reached_target_n_trials
-
     @property
     def completed_and_processed_trials(self):
+        """Finalized answers, including timeouts for ordinary chains."""
         return [
             t
-            for t in self.alive_trials
-            if (t.complete and t.finalized and not t.is_repeat_trial)
+            for t in self.all_trials
+            if t.complete
+            and not t.is_repeat_trial
+            and _trial_status(t) in ("complete", "timed out")
         ]
 
     @hybrid_property
@@ -1088,13 +1110,7 @@ class ChainNode(TrialNode):
     def n_completed_and_processed_trials(cls):
         return (
             select(func.count(Trial.id))
-            .where(
-                Trial.node_id == TrialNode.id,
-                Trial.complete,
-                Trial.finalized,
-                ~Trial.failed,
-                ~Trial.is_repeat_trial,
-            )
+            .where(Trial.node_id == TrialNode.id, _finalized_answer())
             .scalar_subquery()
         )
 
@@ -2289,12 +2305,7 @@ class ChainTrialMaker(NetworkTrialMaker):
     def _n_answers_still_required_in_networks(self, network_ids=None):
         """Return how many more answers the nodes of these open networks need, or of all this trial maker's networks."""
         network = self.network_class
-        viable = (
-            Trial.trial_maker_id == self.id,
-            Trial.failed.is_(False),
-            Trial.complete.is_(True),
-            Trial.is_repeat_trial.is_(False),
-        )
+        viable = (Trial.trial_maker_id == self.id, _submitted_answer())
         if self._counts_groups:
             answers = (
                 select(Trial.network_id, Trial.node_id, _answer_key(Trial.__table__))
@@ -2787,16 +2798,14 @@ class ChainTrialMaker(NetworkTrialMaker):
         """Return a SQL condition for candidates that can take a trial from ``participant`` now."""
         conditions = [self._candidate_is_not_pending()]
         if self.chain_type == "across" and self._counts_groups:
-            # A group must not answer the same node twice, even if only
-            # another member's trial still counts. The chain stays a busy
-            # candidate, so the group can wait for its next node.
+            # Assignment history is permanent. Failure frees capacity for
+            # another group, but this group must wait for the next node.
             sync_group = participant.active_sync_groups[self.sync_group_type]
             conditions.append(
                 ~db.session.query(Trial.id)
                 .filter(
                     Trial.node_id == self.network_class.head_id,
                     Trial.sync_group_id == sync_group.id,
-                    Trial.failed.is_(False),
                     Trial.is_repeat_trial.is_(False),
                 )
                 .exists()
@@ -3436,20 +3445,11 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     def _completed_trial_count_for_node(self, node_cls):
         trial_table = Trial.__table__
-        count = (
-            func.count(_answer_key(trial_table).distinct())
-            if self._counts_groups
-            else func.count(trial_table.c.id)
-        )
         return (
-            select(count)
+            select(_answer_count(self._counts_groups))
             .select_from(trial_table)
             .where(
-                trial_table.c.node_id == node_cls.id,
-                trial_table.c.complete.is_(True),
-                trial_table.c.finalized.is_(True),
-                trial_table.c.failed.is_(False),
-                trial_table.c.is_repeat_trial.is_(False),
+                trial_table.c.node_id == node_cls.id, _finalized_answer(trial_table.c)
             )
             .correlate_except(trial_table)
             .scalar_subquery()
@@ -3584,23 +3584,35 @@ class ChainTrialMaker(NetworkTrialMaker):
         transaction is growing it, and then reloads it, so that two
         transactions can't both grow the same head.
         """
+        return self._lock_growth_head(network, check_readiness=True) is not None
+
+    def _lock_growth_head(self, network, check_readiness):
+        """Lock the exact head requested, never a successor that happens to be ready."""
         # This runs for every finalized trial, so rule out networks that
         # can't grow, such as static ones, before querying and locking.
         head = network.head
         if network.failed or network.full or head is None or not head.can_spawn:
-            return False
+            return None
         db.session.flush()
-        ready = (
-            db.session.execute(
-                self.ready_to_grow_network_id_select([network.id]).with_for_update(
-                    of=self.network_class, skip_locked=True
-                )
-            ).first()
-            is not None
+        cls = self.network_class
+        if check_readiness:
+            query = self.ready_to_grow_network_id_select([network.id])
+        else:
+            # Manual graph growth may still need to store outputs. Held
+            # rounds must wait for the lock rather than skip a vertex.
+            query = select(cls.id).where(
+                cls.id == network.id,
+                cls.trial_maker_id == self.id,
+                cls.failed.is_(False),
+                cls.full.is_(False),
+            )
+        query = query.where(cls.head_id == head.id).with_for_update(
+            of=cls, skip_locked=check_readiness
         )
-        if ready:
-            db.session.refresh(network)
-        return ready
+        if db.session.scalar(query) is None:
+            return None
+        db.session.refresh(network)
+        return network.head
 
     def _fail_after_grow_error(self, network):
         """Fail what made ``network`` ready to grow, after growing it raised, so that it isn't grown again."""
@@ -3631,44 +3643,52 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     @log_time_taken
     def grow_network(self, network, experiment, check_readiness=True):
-        # We set participant = None because of Dallinger's constraint of not allowing participants
-        # to create nodes after they have finished working.
-        participant = None
-        if not check_readiness or self.network_is_ready_to_grow(network):
-            head = network.head
-            # Selecting the network locked it, not its answers. A trial may
-            # have failed since then. Keep the answers stable through growth.
-            head._reload_trials(lock=True)
-            if db.session.scalar(self._growable_network_ids([network.id])) is None:
-                return False
-            if self.sync_group_type is not None:
-                head._note_reduced_groups(head.completed_and_processed_trials)
+        """Grow one head. Manual growth bypasses scheduling, not input or generation checks."""
+        head = self._lock_growth_head(network, check_readiness)
+        if head is None:
+            return False
+        sources = self._growth_sources(head, experiment)
+        if not sources:
+            return False
+        # A trial can fail between selection and locking its inputs. Recheck
+        # readiness (including scoring and planning) against this same head.
+        ready = self._growable_network_ids([network.id]).where(
+            self.network_class.head_id == head.id
+        )
+        if db.session.scalar(ready) is None:
+            return False
+        node = self._build_child(sources, experiment)
+        db.session.add(node)
+        network.add_node(node)
+        node.check_on_deploy()
+        return True
 
-            if is_method_overridden(head, ChainNode, "make_next_definition"):
-                # make_next_definition is a more recent interface for creating definitions,
-                # we are going to trial this for a while, and potentially later
-                # deprecate the former interface (create_seed)
-                definition = head.make_next_definition(experiment, participant)
-                seed = None
-            else:
-                # create_seed is the former interface for creating definitions
-                definition = None
-                seed = head.create_seed(experiment, participant)
+    def _growth_sources(self, head, experiment):
+        """Lock the inputs for growth, head first in the returned list."""
+        head._reload_trials(lock=True)
+        return [head]
 
-            node = self.node_class(
-                seed=seed,
-                definition=definition,
-                parent=head,
-                network=network,
-                experiment=experiment,
-                propagate_failure=self.propagate_failure,
-                participant=participant,
-            )
-            db.session.add(node)
-            network.add_node(node)
-            node.check_on_deploy()
-            return True
-        return False
+    def _build_child(self, sources, experiment):
+        """Build the next node from the locked answers."""
+        (head,) = sources
+        if self.sync_group_type is not None:
+            head._note_reduced_groups(head.completed_and_processed_trials)
+        # Dallinger disallows creating nodes for participants who have finished.
+        if is_method_overridden(head, ChainNode, "make_next_definition"):
+            definition = head.make_next_definition(experiment, None)
+            seed = None
+        else:
+            definition = None
+            seed = head.create_seed(experiment, None)
+        return self.node_class(
+            seed=seed,
+            definition=definition,
+            parent=head,
+            network=head.network,
+            experiment=experiment,
+            propagate_failure=self.propagate_failure,
+            participant=None,
+        )
 
     def finalize_trial(self, answer, trial, experiment, participant):
         super().finalize_trial(answer, trial, experiment, participant)

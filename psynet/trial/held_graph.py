@@ -32,6 +32,7 @@ from ..utils import (
     call_function_with_context,
     get_logger,
 )
+from .chain import _trial_status
 from .graph import (
     GraphChainNode,
     GraphChainPopulation,
@@ -456,14 +457,7 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         after an async job succeeds and before its trial is finalized.
         """
         return last_round is not None and any(
-            not trial.failed
-            and not trial.left_sync_group_mid_trial
-            and not trial.finalized
-            and (
-                trial.complete
-                or trial.asset_deposit_pending
-                or trial.async_post_trial_pending
-            )
+            _trial_status(trial, held=True) == "processing"
             for trial in last_round.trials
         )
 

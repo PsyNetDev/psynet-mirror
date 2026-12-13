@@ -61,7 +61,7 @@ from ..utils import (
     is_method_overridden,
     warn_from_caller,
 )
-from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker, _trial_status
 from .main import Trial
 
 logger = get_logger()
@@ -853,9 +853,7 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
             trials = self.completed_and_processed_trials
             if with_holders:
                 trials = [
-                    t
-                    for t in trials
-                    if not t.time_limit_reached and not t.left_sync_group_mid_trial
+                    t for t in trials if _trial_status(t, held=True) == "complete"
                 ]
                 if not trials:
                     self.output = self.content_without_responses(experiment)
@@ -2082,9 +2080,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         )
         if not self._store_outputs(sources, experiment):
             return False
-        seed = self._seed_bundle(
-            vertex.vertex_id, vertex.seed, sources, experiment, participant=None
-        )
+        seed = self._seed_bundle(vertex.vertex_id, vertex.seed, sources)
         start_node = self.node_class(
             seed=seed,
             degree=generation,
@@ -2183,39 +2179,34 @@ class GraphChainTrialMaker(ChainTrialMaker):
         ).all()
         return [row[0] for row in rows]
 
-    def grow_network(self, network, experiment, check_readiness=True):
-        # We set participant = None because of Dallinger's constraint of not allowing participants
-        # to create nodes after they have finished working.
-        participant = None
-        if not check_readiness or self.network_is_ready_to_grow(network):
-            head = network.head
-            sources = [head, *head.get_incoming_nodes()]
-            if not self._store_outputs(sources, experiment):
-                return False
-            # Manual growth can skip scheduling, but not scoring and planning.
-            # Advancing even one head too early can strand the whole generation.
-            if db.session.scalar(self._growable_network_ids([network.id])) is None:
-                return False
-            seed_bundle = self.create_seed_bundle(head, experiment, participant)
-            node = self.node_class(
-                seed_bundle,
-                head.degree + 1,
-                network,
-                experiment,
-                network.vertex_id,
-                participant=participant,
-                block=network.block,
-                participant_group=network.participant_group,
-                population=network.population,
-            )
-            node.made_from_failed_trial = any(
-                source.output_includes_failed_trial for source in sources
-            )
-            db.session.add(node)
-            network.add_node(node)
-            node.check_on_deploy()
-            return True
-        return False
+    def _growth_sources(self, head, experiment):
+        """Lock the head and its incoming neighbours and fix their outputs."""
+        sources = [head, *head.get_incoming_nodes()]
+        return sources if self._store_outputs(sources, experiment) else None
+
+    def _build_child(self, sources, experiment):
+        """Build the next generation from the same sources that passed readiness."""
+        head, *incoming = sources
+        network = head.network
+        if is_method_overridden(self, GraphChainTrialMaker, "create_seed_bundle"):
+            seed_bundle = self.create_seed_bundle(head, experiment, None)
+        else:
+            seed_bundle = self._seed_bundle(network.vertex_id, head.output, incoming)
+        node = self.node_class(
+            seed_bundle,
+            head.degree + 1,
+            network,
+            experiment,
+            network.vertex_id,
+            participant=None,
+            block=network.block,
+            participant_group=network.participant_group,
+            population=network.population,
+        )
+        node.made_from_failed_trial = any(
+            source.output_includes_failed_trial for source in sources
+        )
+        return node
 
     def _node_output(self, node, experiment, participant):
         """Return what ``node`` produced, for the nodes made from it."""
@@ -2225,14 +2216,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
         return node.output
 
     def create_seed_bundle(self, head, experiment, participant):
+        """Return the center and incoming contents for the next node."""
         incoming_nodes = head.get_incoming_nodes()
-        return self._seed_bundle(
-            head.network.vertex_id,
-            self._node_output(head, experiment, participant),
-            incoming_nodes,
-            experiment,
-            participant,
-        )
+        for node in sorted([head, *incoming_nodes], key=lambda node: node.id):
+            self._node_output(node, experiment, participant)
+        return self._seed_bundle(head.network.vertex_id, head.output, incoming_nodes)
 
     def _store_finished_outputs(self, node_ids=None):
         """Store the output of each chain head of this trial maker that has finished its trials.
@@ -2291,9 +2279,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         if db.session.scalar(select(finished).where(node_cls.id == node.id)):
             node._compute_output(experiment, participant)
 
-    def _seed_bundle(
-        self, vertex_id, center_content, incoming_nodes, experiment, participant
-    ):
+    def _seed_bundle(self, vertex_id, center_content, incoming_nodes):
+        """Package already stored outputs, preserving incoming vertex order."""
         return [
             {
                 "vertex_id": vertex_id,
@@ -2304,7 +2291,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             {
                 "vertex_id": p.network.vertex_id,
                 "node_id": p.id,
-                "content": self._node_output(p, experiment, participant),
+                "content": p.output,
                 "is_center": False,
             }
             for p in incoming_nodes

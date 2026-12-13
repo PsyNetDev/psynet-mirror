@@ -21,7 +21,11 @@ from sqlalchemy import select
 
 from psynet.data import db
 from psynet.sync import SyncGroup
-from psynet.trial.chain import _answer_count, _viable_trial_count_expression
+from psynet.trial.chain import (
+    _answer_count,
+    _trial_status,
+    _viable_trial_count_expression,
+)
 from psynet.trial.graph import GraphChainEdge, GraphChainGeneration, GraphChainVertex
 from psynet.trial.held_graph import HeldGraphChainTrialMaker
 from psynet.trial.main import Trial
@@ -338,30 +342,19 @@ def _trials_by_node(nodes, holders):
         .order_by(Trial.id)
     )
     for trial in query:
+        status = _trial_status(
+            trial,
+            held=holders,
+            output_without_responses=nodes[trial.node_id].output_without_responses,
+        )
         job = None
-        if trial.failed:
-            status = "failed"
-        elif holders and (
-            trial.left_sync_group_mid_trial
-            or (nodes[trial.node_id].output_without_responses and not trial.finalized)
-        ):
-            status = "abandoned"
-        elif trial.finalized:
-            status = "timed out" if trial.time_limit_reached else "complete"
-        elif (
-            trial.async_post_trial_pending
-            or trial.asset_deposit_pending
-            or trial.complete
-        ):
-            status = "processing"
+        if status == "processing":
             if trial.async_post_trial_pending:
                 job = "async_post_trial"
             elif trial.asset_deposit_pending:
                 job = "asset deposit"
             else:
                 job = "trial finalization"
-        else:
-            status = "in progress"
         trials.setdefault(trial.node_id, []).append(
             {
                 "id": trial.id,
