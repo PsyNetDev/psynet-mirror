@@ -2708,6 +2708,9 @@ class TrialMaker(Module):
     def _check_live_game(self, trial_class):
         """Raise an error if this trial maker can't run ``trial_class``, whose trials play a live game."""
 
+    def _check_group_barrier(self, barrier):
+        """Reject unsupported barriers for this trial maker's own sync group."""
+
     def prepare_trial(self, experiment, participant):
         """
         Prepares and returns a trial to administer the participant.

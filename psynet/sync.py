@@ -2462,6 +2462,8 @@ class GroupBarrier(Barrier):
 
     def waiting_pool_group(self, participant) -> "SyncGroup":
         """Return the participant's group of ``group_type``; its members wait together."""
+        from .experiment import get_experiment
+
         group = participant.active_sync_groups.get(self.group_type)
         if group is None:
             raise RuntimeError(
@@ -2470,6 +2472,18 @@ class GroupBarrier(Barrier):
                 "of that type comes before the barrier, and after any GroupCloser "
                 "that closed their group."
             )
+        # Check at arrival so this also covers dynamically built barriers
+        # and feedback pages, before anyone is registered as waiting.
+        trial = participant.current_trial
+        if (
+            trial is not None
+            and trial.sync_group_id == group.id
+            and trial.trial_maker_id is not None
+            and trial.module_state is participant.module_state
+        ):
+            maker = get_experiment().timeline.trial_makers.get(trial.trial_maker_id)
+            if maker is not None:
+                maker._check_group_barrier(self)
         return group
 
     def get_waiting_participants(self, participant=None, *, for_update: bool = False):
