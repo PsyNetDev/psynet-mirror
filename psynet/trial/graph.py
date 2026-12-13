@@ -2360,7 +2360,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             node_cls = self.node_class
 
         generation = node_cls.degree + 1
-        conditions = [
+        return and_(
             super().network_ready_to_grow_condition(network_cls, node_cls),
             node_cls.has_output.is_(True),
             ~self._missing_ready_incoming(
@@ -2368,7 +2368,13 @@ class GraphChainTrialMaker(ChainTrialMaker):
             )
             .correlate(network_cls, node_cls)
             .exists(),
-        ]
+        )
+
+    def _growth_target_condition(self, network_cls, node_cls):
+        # Even manual growth must see a committed plan before reading its
+        # edges. A plan arriving after that read could change the sources.
+        generation = node_cls.degree + 1
+        conditions = [super()._growth_target_condition(network_cls, node_cls)]
         if self.scores_generations:
             # Even the final nodes must see their parents' scores, although
             # they have no generation plan to wait for.

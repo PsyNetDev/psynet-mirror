@@ -2748,6 +2748,14 @@ class ChainTrialMaker(NetworkTrialMaker):
                 sync_group = participant.active_sync_groups[self.sync_group_type]
                 assert sync_group.id is not None
                 query = query.filter_by(sync_group_id=sync_group.id)
+                if self._counts_groups:
+                    # A within chain has no replacement team. If the only
+                    # team's entire answer failed, waiting cannot help.
+                    assigned = self._group_assignments(sync_group)
+                    query = query.filter(
+                        ~assigned.exists()
+                        | assigned.filter(Trial.failed.is_(False)).exists()
+                    )
             else:
                 query = self.filter_by_participant_id(query, participant)
         elif not self.allow_revisiting_networks_in_across_chains:
@@ -2794,6 +2802,14 @@ class ChainTrialMaker(NetworkTrialMaker):
             self.node_class.async_on_deploy_pending.is_not(True),
         )
 
+    def _group_assignments(self, group):
+        """Return this team's history on the candidate head, including failed trials."""
+        return db.session.query(Trial.id).filter(
+            Trial.node_id == self.network_class.head_id,
+            Trial.sync_group_id == group.id,
+            Trial.is_repeat_trial.is_(False),
+        )
+
     def _candidate_is_available(self, participant):
         """Return a SQL condition for candidates that can take a trial from ``participant`` now."""
         conditions = [self._candidate_is_not_pending()]
@@ -2801,15 +2817,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             # Assignment history is permanent. Failure frees capacity for
             # another group, but this group must wait for the next node.
             sync_group = participant.active_sync_groups[self.sync_group_type]
-            conditions.append(
-                ~db.session.query(Trial.id)
-                .filter(
-                    Trial.node_id == self.network_class.head_id,
-                    Trial.sync_group_id == sync_group.id,
-                    Trial.is_repeat_trial.is_(False),
-                )
-                .exists()
-            )
+            conditions.append(~self._group_assignments(sync_group).exists())
         if self._enforces_node_capacity:
             # Counting viable trials, not only finalized ones, includes the
             # trial submitted in this same request.
@@ -3512,10 +3520,16 @@ class ChainTrialMaker(NetworkTrialMaker):
         if node_cls is None:
             node_cls = self.node_class
         return and_(
+            self._growth_target_condition(network_cls, node_cls),
+            self.local_head_ready_condition(node_cls),
+        )
+
+    def _growth_target_condition(self, network_cls, node_cls):
+        """Check the destination before resolving any inputs for the next node."""
+        return and_(
             network_cls.failed.is_(False),
             network_cls.full.is_(False),
             network_cls.async_post_grow_network_pending.is_(False),
-            self.local_head_ready_condition(node_cls),
         )
 
     def ready_to_grow_network_id_select(
@@ -3600,11 +3614,14 @@ class ChainTrialMaker(NetworkTrialMaker):
         else:
             # Manual graph growth may still need to store outputs. Held
             # rounds must wait for the lock rather than skip a vertex.
-            query = select(cls.id).where(
-                cls.id == network.id,
-                cls.trial_maker_id == self.id,
-                cls.failed.is_(False),
-                cls.full.is_(False),
+            query = (
+                select(cls.id)
+                .join(self.node_class, cls.head_id == self.node_class.id)
+                .where(
+                    cls.id == network.id,
+                    cls.trial_maker_id == self.id,
+                    self._growth_target_condition(cls, self.node_class),
+                )
             )
         query = query.where(cls.head_id == head.id).with_for_update(
             of=cls, skip_locked=check_readiness
