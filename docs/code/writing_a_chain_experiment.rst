@@ -152,7 +152,10 @@ Chain length and trials per node
   the node keeps the rest of the group and gets
   ``answered_by_reduced_group``. A group that was already smaller when it
   reached the node isn't marked; compare the number of trials per group with
-  the grouper's ``initial_group_size`` to find those.
+  the grouper's ``initial_group_size`` (``group_size`` for a
+  :class:`~psynet.sync.Regrouper`) to find those. Recruitment by trial count
+  estimates the number of people per answer using this size from the last
+  matching grouper before the trial maker on its timeline branch.
 - ``max_nodes_per_chain``: the chain is full after this many nodes.
 - ``expected_trials_per_participant`` and ``max_trials_per_participant``: an
   integer, or ``"n_start_nodes"``.

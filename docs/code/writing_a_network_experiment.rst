@@ -212,8 +212,8 @@ groups alternate between conditions:
         )
 
 The node class must define ``content_without_responses``: what a node
-becomes when nobody answered it, because its member's trial ended on its
-time limit or nobody held its vertex. Return ``self.own_content`` when the
+passes on when its member's trial failed or timed out, or nobody held
+its vertex. Return ``self.own_content`` when the
 content is a state that persists, such as an estimate, and a "no action"
 value, such as ``None``, when it is something done each round, such as a
 contribution. Either way the node is marked ``output_without_responses``.
@@ -307,8 +307,12 @@ When a trial or node fails
 Graph chains never fail nodes downstream, and their trial maker ignores
 ``propagate_failure``. Everything that waits for a node, such as the nodes
 made from it, planning and scoring, waits for its output. A trial that fails
-before the output is stored doesn't count, so the node waits for another
-response. Once the output exists, nothing is remade. Instead the node is
+before the output is stored doesn't count. Ordinary nodes wait for enough
+valid answers. Held vertices don't wait for a replacement: at round end,
+a vertex with no usable answer calls
+:meth:`~psynet.trial.graph.GraphChainNode.content_without_responses`.
+
+Once the output exists, nothing is remade. Instead the node is
 marked ``output_includes_failed_trial``, and every node made from that
 output, down its chain or along its edges, is marked
 ``made_from_failed_trial``, including nodes made later. Only the nodes made
@@ -353,9 +357,9 @@ about; all are ``False`` unless stated:
      - The node was made from an output marked
        ``output_includes_failed_trial``, down its chain or along an edge.
    * - ``output_without_responses``
-     - :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`: nobody
-       answered the node, because its member timed out or nobody held its
-       vertex, so its output is ``content_without_responses``.
+     - :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`: the
+       vertex was vacant or its trial failed or timed out, so its output
+       came from ``content_without_responses``.
 
 With the same people throughout, each trial also records the group that
 answered it in ``sync_group_id``.
