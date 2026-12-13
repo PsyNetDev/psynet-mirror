@@ -567,21 +567,27 @@ def test_groups_per_node_goes_with_sync_groups(kwargs, message):
 @pytest.mark.parametrize(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
-@pytest.mark.parametrize("revisiting", [False, True])
+@pytest.mark.parametrize(
+    "revisiting", [False, True, None], ids=["once", "revisit", "within"]
+)
 @pytest.mark.parametrize("all_failed", [False, True])
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_a_group_does_not_answer_a_node_twice(
     db_session, participant, revisiting, all_failed
 ):
     exp = get_experiment()
+    within = revisiting is None
     maker = chain_trial_maker(
         sync_group_type="main",
-        groups_per_node=2,
+        groups_per_node=1 if within else 2,
+        chain_type="within" if within else "across",
+        chains_per_participant=1 if within else None,
+        chains_per_experiment=None if within else 1,
+        recruit_mode=None,
         max_trials_per_participant=10,
-        allow_revisiting_networks_in_across_chains=revisiting,
+        allow_revisiting_networks_in_across_chains=bool(revisiting),
         wait_for_networks=True,
     )
-    network = create_chain_network(maker, exp)
     initialize_trial_maker_state(maker, participant)
     follower = new_participant()
     group = SimpleSyncGroup(
@@ -595,13 +601,21 @@ def test_a_group_does_not_answer_a_node_twice(
     db_session.add(group)
     for member in (participant, follower):
         group.add_participant(member)
+    network = maker.create_network(
+        exp,
+        participant=participant if within else None,
+        start_node=GrowthQueryNode(definition={"x": 0}),
+    )
     # Invalidating the last answer frees a place, not the team's history.
     for member, failed in [(participant, True), (follower, all_failed)]:
         trial = add_trial(GrowthQueryTrial, network.head, member, failed=failed)
         trial.sync_group_id = group.id
     db.session.flush()
 
-    # The group waits for the chain's next node.
+    if within and all_failed:
+        # No other group can rescue this chain, so don't wait indefinitely.
+        assert maker.find_chains(participant, exp) == []
+        return
     assert maker.find_chains(participant, exp) == "wait"
     if all_failed:
         head = network.head
@@ -1271,6 +1285,36 @@ def test_graph_growth_respects_custom_seed_bundle(db_session, participant):
     assert maker.call_grow_network(network, check_readiness=False)
     assert network.head.own_content == "custom"
     assert network.head.incoming_vertex_ids == [1]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_manual_growth_uses_the_planned_edges(db_session, participant, monkeypatch):
+    exp = get_experiment()
+    maker = make_graph_trial_maker(
+        {"vertices": [0, 1], "edges": []}, maker_class=PlannedGraphTrialMaker
+    )
+    maker.planned = []
+    maker.changes = {1: {"add_edges": [{"origin": 0, "target": 1}]}}
+    maker.create_networks_across(exp)
+    finish_heads(maker, participant, [0, 1])
+    target = graph_networks(maker)[1]
+    incoming = target.head.get_incoming_nodes
+
+    def plan_after_read():
+        sources = incoming()
+        maker.prepare_to_grow(exp)
+        return sources
+
+    # Simulate the poller committing a plan just after a premature read.
+    with monkeypatch.context() as patch:
+        patch.setattr(target.head, "get_incoming_nodes", plan_after_read)
+        assert not maker.grow_network(target, exp, check_readiness=False)
+    maker.prepare_to_grow(exp)
+    assert maker.grow_network(target, exp, check_readiness=False)
+    assert target.head.incoming_contents == {0: 1}
 
 
 def poll_growth(trial_maker):
