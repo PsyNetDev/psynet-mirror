@@ -3671,6 +3671,8 @@ class ChainTrialMaker(NetworkTrialMaker):
         if db.session.scalar(ready) is None:
             return False
         node = self._build_child(sources, experiment)
+        if node is None:  # The set of inputs changed while taking the locks.
+            return False
         db.session.add(node)
         network.add_node(node)
         node.check_on_deploy()

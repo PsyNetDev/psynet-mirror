@@ -1317,6 +1317,45 @@ def test_manual_growth_uses_the_planned_edges(db_session, participant, monkeypat
     assert target.head.incoming_contents == {0: 1}
 
 
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("change", ["advance", "fail"])
+def test_growth_retries_when_an_incoming_chain_changes(
+    db_session, participant, monkeypatch, change
+):
+    exp = get_experiment()
+    maker = make_graph_trial_maker(
+        {"vertices": [0, 1], "edges": [{"origin": 0, "target": 1}]}
+    )
+    maker.create_networks_across(exp)
+    finish_heads(maker, participant, [0, 1])
+    networks = graph_networks(maker)
+    source, target = networks[0], networks[1]
+    if change == "advance":
+        assert maker.grow_network(target, exp, check_readiness=False)
+        finish_heads(maker, participant, [1])
+    maker.prepare_to_grow(exp)
+    incoming = target.head.get_incoming_nodes
+
+    def change_after_read():
+        nodes = incoming()
+        monkeypatch.setattr(target.head, "get_incoming_nodes", incoming)
+        if change == "fail":
+            source.fail()
+        else:
+            assert maker.grow_network(source, exp)
+            add_trial(maker.trial_class, source.head, participant, answer=42)
+            maker.prepare_to_grow(exp)
+        return nodes
+
+    monkeypatch.setattr(target.head, "get_incoming_nodes", change_after_read)
+    assert not maker.grow_network(target, exp, check_readiness=change == "fail")
+    assert maker.grow_network(target, exp)
+    assert target.head.incoming_contents == ({} if change == "fail" else {0: 42})
+
+
 def poll_growth(trial_maker):
     """Do what the growth poller does for one trial maker."""
     trial_maker.prepare_to_grow(get_experiment())

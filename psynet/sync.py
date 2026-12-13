@@ -3353,8 +3353,10 @@ class SimpleGrouper(Grouper):
         groups that aren't full (e.g. because some participants left the experiment early).
         If so, the arriving participant will be assigned to one of these groups instead.
         Participants already waiting at the grouper join such a group on the next barrier check.
-        Groups that have closed or stopped accepting top-ups, and groups with no
-        active members, are not joined. Groups keep accepting top-ups until you stop
+        Groups that have closed or stopped accepting top-ups are not joined.
+        An empty group can be joined only if it is still waiting for newcomers
+        (see :attr:`SimpleSyncGroup.stays_open_while_empty`).
+        Groups keep accepting top-ups until you stop
         them (see :ref:`groups_below_quorum`).
         This behavior can be further customized via the ``join_criterion`` argument.
         Pass ``use_admission_points`` to say when such a newcomer starts taking part.
@@ -7926,7 +7928,8 @@ def check_sync_groups():
     Members who finish or return the experiment stay linked to their groups,
     so this is what closes a group once all of them are gone. It closes any
     active :class:`SyncGroup` with no admitted or pending members, including
-    emptied groups that accept top-ups, unless the group is still dissolving.
+    emptied groups that accept top-ups, unless the group is still dissolving
+    or :attr:`SimpleSyncGroup.stays_open_while_empty` is true.
     Groups locked by another request are skipped until the next tick.
 
     One query first counts every active group's members (see
