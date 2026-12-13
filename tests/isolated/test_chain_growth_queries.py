@@ -1601,9 +1601,14 @@ def test_graph_dashboard_counts_teams(db_session, participant):
     for group_id, done in [(1, True), (1, True), (2, True), (2, False)]:
         trial = add_trial(GrowthQueryGraphTrial, node, participant, finalized=done)
         trial.sync_group_id = group_id
+    processing = add_trial(GrowthQueryGraphTrial, node, participant, finalized=False)
+    processing.sync_group_id = 2
+    processing.complete = True
     data = maker.dashboard_data()
     assert data["counts_groups"]
     (state,) = data["populations"][0]["nodes"]
+    assert state["status"] == "collecting"
+    assert state["trials"][-1]["status"] == "processing"
     assert state["n_completed_trials"] == state["n_pending_trials"] == 1
     assert state["target_n_trials"] == 2
 
@@ -3022,17 +3027,29 @@ def test_vertex_holders_wait_for_async_post_trial(db_session):
     play_round(trial_maker, group, [a, b, c])
     trial = b.current_trial
     trial.finalized, trial.async_post_trial_requested = False, True
+    c.current_trial.fail(reason="invalid response")
     db.session.flush()
 
     trial_maker._try_to_prepare_trial_group(group, [a, b, c])
     assert {m.trial_status for m in [a, b, c]} == {"wait"}
     assert not held_node(0, 1).has_output
+    _, processing, failed = trial_maker.dashboard_data()["populations"][0]["nodes"]
+    assert processing["status"] == "processing"
+    assert processing["job"] == "async_post_trial"
+    assert processing["trials"][0]["status"] == "processing"
+    assert failed["holder"] == c.id
+    assert failed["status"] == "waiting" and failed["waiting_for"]["no_answer"]
+    assert not failed["waiting_for"]["vacant"]
 
     # The job has succeeded, but the trial isn't finalized yet.
     trial.async_post_trial_complete = True
     db.session.flush()
     trial_maker._try_to_prepare_trial_group(group, [a, b, c])
     assert not held_node(0, 1).has_output
+    assert (
+        trial_maker.dashboard_data()["populations"][0]["nodes"][1]["job"]
+        == "trial finalization"
+    )
 
     trial.finalized = True
     assert play_round(trial_maker, group, [a, b, c]) == {a: 0, b: 1, c: 2}

@@ -212,6 +212,8 @@ def _node_states(trial_maker, populations, ended_populations, planned):
         if network.population not in populations:
             # Created during this refresh; include it on the next one.
             continue
+        answers = trials.get(node.id, [])
+        jobs = sorted({t["job"] for t in answers if t["job"]})
         state = {
             "id": node.id,
             "vertex_id": network.vertex_id,
@@ -223,8 +225,9 @@ def _node_states(trial_maker, populations, ended_populations, planned):
             "summary": _summarize_content(node),
             "output": _summarize_output(node.output) if node.has_output else None,
             "output_without_responses": node.output_without_responses,
-            "trials": trials.get(node.id, []),
-            "holder": _holder(trials.get(node.id, [])) if holders else None,
+            "trials": answers,
+            # Failing the answer doesn't release the holder's assignment.
+            "holder": answers[0]["participant_id"] if holders and answers else None,
             "waiting_for": None,
         }
         if node.failed or network.failed:
@@ -242,7 +245,18 @@ def _node_states(trial_maker, populations, ended_populations, planned):
                 if node.async_on_deploy_pending
                 else "async_post_grow_network"
             )
-        elif holders and not ready and state["holder"] is None and not n_pending:
+        elif (
+            jobs
+            and total >= node.target_n_trials
+            and not any(t["status"] == "in progress" for t in answers)
+        ):
+            state["status"] = "processing"
+            state["job"] = ", ".join(jobs)
+        elif (
+            holders
+            and not n_pending
+            and not any(t["status"] == "complete" for t in answers)
+        ):
             # After an entire cohort retires, the round hasn't started yet.
             # Newcomers can still answer these nodes.
             started = (network.population, node.degree) in started_rounds
@@ -251,7 +265,8 @@ def _node_states(trial_maker, populations, ended_populations, planned):
                 "incoming": [],
                 "unplanned": False,
                 "round": started,
-                "vacant": started,
+                "vacant": started and not answers,
+                "no_answer": bool(answers),
                 "newcomers": not started,
             }
         elif not ready:
@@ -279,11 +294,6 @@ def _waiting_for(trial_maker, population, vertex_id, generation, planned):
     }
 
 
-def _holder(trials):
-    """Return the participant who held the vertex for this node's round."""
-    return next((t["participant_id"] for t in trials if t["status"] != "failed"), None)
-
-
 def _by_id(cls, ids):
     return {obj.id: obj for obj in cls.query.filter(cls.id.in_(list(ids)))}
 
@@ -298,6 +308,10 @@ def _trials_by_node(nodes):
             Trial.participant_id,
             Trial.failed,
             Trial.finalized,
+            Trial.complete,
+            Trial.time_limit_reached,
+            Trial.async_post_trial_pending.label("async_post_trial_pending"),
+            Trial.asset_deposit_pending.label("asset_deposit_pending"),
             Trial.creation_time,
             Trial.answer,
             Trial.failed_reason,
@@ -306,10 +320,23 @@ def _trials_by_node(nodes):
         .order_by(Trial.id)
     )
     for trial in query:
+        job = None
         if trial.failed:
             status = "failed"
         elif trial.finalized:
-            status = "complete"
+            status = "timed out" if trial.time_limit_reached else "complete"
+        elif (
+            trial.async_post_trial_pending
+            or trial.asset_deposit_pending
+            or trial.complete
+        ):
+            status = "processing"
+            if trial.async_post_trial_pending:
+                job = "async_post_trial"
+            elif trial.asset_deposit_pending:
+                job = "asset deposit"
+            else:
+                job = "trial finalization"
         else:
             status = "in progress"
         trials.setdefault(trial.node_id, []).append(
@@ -317,6 +344,7 @@ def _trials_by_node(nodes):
                 "id": trial.id,
                 "participant_id": trial.participant_id,
                 "status": status,
+                "job": job,
                 "seconds_since_start": max(
                     0, int((now - trial.creation_time).total_seconds())
                 ),

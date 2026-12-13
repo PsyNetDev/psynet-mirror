@@ -8,7 +8,7 @@
         future: { label: "Not reached yet", color: "#e9ecef", text: "#495057" },
         not_started: { label: "Added, not started", color: "#ffd8a8", text: "#212529" },
         collecting: { label: "Collecting trials", color: "#0d6efd", text: "#fff" },
-        processing: { label: "Processing a background job", color: "#6f42c1", text: "#fff" },
+        processing: { label: "Processing", color: "#6f42c1", text: "#fff" },
         waiting: { label: "Waiting to grow", color: "#fd7e14", text: "#fff" },
         complete: { label: "Complete", color: "#198754", text: "#fff" },
         final: { label: "Final node (no trials)", color: "#6c757d", text: "#fff" },
@@ -336,7 +336,7 @@
         return latest;
     }
 
-    // Follow waiting reasons back to the nodes that are still collecting trials.
+    // Follow waiting reasons back to nodes collecting or processing trials.
     function rootBlockers(node, seen = new Set()) {
         const roots = [];
         const g = nextGeneration(node) - 1;
@@ -346,7 +346,7 @@
                 return;
             }
             seen.add(blocker);
-            if (blocker.status === "collecting") {
+            if (["collecting", "processing"].includes(blocker.status)) {
                 roots.push(blocker);
             } else if (blocker.waiting_for) {
                 roots.push(...rootBlockers(blocker, seen));
@@ -362,6 +362,9 @@
         }
         if (node.waiting_for.vacant) {
             return `Nobody holds this vertex in round ${next - 1}, so once the group finishes the round it passes on content_without_responses.`;
+        }
+        if (node.waiting_for.no_answer) {
+            return `No usable answer. When the group finishes round ${next - 1}, this vertex passes on content_without_responses.`;
         }
         if (node.waiting_for.round) {
             return `Waiting for the rest of the group to finish round ${next - 1}.`;
@@ -384,20 +387,18 @@
             : `About to ${action} into generation ${next}.`;
         if ((node.waiting_for.unplanned || node.waiting_for.unscored) && data.waits_for_previous_generation) {
             const unfinished = data.nodes.filter(
-                (n) => n.generation === next - 1 && ["collecting", "not_started"].includes(n.status) && !incoming.includes(n.vertex_id),
+                (n) => n.generation === next - 1 && ["collecting", "processing", "not_started"].includes(n.status) && !incoming.includes(n.vertex_id),
             );
             if (unfinished.length) {
-                const held = unfinished.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} (${progress(n) || "not started"})`);
-                html += ` Generation ${next} waits for every vertex to finish generation ${next - 1}. Still collecting answers or waiting to start: ${held.join(", ")}.`;
+                const held = unfinished.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} (${escapeHtml(n.job || progress(n) || "not started")})`);
+                html += ` Generation ${next} waits for every vertex to finish generation ${next - 1}. Still unfinished: ${held.join(", ")}.`;
             }
         }
         const roots = rootBlockers(node);
         const direct = roots.every((n) => incoming.includes(n.vertex_id) && n.generation === next - 1);
         if (roots.length && !direct) {
-            const held = roots.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} at generation ${n.generation} (${n.n_completed_trials}/${n.target_n_trials} done, ${n.n_pending_trials} in progress)`);
-            html += roots.length === 1
-                ? ` The holdup is ${held[0]}, which is still collecting trials.`
-                : ` The holdups are ${held.join(", ")}, which are still collecting trials.`;
+            const held = roots.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} at generation ${n.generation} (${escapeHtml(n.job || progress(n))})`);
+            html += ` Waiting on ${held.join(", ")}.`;
         }
         return html;
     }
@@ -429,7 +430,7 @@
             rows.push(["Started with", node.summary]);
         }
         if (node && node.output !== null) {
-            const source = node.output_without_responses ? " (nobody answered, so content_without_responses)" : "";
+            const source = node.output_without_responses ? " (no usable answer, so content_without_responses)" : "";
             rows.push(["Output", `${node.output}${source}`]);
         }
         if (vertex) {
@@ -448,7 +449,8 @@
             html += '<h3 class="h6">Trials</h3><table class="table table-sm">';
             html += "<tr><th>Trial</th><th>Participant</th><th>Status</th><th>Started</th><th>Answer</th></tr>";
             node.trials.forEach((trial) => {
-                const status = trial.failed_reason ? `${trial.status} (${trial.failed_reason})` : trial.status;
+                const reason = trial.failed_reason || trial.job;
+                const status = reason ? `${trial.status} (${reason})` : trial.status;
                 const cells = [trial.id, trial.participant_id ?? "", status, ago(trial.seconds_since_start), trial.answer ?? ""];
                 html += `<tr>${cells.map((c) => `<td>${escapeHtml(c)}</td>`).join("")}</tr>`;
             });
