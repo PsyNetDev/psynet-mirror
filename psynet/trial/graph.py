@@ -1031,6 +1031,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 f"Trial maker {id_!r} needs n_generations: how many generations "
                 "take responses."
             )
+        if n_generations < 1:
+            raise ValueError(f"Trial maker {id_!r}: n_generations must be at least 1.")
         if propagate_failure is not NoArgumentProvided:
             warn_from_caller(
                 "GraphChainTrialMaker's propagate_failure is deprecated and "
@@ -1218,6 +1220,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
     def create_graph_topology(self, network_structure, blocks, groups, population=0):
         pairs = Counter((e["origin"], e["target"]) for e in network_structure["edges"])
+        for origin, target in pairs:
+            if origin == target:
+                raise ValueError(f"Can't add an edge from vertex {origin} to itself.")
         repeated = sorted(pair for pair, n in pairs.items() if n > 1)
         if repeated:
             raise ValueError(
@@ -2313,6 +2318,19 @@ class GraphChainTrialMaker(ChainTrialMaker):
             .correlate(network_cls, node_cls)
             .exists(),
         ]
+        if self.scores_generations:
+            # Even the final nodes must see their parents' scores, although
+            # they have no generation plan to wait for.
+            conditions.append(
+                select(GraphChainPopulation.id)
+                .where(
+                    GraphChainPopulation.trial_maker_id == self.id,
+                    GraphChainPopulation.number == network_cls.population,
+                    GraphChainPopulation.n_generations_scored >= generation,
+                )
+                .correlate(network_cls, node_cls)
+                .exists()
+            )
         if self.plans_generations:
             # The final generation takes no trials, so it isn't planned.
             conditions.append(

@@ -1672,6 +1672,27 @@ class ScoredGraphTrialMaker(GrowthQueryGraphTrialMaker):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_final_nodes_wait_for_scores(db_session, participant):
+    trial_maker = make_graph_trial_maker(
+        {"vertices": [1, 2], "edges": []},
+        maker_class=ScoredGraphTrialMaker,
+        n_generations=1,
+    )
+    trial_maker.create_networks_across(get_experiment())
+    finish_heads(trial_maker, participant, [1])
+    poll_growth(trial_maker)
+    assert not trial_maker.get_nodes(1)
+
+    finish_heads(trial_maker, participant, [2])
+    poll_growth(trial_maker)
+    assert set(trial_maker.get_nodes(1)) == {1, 2}
+    assert trial_maker.get_nodes(0)[1].score == (0, 1)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_generation_is_scored_before_the_next_is_planned(db_session, participant):
     trial_maker = make_graph_trial_maker(
         {"vertices": [1, 2], "edges": []},
@@ -1861,11 +1882,22 @@ def test_failing_a_graph_node_whose_output_was_read_fails_its_chain(
     assert network.failed
 
 
-def test_graph_network_structure_refuses_repeated_edges():
-    edges = [{"origin": 1, "target": 2}] * 2
+@pytest.mark.parametrize(
+    "edges, message",
+    [
+        ([{"origin": 1, "target": 2}] * 2, "repeats the edges"),
+        ([{"origin": 1, "target": 1}], "itself"),
+    ],
+)
+def test_graph_network_structure_refuses_invalid_edges(edges, message):
     trial_maker = make_graph_trial_maker({"vertices": [1, 2], "edges": edges})
-    with pytest.raises(ValueError, match="repeats the edges"):
+    with pytest.raises(ValueError, match=message):
         trial_maker.create_graph_topology(trial_maker.network_structure, {}, {})
+
+
+def test_graph_needs_at_least_one_generation():
+    with pytest.raises(ValueError, match="n_generations"):
+        make_graph_trial_maker(ring(2), n_generations=0)
 
 
 @pytest.mark.parametrize(

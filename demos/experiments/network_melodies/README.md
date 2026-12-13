@@ -11,7 +11,7 @@ First the participant hears the current melody of their own village and of
 the villages linked to it, and chooses their favourite. A melody can only be
 chosen once it has been played, and the melodies are never shown, so the next
 step tests memory. Then they play the chosen melody back from memory on an
-on-screen keyboard. Each participant sings once, for one village.
+on-screen keyboard. Each participant plays once, for one village.
 
 ## What it shows
 
@@ -26,7 +26,7 @@ on-screen keyboard. Each participant sings once, for one village.
 ## Data you get
 
 The node and trial tables, with each node's melody, its `population` and
-its `generation`, and the `GraphChainPopulation` table, whose labels say
+its `degree` (generation), and the `GraphChainPopulation` table, whose labels say
 which population was the ring. Comparing how quickly melodies become alike
 in each population answers the study's question.
 
