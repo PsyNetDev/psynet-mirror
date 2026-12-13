@@ -1541,18 +1541,16 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         ]
 
         def insert_group(tab_list, title, route_names, extra_children=list):
-            route_names = [
-                route_name for route_name in route_names if route_name in route2tab
-            ]
-            if len(route_names) == 0:
+            built_in = [route2tab[name] for name in route_names if name in route2tab]
+            # A trial maker may be the only visible page under Monitor.
+            visible = built_in or extra_children()
+            if not visible:
                 return tab_list
             group = DashboardTab(
                 title=title,
-                route_name=route_names[0],
-                children_function=lambda: (
-                    [route2tab[route_name] for route_name in route_names]
-                    + extra_children()
-                ),
+                route_name=visible[0].route_name,
+                params=visible[0].params,
+                children_function=lambda: built_in + extra_children(),
             )
             return tab_list + [group]
 

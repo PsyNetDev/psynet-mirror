@@ -95,6 +95,7 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
     const canvas = page.locator("#graph-chain-canvas");
     const fitsCanvas = () => canvas.evaluate(el => {
       const cy = el._cyreg.cy;
+      if (cy.getElementById("v12").empty()) return false;
       const box = cy.nodes().renderedBoundingBox();
       return box.x1 >= 0 && box.y1 >= 0 && box.x2 <= cy.width() && box.y2 <= cy.height();
     });

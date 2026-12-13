@@ -1,4 +1,5 @@
 import pytest
+from dallinger.experiment_server.dashboard import DashboardTab, DashboardTabs
 
 from psynet.pytest_psynet import path_to_demo_feature
 from psynet.utils import get_authenticated_session
@@ -17,6 +18,25 @@ def test_graph_chain_trial_maker_gets_a_dashboard_page(launched_experiment):
     page_url = "/dashboard/trial_maker?trial_maker_id=growing_grid"
     assert page_url in index
     assert "Graph: growing_grid" in index
+
+    # Hide every built-in Monitor child, leaving just the trial maker.
+    tabs = DashboardTabs(
+        [
+            DashboardTab(name, f"dashboard_{name}")
+            for name in (
+                "index",
+                "data",
+                "export",
+                "database",
+                "develop",
+                "trial_maker",
+            )
+        ]
+    )
+    menu = launched_experiment.organize_dashboard_tabs(tabs)
+    monitor = next(tab for tab in menu if tab.title == "Monitor")
+    (graph,) = monitor
+    assert monitor.params == graph.params == {"trial_maker_id": "growing_grid"}
 
     page = session.get(f"{base_url}{page_url}")
     page.raise_for_status()
