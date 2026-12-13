@@ -22,6 +22,28 @@ functionality, bug fixes, compatibility implications, changed defaults, migratio
 steps, or state that there are no outward-facing behavior changes.
 -->
 
+## Risks & benefits
+
+<!--
+Summarize the trade-offs so a reviewer can weigh the change at a glance, using
+this structure:
+
+**Benefits:**
+- Concrete wins (e.g. reliability, performance, simpler API).
+
+**Risks / trade-offs:**
+- Regressions, coverage gaps, migration costs, or coupling introduced.
+
+**Verdict:** One-line risk/benefit summary (e.g. "High benefit, low risk — ...").
+-->
+
+## Known limitations
+
+<!--
+Specific gaps this MR leaves, with links to follow-up issues, or "None".
+Weigh the trade-offs it accepts under Risks & benefits instead.
+-->
+
 ## Testing
 
 <!--

@@ -116,9 +116,10 @@ branch diff. Do this even if the current title or description looks close.
 - Title: a concise, accurate summary of the committed change.
 - Description: follow `.gitlab/merge_request_templates/Default.md` and keep
   every section current (Motivation, Summary of changes, Behavior changes,
-  Testing, Automatic code review). Compare each section against the reviewed
-  diff. Look for stale claims: changes that were later reverted or reworked,
-  CI/test statements that no longer hold, and new commits not yet reflected.
+  Risks & benefits with verdict, Known limitations, Testing, Automatic code
+  review). Compare each section against the reviewed diff. Look for stale
+  claims: changes that were later reverted or reworked, CI/test statements
+  that no longer hold, and new commits not yet reflected.
 - Record that `/branch-review` was run in **Automatic code review**,
   including the model used and the reviewed commit.
 - If no merge request exists, say so and skip this step.

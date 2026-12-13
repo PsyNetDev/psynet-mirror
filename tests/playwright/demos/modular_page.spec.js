@@ -177,12 +177,7 @@ async function expectRejectedSubmissionRestores(page, button) {
   await expect(button).not.toHaveAttribute("aria-busy");
 }
 
-test("modular_page feature demo", { tag: "@both" }, async ({ page, context, browserName }) => {
-  test.fail(
-    browserName === "webkit",
-    "Found with Dallinger#10095: on WebKit, the frame-slider video page " +
-      "stays in trialConstruct and never enables Next."
-  );
+test("modular_page feature demo", { tag: "@both" }, async ({ page, context }) => {
   const absDir = path.resolve("demos/features/modular_page");
   await withExperiment(page, context, absDir, async (experimentPage) => {
     const submitTracker = startResponseSubmitTracker(experimentPage);
@@ -265,7 +260,21 @@ test("modular_page feature demo", { tag: "@both" }, async ({ page, context, brow
         "frame slider",
         PROMPT_TIMEOUT_MS
       );
-      await waitForNextEnabled(experimentPage, STEP_TIMEOUT_MS);
+      const frameVideo = experimentPage.locator("#slider-video");
+      await expect(frameVideo).toBeVisible({ timeout: STEP_TIMEOUT_MS });
+      await experimentPage.locator("#slider").fill("0.75");
+      // currentTime can change before the browser finishes decoding the frame.
+      await expect
+        .poll(
+          () =>
+            frameVideo.evaluate((video) => ({
+              error: video.error?.code ?? null,
+              hasFrame: !video.seeking && video.readyState >= video.HAVE_CURRENT_DATA,
+              position: Math.round((video.currentTime / video.duration) * 100)
+            })),
+          { timeout: STEP_TIMEOUT_MS }
+        )
+        .toEqual({ error: null, hasFrame: true, position: 75 });
       await clickNextAndWait(experimentPage, STEP_TIMEOUT_MS);
 
       await expectMainBodyContains(experimentPage, "Metadata", PROMPT_TIMEOUT_MS);

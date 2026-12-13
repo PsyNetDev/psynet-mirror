@@ -70,7 +70,6 @@ def get_timeline():
         Module(
             "game",
             for_loop(
-                label="rounds",
                 iterate_over=range(N_ROUNDS),
                 logic=lambda i: ContributionTrial.cue(round=i),
                 time_estimate_per_iteration=ContributionTrial.time_estimate,

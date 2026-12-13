@@ -367,7 +367,6 @@ class _LiveGameBarrier(GroupBarrier):
         return join(
             arrive,
             conditional(
-                f"{self.id}_no_running_game",
                 lambda participant: _live_game_id(participant, self.id) is None,
                 super().resolve(),
             ),

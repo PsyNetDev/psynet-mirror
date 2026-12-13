@@ -61,13 +61,9 @@ class DummyParticipant:
         self.id = 1
         self.active_sync_groups = {}
         self.sync_group_links = []
-        self.branch_log = []
         self.module_state = DummyModuleState()
         self.current_trial = None
         self.trial_status = None
-
-    def append_branch_log(self, entry):
-        self.branch_log.append(entry)
 
 
 def make_trial_maker(trial_maker_class=ChainTrialMaker, **kwargs):
@@ -1250,8 +1246,7 @@ def test_sync_trial_maker_is_skipped_by_members_who_left_before_any_trial():
         elt.function
         for elt in trial_maker.compile_elts()
         if type(elt).__name__ == "StartSwitch"
-        and elt.label
-        in ("not_left_before_any_trial", "not_left_before_any_trial_wrapup")
+        and "_left_before_any_trial" in elt.function.__code__.co_names
     ]
     participant = DummyParticipant()
     assert len(conditions) == 2

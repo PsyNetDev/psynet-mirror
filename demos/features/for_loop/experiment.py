@@ -10,19 +10,19 @@ class Exp(psynet.experiment.Experiment):
     label = "For loop demo"
 
     timeline = Timeline(
+        # Loop over letters A-C.
         for_loop(
-            label="Looping over letters A-C",
             iterate_over=lambda: ["A", "B", "C"],
+            # For each letter, loop over numbers 1-3.
             logic=lambda letter: for_loop(
-                label="Looping over numbers 1-3",
                 iterate_over=lambda: [1, 2, 3],
                 logic=lambda number: InfoPage(f"{letter}{number}"),
                 time_estimate_per_iteration=5,
             ),
             time_estimate_per_iteration=15,
         ),
+        # Loop over letters D-F.
         for_loop(
-            label="Looping over letters D-F",
             iterate_over=lambda: ["D", "E", "F"],
             logic=lambda letter: InfoPage(f"{letter}"),
             time_estimate_per_iteration=5,

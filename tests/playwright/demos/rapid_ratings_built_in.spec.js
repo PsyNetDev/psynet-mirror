@@ -4,6 +4,7 @@ const { test, expect } = require("../fixtures");
 const {
   assertNoBackendError,
   completeInitialGateway,
+  getPageUuid,
   waitForMainBodyContains,
   withExperiment
 } = require("../psynetHarness");
@@ -140,9 +141,8 @@ test("answers given ahead are each saved once, whatever the replies' timing", {
       expect(picture).toHaveAttribute("src", new RegExp(`${name.replace(" ", "-")}\\.svg\\?v=`), {
         timeout: STEP_TIMEOUT_MS
       });
-    // A double click must not answer twice or warn that the page is loading.
-    const rate = (rating) =>
-      participant.getByRole("button", { name: String(rating), exact: true }).dblclick();
+    const ratingButton = (rating) =>
+      participant.getByRole("button", { name: String(rating), exact: true });
 
     await next();
     await waitForMainBodyContains(participant, "Rate each picture from 1", STEP_TIMEOUT_MS);
@@ -153,7 +153,23 @@ test("answers given ahead are each saved once, whatever the replies' timing", {
     ];
     for (const [i, [name, rating]] of ratings.entries()) {
       await expectPicture(name);
-      await rate(rating);
+      if (name === "orange triangle") {
+        const button = ratingButton(rating);
+        await button.click();
+        await expectPicture("yellow star");
+        await expect(button).toBeEnabled({ timeout: STEP_TIMEOUT_MS });
+        const yellowStarUuid = await getPageUuid(participant);
+        // Model a slower double-click: the browser still reports click count
+        // two, even though the next trial has been enabled for over 300 ms.
+        await participant.waitForTimeout(400);
+        await participant.mouse.down({ clickCount: 2 });
+        await participant.mouse.up({ clickCount: 2 });
+        expect(await button.isEnabled()).toBe(true);
+        expect(await getPageUuid(participant)).toBe(yellowStarUuid);
+      } else {
+        // A double-click must not answer twice or warn that the page is loading.
+        await ratingButton(rating).dblclick();
+      }
       if (i === 3) {
         await waitForMainBodyContains(participant, "Take a short break.", STEP_TIMEOUT_MS);
         await next();

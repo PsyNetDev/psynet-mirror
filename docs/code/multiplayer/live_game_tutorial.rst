@@ -684,8 +684,9 @@ Reference: :ref:`live-games-rewards`.
 The snake page
 ~~~~~~~~~~~~~~
 
-The page needs the size of the board and each player's color. Rather than
-copy these into the JavaScript, the demo keeps them in one place:
+The page needs the size of the board, and the game's own snake colors for
+when it can't use the players' pseudonym colors. Rather than copy these into
+the JavaScript, the demo keeps them in one place:
 
 .. literalinclude:: ../../../demos/experiments/snake_live/experiment.py
    :start-at: #: What the game page needs to draw the board.
@@ -717,8 +718,14 @@ Each view shows the whole board, so the page draws each view as it arrives:
    :dedent:
 
 The view lists the snakes in player order, and ``live.player`` is this
-player's number, so their snake is ``view.snakes[live.player]``, and its
-color is ``board.colors[live.player]``.
+player's number, so their snake is ``view.snakes[live.player]``.
+``live.players`` lists the players in the same order, so a snake's color is
+its player's pseudonym color, ``live.players[i].css_color``, which their
+sticker in the scores also shows. ``snakeColors`` falls back to
+``board.colors`` when two players share a color, or when the page doesn't
+know them, as on an anonymous page. The page also sets ``--snake-players``,
+which the stylesheet uses to fit the board and a row of scores per player
+in the window.
 
 The page sends a turn when the player presses an arrow key, or W, A, S or D.
 It sends nothing before the game starts, after it ends or while the snake is

@@ -229,11 +229,8 @@ To hide the Back button on a page, pass ``show_back_button=False``:
 Branching and repetition
 ------------------------
 
-Each construct takes a label. Give each one a distinct, descriptive label;
-nested loops must use different labels.
-
-:func:`~psynet.timeline.switch` takes a label, a function returning a key,
-and a dictionary mapping keys to logic. Here the key is the answer to the
+:func:`~psynet.timeline.switch` takes a function returning a key and a
+dictionary mapping keys to logic. Here the key is the answer to the
 preceding page:
 
 .. literalinclude:: ../../demos/features/timeline/experiment.py
@@ -241,17 +238,22 @@ preceding page:
    :end-before: while_loop(
    :dedent: 8
 
-:func:`~psynet.timeline.while_loop` takes a label, a ``condition`` and
+:func:`~psynet.timeline.while_loop` takes a ``condition`` and
 ``logic``, plus ``expected_repetitions`` for time estimation. By default
 (``fix_time_credit=True``), every participant gets time credit for
 ``expected_repetitions`` iterations, however many they actually do.
 ``max_loop_time`` limits the time in the loop in seconds; participants who
 reach it while the condition still holds are sent to the unsuccessful end
-unless ``fail_on_timeout=False``. ``extend_while`` is checked at the start of
-each pass through the loop; whenever it returns ``True``, the
-``max_loop_time`` clock restarts from zero, for example while a
+unless ``fail_on_timeout=False``. These participants get the failure tag
+``while_loop:<label>``. Without ``label=...`` the label is the condition's
+function name, or for a lambda its file and line (for example
+``lambda@experiment.py:42``), which changes when lines above the loop are
+edited; pass ``label=`` if an analysis reads the tag. ``extend_while`` is
+checked at the start of each pass through the loop; whenever it returns
+``True``, the ``max_loop_time`` clock restarts from zero, for example while a
 participant's recording is still uploading.
-:func:`~psynet.timeline.conditional` takes a label, a ``condition``, and
+
+:func:`~psynet.timeline.conditional` takes a ``condition``,
 ``logic_if_true`` and ``logic_if_false``. This loop repeats until the random
 score is above 5, with feedback that depends on the score:
 
@@ -260,7 +262,7 @@ score is above 5, with feedback that depends on the score:
    :end-before: ModularPage(
    :dedent: 8
 
-:func:`~psynet.timeline.for_loop` takes keyword arguments only: ``label``,
+:func:`~psynet.timeline.for_loop` takes keyword arguments only:
 ``iterate_over``, a function returning the list for this participant, and
 ``logic``, a function from one item to timeline logic. It needs
 ``time_estimate_per_iteration`` when ``logic`` is a function, and
@@ -288,13 +290,12 @@ follow with a ``conditional``:
 
     join(
         for_loop(
-            label="rounds",
             iterate_over=lambda: range(5),
             logic=lambda n: join(choice_page(n), outcome_page(n)),
             time_estimate_per_iteration=20,
             stop_if=left_pair,
         ),
-        conditional("explain", left_pair, InfoPage("Your partner left.")),
+        conditional(left_pair, InfoPage("Your partner left.")),
     )
 
 Organizing a long timeline
@@ -339,7 +340,6 @@ conditional:
 .. code-block:: python
 
     conditional(
-        "screening_result",
         condition=lambda participant: participant.var.passed_screening,
         logic_if_true=main_task,
         logic_if_false=UnsuccessfulEndPage(failure_tags=["screening"]),

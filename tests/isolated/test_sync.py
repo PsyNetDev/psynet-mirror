@@ -7751,7 +7751,7 @@ def test_skipping_a_group_barrier_forgets_a_time_out(
     (switch,) = [
         elt
         for elt in elts
-        if hasattr(elt, "branch_start_elts") and elt.label.endswith(":in_group")
+        if hasattr(elt, "branch_start_elts") and elt.function == skipped._waits_here
     ]
     skip = elts[elts.index(switch.branch_start_elts[False]) + 1]
     assert isinstance(skip, CodeBlock)

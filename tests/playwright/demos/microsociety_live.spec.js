@@ -51,9 +51,9 @@ test("newcomers sail onto the lake while the founder fishes, and fish on after i
     await founder.evaluate(() => psynet.liveGame.send("move", { spot: 6 }));
     await expect(founder.locator("#fish-rejection")).toHaveText("Your boat is already there.");
 
-    // Once the founder has caught something, so the society has a history,
-    // two newcomers join while the founder fishes, read it, and sail onto
-    // the running lake without waiting.
+    // Once the founder has caught something, two newcomers join while the
+    // founder fishes, read the tips page, and sail onto the running lake
+    // without waiting.
     await expect(founder.locator(".fish-boat-wrapper .fish-count.fish-who-you")).not.toHaveText(
       "You 🐟 0",
       { timeout: STEP_TIMEOUT_MS }
@@ -62,7 +62,7 @@ test("newcomers sail onto the lake while the founder fishes, and fish on after i
     for (const newcomer of newcomers) {
       await waitForPromptContains(newcomer, "The others are already fishing");
     }
-    await checkLayoutAndScreenshot(newcomers[0], "microsociety_live_history");
+    await checkLayoutAndScreenshot(newcomers[0], "microsociety_live_tips");
     await Promise.all(newcomers.map((newcomer) => clickNextAndWait(newcomer)));
     for (const newcomer of newcomers) {
       await expect(spot(newcomer, 1)).toBeEnabled({ timeout: STEP_TIMEOUT_MS });

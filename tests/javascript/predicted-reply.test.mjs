@@ -160,8 +160,8 @@ describe("prefetch after adopting a reply mid-swap", () => {
 });
 
 const submissionCode =
-  serialQueueCode +
-  extract(/let queueSubmission = serialQueue\(\);[\s\S]*?(?=\n    \/\/ Show the page before this one again)/);
+  queueCode +
+  extract(/psynet\.nextPage = async function[\s\S]*?(?=\n    \/\/ Show the page before this one again)/);
 
 describe("nextPage while answers given in advance are sent", () => {
   it("times the answer from the click and ignores a second click", async () => {

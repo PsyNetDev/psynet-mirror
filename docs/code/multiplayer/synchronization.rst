@@ -970,7 +970,7 @@ the same round's trial, the pass closes that round (setting its
                 PageMaker(self.revise_page, time_estimate=10),
             )
 
-    Module("game", for_loop(label="q", iterate_over=range(3),
+    Module("game", for_loop(iterate_over=range(3),
                             logic=lambda q: EstimateTrial.cue({"q": q}, round=q)))
 
 Pages between rounds, or between runs of a module that a loop repeats,
@@ -1035,7 +1035,6 @@ value as ``round=``:
 .. code-block:: python
 
     for_loop(
-        label="questions",
         iterate_over=range(len(QUESTIONS)),
         logic=lambda i: EstimateTrial.cue({"question": i}, round=i),
         time_estimate_per_iteration=EstimateTrial.time_estimate,
@@ -1845,14 +1844,12 @@ For the rest of the timeline:
           return not participant.in_sync_group("team")
 
       for_loop(
-          label="rounds",
           iterate_over=range(N_ROUNDS),
           logic=lambda i: ContributionTrial.cue(round=i),
           time_estimate_per_iteration=ContributionTrial.time_estimate,
           stop_if=left_team,
       ),
       conditional(
-          "left_team",
           left_team,
           InfoPage("Your team went on without you.", time_estimate=5),
       ),

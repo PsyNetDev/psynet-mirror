@@ -37,7 +37,7 @@ the estimate page, labelled ``"estimate"``, stays in
         SimpleGrouper(group_type="team", initial_group_size=2),
         Module(
             "game",
-            for_loop(label="q", iterate_over=range(3),
+            for_loop(iterate_over=range(3),
                      logic=lambda q: EstimateTrial.cue({"q": q}, round=q)),
         ),
     )
@@ -139,7 +139,6 @@ barrier, skip the trial for a player whose partner has gone, with a
         GroupBarrier(id_="ready", group_type="pair",
                      late_after=30, late_action="fail"),
         conditional(
-            "pair_complete",
             pair_is_complete,
             OfferTrial.cue(),
             InfoPage("Your partner left, so you sit this round out.",

@@ -1980,7 +1980,6 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                 time_estimate=0.5,
             ),
             while_loop(
-                "wait_for_assignment_return",
                 condition=lambda participant: not participant.var.assignment_returned,
                 logic=join(
                     AsyncCodeBlock(
@@ -1991,7 +1990,6 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                         cpu_heavy=False,
                     ),
                     conditional(
-                        label="assignment_return_result",
                         condition=lambda participant: (
                             participant.var.assignment_returned
                         ),
@@ -2006,7 +2004,6 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                                 cpu_heavy=False,
                             ),
                             conditional(
-                                "return_for_bonus_credited",
                                 condition=self._return_for_bonus_credited,
                                 logic_if_true=InfoPage(
                                     _p(
@@ -2040,6 +2037,7 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                     ),
                 ),
                 expected_repetitions=1,
+                label="wait_for_assignment_return",
             ),
         )
 

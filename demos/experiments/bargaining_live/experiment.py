@@ -400,12 +400,10 @@ def get_timeline():
         Module(
             "game",
             while_loop(
-                "rounds",
                 keep_playing,
                 join(
                     pairing,
                     switch(
-                        "round",
                         round_status,
                         {
                             "paired": BargainTrial.cue(choose_stake),

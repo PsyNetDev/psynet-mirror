@@ -206,7 +206,7 @@ Read these pages before acting. The "Documentation" section of the experiment's 
   `while_loop` condition or a `for_loop`'s `stop_if`. With the advanced
   `"continue_without_group"` setups, give a synchronized trial maker a solo
   alternative, for example
-  `conditional("paired", in_pair, paired_trials, solo_trials)`.
+  `conditional(in_pair, paired_trials, solo_trials)`.
 - Write each round as one cued trial per player (`Trial.cue()` on a trial
   class with `sync_group_type`): `show_trial` returns the round's pages and
   the `GroupBarrier` that ends the round, and `show_feedback` its outcome.
@@ -219,7 +219,7 @@ Read these pages before acting. The "Documentation" section of the experiment's 
   trial per player per round" of
   `code/multiplayer/writing_a_round_based_experiment`, as in
   `ultimatum_pairing`:
-  `join(pairing, switch("round", round_status, {"paired": OfferTrial.cue(), "sat_out": sitting_out, "no_cohort": []}))`,
+  `join(pairing, switch(round_status, {"paired": OfferTrial.cue(), "sat_out": sitting_out, "no_cohort": []}))`,
   where `round_status` checks `pairing.sat_out(participant)` to tell a
   sit-out from a player whose cohort has ended. Without a cohort, a
   two-way `conditional` is enough (see "Variations" in
@@ -298,11 +298,11 @@ class PickTrial(Trial):
 
 # The Module gives the rounds a module_id to find them by when exporting.
 Module("game", for_loop(
-    label="rounds", iterate_over=range(N_ROUNDS), time_estimate_per_iteration=20,
+    iterate_over=range(N_ROUNDS), time_estimate_per_iteration=20,
     logic=join(
         Regrouper("room", ...),
         # Players the regrouper left out see a page instead of a trial.
-        conditional("in_room", lambda participant: participant.in_sync_group("room"),
+        conditional(lambda participant: participant.in_sync_group("room"),
                     PickTrial.cue({"numbers": NUMBERS}),
                     InfoPage("You skip this round.", time_estimate=5)),
     ),

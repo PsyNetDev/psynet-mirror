@@ -213,7 +213,7 @@ def test_a_release_fails_the_unanswered_filler_trials_it_ends(
         CodeBlock(_start_filler_trial),
         FillerTrial.trial_logic(trial_maker=_CountingTrialMaker()),
     )
-    _use_timeline(exp, for_loop(label="fillers", iterate_over=range(40), logic=filler))
+    _use_timeline(exp, for_loop(iterate_over=range(40), logic=filler))
     try:
         first, waiting = _release_pair(exp)
         first_id = first.id
@@ -372,7 +372,6 @@ def test_a_release_ends_while_loops_inside_the_pass(
     original = exp.timeline
     _CountingTrialMaker.n_finalized = 0
     filler = while_loop(
-        "three_completed",
         lambda: _CountingTrialMaker.n_finalized < 3,
         logic=join(
             CodeBlock(_start_filler_trial),
@@ -509,8 +508,7 @@ def test_re_entering_a_barrier_in_its_released_pass_waits_again(
     exp.timeline = Timeline(
         SimpleGrouper("pair", initial_group_size=2, waiting_logic=_filler("g")),
         for_loop(
-            label="rounds",
-            iterate_over=range(2),
+            iterate_over=["round_0", "round_1"],
             logic=GroupBarrier(
                 id_="turn", group_type="pair", waiting_logic=_filler("turn_filler")
             ),
@@ -524,7 +522,7 @@ def test_re_entering_a_barrier_in_its_released_pass_waits_again(
         db.session.expire_all()
         first = Participant.query.get(first_id)
         assert exp.timeline.get_current_elt(exp, first).label == "turn_filler"
-        assert first.for_loops["rounds"]["index"] == 1
+        assert {"lst": ["round_0", "round_1"], "index": 1} in first.for_loops.values()
     finally:
         exp.timeline = original
 
@@ -570,7 +568,7 @@ def test_waiting_logic_reused_after_the_barrier_is_shown(
     waiting_logic = PageMaker(lambda: _filler("filler"), time_estimate=5)
     exp.timeline = Timeline(
         SimpleGrouper("pair", initial_group_size=2, waiting_logic=waiting_logic),
-        for_loop(label="again", iterate_over=range(1), logic=waiting_logic),
+        for_loop(iterate_over=range(1), logic=waiting_logic),
     )
     try:
         first, last = _working_participants(exp, 2)
@@ -623,7 +621,7 @@ def test_waiting_logic_without_a_page_shows_a_wait_page(
     exp = get_experiment()
     original = exp.timeline
     ready = {"filler": False}
-    filler = conditional("ready", lambda: ready["filler"], _filler("filler"))
+    filler = conditional(lambda: ready["filler"], _filler("filler"))
     waiting_logic = [] if empty == "list" else filler
     _use_timeline(exp, waiting_logic, max_wait_time=5, release_grace=release_grace)
     try:

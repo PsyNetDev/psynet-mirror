@@ -44,9 +44,13 @@ from psynet.timeline import (
     PageMaker,
     ProgressStage,
     ReactiveGoTo,
+    StartWhile,
     Timeline,
     conditional,
+    for_loop,
     join,
+    randomize,
+    sequence,
     switch,
     while_loop,
 )
@@ -59,9 +63,7 @@ def test_conditional_treats_a_truthy_result_as_true():
         InfoPage("Yes", time_estimate=1),
         InfoPage("No", time_estimate=1),
     )
-    elts = conditional(
-        "sent", lambda participant: 4, true_page, false_page, log_chosen_branch=False
-    )
+    elts = conditional(lambda participant: 4, true_page, false_page)
     go_to = next(elt for elt in elts if isinstance(elt, ReactiveGoTo))
     assert (
         go_to.get_target(
@@ -73,7 +75,7 @@ def test_conditional_treats_a_truthy_result_as_true():
 
 def test_switch_with_integer_keys_still_rejects_other_values():
     pages = {n: InfoPage(str(n), time_estimate=1) for n in (0, 1)}
-    elts = switch("n", lambda participant: 2, pages, log_chosen_branch=False)
+    elts = switch(lambda participant: 2, pages)
     go_to = next(elt for elt in elts if isinstance(elt, ReactiveGoTo))
     with pytest.raises(ValueError, match="not present among the target keys"):
         go_to.get_target(
@@ -1817,7 +1819,6 @@ def test_estimate_credit__simple():
 
 def test_estimate_credit__switch__bound_reward_true():
     e = switch(
-        "test",
         lambda experiment, participant: participant.var.switch,
         {
             "a": InfoPage("", time_estimate=3),
@@ -1830,7 +1831,6 @@ def test_estimate_credit__switch__bound_reward_true():
 
 def test_estimate_credit__switch__bound_reward_false():
     e = switch(
-        "test",
         lambda experiment, participant: participant.var.switch,
         {
             "a": InfoPage("", time_estimate=3),
@@ -1844,10 +1844,8 @@ def test_estimate_credit__switch__bound_reward_false():
 
 def test_estimate_credit__while_loop__switch__bound_reward_true():
     e = while_loop(
-        "loop123",
         lambda experiment, participant: experiment.var.not_ready,
         switch(
-            "test",
             lambda experiment, participant: participant.var.switch,
             {
                 "a": InfoPage("", time_estimate=3),
@@ -1862,10 +1860,8 @@ def test_estimate_credit__while_loop__switch__bound_reward_true():
 
 def test_estimate_credit__while_loop__switch__bound_reward_false():
     e = while_loop(
-        "loop",
         lambda experiment, participant: experiment.var.not_ready,
         switch(
-            "test",
             lambda experiment, participant: participant.var.switch,
             {
                 "a": InfoPage("", time_estimate=3),
@@ -1884,7 +1880,6 @@ def test_while_loop_on_timeout_runs_before_failure():
         participant.var.timeout_callback_ran = True
 
     e = while_loop(
-        "loop_with_timeout_callback",
         lambda: True,
         InfoPage("", time_estimate=1),
         expected_repetitions=1,
@@ -1899,12 +1894,60 @@ def test_while_loop_on_timeout_runs_before_failure():
     )
 
 
+def test_deprecated_label_arguments_warn_and_are_ignored():
+    page = InfoPage("", time_estimate=1)
+    with pytest.warns(FutureWarning, match="conditional\\(\\) no longer takes a label"):
+        legacy = conditional("is_adult", lambda: True, page)
+    assert len(legacy) == len(conditional(lambda: True, page))
+    # Dallinger shows one warning per line, so one warning names both.
+    with pytest.warns(FutureWarning) as record:
+        conditional("x", lambda: True, page, log_chosen_branch=False)
+    assert len(record) == 1
+    assert (
+        "a label (positional argument 1, 'x') or log_chosen_branch=; delete both"
+        in str(record[0].message)
+    )
+    # The old positional log_chosen_branch must not become time_estimate,
+    # with or without the label in front of it.
+    for legacy, time, number in [
+        (lambda: conditional("l", lambda: True, page, None, False, True, False), 1, 7),
+        (lambda: conditional(lambda: True, page, None, True, True, False), 1, 6),
+        (lambda: switch("s", lambda: "a", {"a": page}, False, True, False, 3), 3, 6),
+        (lambda: switch(lambda: "a", {"a": page}, True, True, False), 1, 5),
+    ]:
+        message = f"log_chosen_branch \\(positional argument {number}, False\\)"
+        with pytest.warns(FutureWarning, match=message):
+            elts = legacy()
+        assert CreditEstimate(elts).get_max("time") == time
+    for construct, kwargs in [
+        (for_loop, {"iterate_over": ["a"]}),
+        (sequence, {"function": lambda: [0]}),
+        (randomize, {}),
+    ]:
+        with pytest.warns(FutureWarning, match="no longer takes label="):
+            construct(label="x", logic=[page], **kwargs)
+    with pytest.warns(FutureWarning, match="pass it as while_loop"):
+        loop = while_loop("rounds", lambda: True, page, expected_repetitions=1)
+    assert any(isinstance(elt, StartWhile) and elt.label == "rounds" for elt in loop)
+
+
+def test_while_loop_default_label_names_the_condition():
+    def ready():
+        return False
+
+    def label(condition):
+        loop = while_loop(condition, InfoPage("", time_estimate=1), 1)
+        return next(elt.label for elt in loop if isinstance(elt, StartWhile))
+
+    assert label(ready) == "ready"
+    assert label(lambda: False).startswith("lambda@test_timeline.py:")
+
+
 def test_switch_with_trial_maker():
     tm_1 = new_trial_maker(id_="tm-1")
     tm_2 = new_trial_maker(id_="tm-2")
     timeline = Timeline(
         switch(
-            "test",
             lambda experiment, participant: participant.var.switch,
             {
                 "a": tm_1,
