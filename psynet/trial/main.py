@@ -3509,7 +3509,11 @@ class TrialMaker(Module):
                     experiment=experiment, participant=participant, leader=leader
                 )
             if trial_status == "exit" and self.n_repeat_trials > 0:
-                participant.module_state.in_repeat_phase = True
+                group = self._active_sync_group(participant)
+                if group is None:
+                    participant.module_state.in_repeat_phase = True
+                else:
+                    self._init_group_repeats(group)
 
         if participant.module_state.in_repeat_phase:
             trial, trial_status = self._prepare_repeat_trial(
@@ -3530,7 +3534,7 @@ class TrialMaker(Module):
         return trial, trial_status
 
     def _prepare_repeat_trial(self, experiment, participant):
-        if not participant.module_state.trials_to_repeat:
+        if participant.module_state.trials_to_repeat is None:
             self._init_trials_to_repeat(participant)
 
         trials_to_repeat = participant.module_state.trials_to_repeat
@@ -3561,6 +3565,29 @@ class TrialMaker(Module):
             completed_trial_ids, actual_n_repeat_trials
         )
         participant.module_state.repeat_trial_index = 0
+
+    def _init_group_repeats(self, group):
+        """Sample shared rounds once, before followers see the leader's first repeat."""
+        states = [p.module_state for p in group.active_participants]
+        originals = db.session.query(
+            Trial.sync_group_round_id, Trial.module_state_id, Trial.id
+        ).filter(
+            Trial.trial_maker_id == self.id,
+            Trial.sync_group_id == group.id,
+            Trial.module_state_id.in_([s.id for s in states]),
+            Trial.sync_group_round_id.isnot(None),
+            Trial.complete,
+            ~Trial.is_repeat_trial,
+        )
+        by_round = {}
+        for round_id, state_id, trial_id in originals.order_by(Trial.id):
+            by_round.setdefault(round_id, {})[state_id] = trial_id
+        shared = [r for r in by_round.values() if len(r) == len(states)]
+        plan = random.sample(shared, min(len(shared), self.n_repeat_trials))
+        for state in states:
+            state.in_repeat_phase = True
+            state.trials_to_repeat = [r[state.id] for r in plan]
+            state.repeat_trial_index = 0
 
     def cue_trial(self):
         """
@@ -3660,6 +3687,13 @@ class TrialMaker(Module):
         self._close_group_rounds(group)
 
         leader, followers = group.leader, group.active_followers
+        members = [leader, *followers]
+        repeating = [p.module_state.in_repeat_phase for p in members]
+        if any(repeating) and not all(repeating):
+            # A newcomer has no original trial in any remaining repeat round.
+            for member in members:
+                member.current_trial, member.trial_status = None, "exit"
+            return
         leader.current_trial, leader.trial_status = self._prepare_trial(
             experiment=experiment, participant=leader
         )
@@ -3667,7 +3701,7 @@ class TrialMaker(Module):
             follower.current_trial, follower.trial_status = self._prepare_trial(
                 experiment=experiment, participant=follower, leader=leader
             )
-        self._start_group_round(group, [leader, *followers])
+        self._start_group_round(group, members)
 
     def _close_group_rounds(self, group: SyncGroup):
         """Close the group's rounds of this trial maker that no barrier in the trial closed.

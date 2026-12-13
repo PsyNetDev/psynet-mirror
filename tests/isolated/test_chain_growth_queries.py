@@ -1472,6 +1472,74 @@ def test_graph_failed_source_chain_does_not_block_its_targets(db_session, partic
     assert list(networks[3].head.incoming_contents) == [2]
 
 
+def team_repeat_maker(n_rounds, members):
+    maker = make_graph_trial_maker(
+        ring(n_rounds),
+        node_class=CountingGraphNode,
+        n_generations=1,
+        sync_group_type="society",
+        trials_per_node=None,
+        groups_per_node=1,
+        max_trials_per_participant=n_rounds,
+        n_repeat_trials=n_rounds,
+    )
+    maker.create_networks_across(get_experiment())
+    for member in members:
+        initialize_trial_maker_state(maker, member)
+        member.module_state.trial_maker_initialized = True
+    return maker
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_failing_a_team_repeat_does_not_mark_the_original_output(db_session):
+    members = [new_participant(), new_participant()]
+    maker = team_repeat_maker(1, members)
+    group = holders_group(members)
+    group.leader = members[0]
+    play_round(maker, group, members)
+    originals = [p.current_trial for p in members]
+    poll_growth(maker)
+    child = graph_networks(maker)[0].head
+    assert child.degree == 1
+
+    play_round(maker, group, members)
+    members[1].current_trial.fail(reason="invalid repeat")
+    assert not child.parent.output_includes_failed_trial
+    assert not child.made_from_failed_trial
+    for member, original in zip(members, originals):
+        assert member.current_trial.is_repeat_trial
+        assert member.current_trial.parent_trial == original
+    assert play_round(maker, group, members) == {}
+    assert all(p.trial_status == "exit" for p in members)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("join_after", [1, 2, 3])
+def test_team_repeats_only_rounds_shared_with_a_newcomer(db_session, join_after):
+    a, b = new_participant(), new_participant()
+    maker = team_repeat_maker(2, [a, b])
+    group = holders_group([a])
+    group.leader = a
+    # The first two rounds are originals, the third is already a repeat.
+    for _ in range(join_after):
+        assert play_round(maker, group, [a])
+    group.add_participant(b)
+    if join_after == 1:  # Only the second round is shared.
+        play_round(maker, group, [a, b])
+        second = a.current_trial
+        play_round(maker, group, [a, b])
+        assert a.current_trial.parent_trial == second
+        assert b.current_trial.parent_trial.group_round == second.group_round
+    assert play_round(maker, group, [a, b]) == {}
+    assert a.trial_status == b.trial_status == "exit"
+
+
 @pytest.mark.parametrize(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
