@@ -54,7 +54,7 @@ def _live_game_refusal(trial_maker_id, trial_class):
 
 
 class _PlanFailed(Exception):
-    """``score_generation`` or ``plan_generation`` raised, or a plan couldn't be applied, during a round's release."""
+    """Scoring, planning or applying a generation failed during round release."""
 
     def __init__(self, generation, hook):
         super().__init__(f"{hook} failed for generation {generation}")
@@ -158,8 +158,7 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             raise TypeError(
                 f"{node_class.__name__} is used with vertex holders, so it "
                 "must define content_without_responses(experiment): the node's "
-                "content when nobody answered this round, because its member "
-                "timed out or no member held the vertex.\n"
+                "content when a vertex has no usable answer this round.\n"
                 "- If the content is a state that persists, such as an estimate "
                 "or opinion, return self.own_content to keep it.\n"
                 "- If it is an action taken each round, such as a contribution "
@@ -235,6 +234,14 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
     def _store_output(self, node, experiment, participant=None):
         """Read under the node lock; only the end of a held round can produce output."""
         node._lock()
+
+    def _has_pending_trials_for_node(self, node_cls):
+        # A member removed mid-trial can leave an unfinished trial behind.
+        # Once round release has stored the fallback, that trial cannot
+        # contribute, even if the member returns to submit an answer.
+        return node_cls.output_without_responses.is_not(
+            True
+        ) & super()._has_pending_trials_for_node(node_cls)
 
     def _try_to_prepare_trial_group(self, group, participants):
         """End the group's last round and start its next one."""
@@ -503,12 +510,18 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
                     v for pid, v in previous.items() if pid in kept_ids
                 }
                 self._plan_generation(experiment, population, generation, leavers)
+            hook = "grow_network"
+            for network in playing:
+                if not self.grow_network(network, experiment, check_readiness=False):
+                    # The population advances as a unit. Roll back earlier
+                    # vertices rather than silently leaving this one behind.
+                    raise RuntimeError(
+                        f"Vertex {network.vertex_id} did not grow into generation {generation}."
+                    )
         except Exception as err:
             if is_transient_transaction_error(err):
                 raise
             raise _PlanFailed(hook_generation, hook) from err
-        for network in playing:
-            self.grow_network(network, experiment, check_readiness=False)
         for vertex in self._vertices_without_networks().filter(
             GraphChainVertex.population == population.number,
             GraphChainVertex.first_generation == generation,

@@ -2833,7 +2833,7 @@ def holders_group(members):
     return group
 
 
-def play_round(trial_maker, group, members, timed_out=()):
+def play_round(trial_maker, group, members, timed_out=(), unfinished=()):
     """Release the members from the round barrier, then answer their trials."""
     for member in members:
         if member.module_state is None:
@@ -2843,7 +2843,7 @@ def play_round(trial_maker, group, members, timed_out=()):
     holders = {}
     for member in members:
         trial = member.current_trial
-        if trial is not None:
+        if trial is not None and member not in unfinished:
             trial.answer = member.id
             trial.complete = trial.finalized = True
             trial.time_limit_reached = member in timed_out
@@ -2968,6 +2968,34 @@ def test_vertex_holders_rounds(db_session):
     # Nobody held vertex 9, so its final node keeps its content.
     assert node(3, 9).own_content == "kept"
     assert node(3, 0).own_content == a.id
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("replace", [True, False])
+def test_held_round_advances_when_a_late_member_leaves_mid_trial(db_session, replace):
+    maker = held_trial_maker(
+        replace_leavers=replace, sync_group_late_action="leave_group"
+    )
+    a, b, c = [new_participant() for _ in range(3)]
+    group = holders_group([a, b, c])
+    play_round(maker, group, [a, b, c], unfinished=[b])
+    group.remove_participant(b, reason="late")
+    assert not b.current_trial.failed and not b.current_trial.complete
+
+    holders = {a: 0, c: 2}
+    if replace:
+        newcomer = new_participant()
+        group.add_participant(newcomer)
+        holders[newcomer] = 1
+    members = list(holders)
+    assert play_round(maker, group, members) == holders
+    assert held_node(1, 1).own_content == "kept"
+    assert play_round(maker, group, members) == holders
+    assert play_round(maker, group, members) == {}
+    assert all(held_node(3, v).own_content == p.id for p, v in holders.items())
 
 
 @pytest.mark.parametrize(
@@ -3119,20 +3147,26 @@ def test_vertex_holders_wait_for_async_post_trial(db_session):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-def test_vertex_holders_plan_error_fails_the_group(db_session):
+@pytest.mark.parametrize("failure", ["plan", "growth"])
+def test_vertex_holders_round_error_fails_the_group(db_session, failure):
     trial_maker = held_trial_maker()
-    trial_maker.changes = {1: {"add_vertices": [0]}}
+    if failure == "plan":
+        trial_maker.changes = {1: {"add_vertices": [0]}}
     a, b, c = [new_participant() for _ in range(3)]
     group = holders_group([a, b, c])
     n_errors = ErrorRecord.query.count()
 
     play_round(trial_maker, group, [a, b, c])
+    if failure == "growth":
+        # The first vertex has already grown when the second refuses.
+        held_node(0, 1).can_spawn = False
     assert play_round(trial_maker, group, [a, b, c]) == {}
 
     assert all(m.failed and m.trial_status == "exit" for m in [a, b, c])
     assert not group.active
     assert ErrorRecord.query.count() == n_errors + 1
     assert not held_node(0, 0).has_output
+    assert not trial_maker.get_nodes(1)
     # The dashboard shows that the population ended, not that it waits.
     (population,) = graph_chain_dashboard_data(trial_maker)["populations"]
     assert {n["status"] for n in population["nodes"]} == {"ended"}

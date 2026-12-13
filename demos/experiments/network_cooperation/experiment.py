@@ -126,7 +126,7 @@ class ChoiceTrial(GraphChainTrial):
                 bot_response=lambda: bot_choice(me, neighbours),
             )
         ]
-        if self.node.population_label == "changing":
+        if self.node.population_label == "changing" and round_ + 1 < N_ROUNDS:
             others = [v for v in players if v != me and v not in neighbours]
             choices = [f"cut_{v}" for v in neighbours] + [f"link_{v}" for v in others]
             labels = [f"Cut my link with Player {PLAYERS[v]}" for v in neighbours] + [
