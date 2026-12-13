@@ -22,7 +22,12 @@ from sqlalchemy import select
 from psynet.data import db
 from psynet.sync import SyncGroup
 from psynet.trial.chain import _answer_count, _viable_trial_count_expression
-from psynet.trial.graph import GraphChainEdge, GraphChainGeneration, GraphChainVertex
+from psynet.trial.graph import (
+    GraphChainEdge,
+    GraphChainGeneration,
+    GraphChainVertex,
+    _left_mid_trial,
+)
 from psynet.trial.held_graph import HeldGraphChainTrialMaker
 from psynet.trial.main import Trial
 from psynet.utils import get_logger
@@ -191,7 +196,8 @@ def _node_states(trial_maker, populations, ended_populations, planned):
         return {}
     nodes = _by_id(node_cls, [row[0] for row in rows])
     networks = _by_id(network_cls, {row[1] for row in rows})
-    trials = _trials_by_node(nodes)
+    holders = isinstance(trial_maker, HeldGraphChainTrialMaker)
+    trials = _trials_by_node(nodes, holders)
 
     # A failed node's replacement has the same vertex and generation; show
     # the live node, or else the latest failed one.
@@ -203,7 +209,6 @@ def _node_states(trial_maker, populations, ended_populations, planned):
         if key not in shown or rank > shown[key][0]:
             shown[key] = (rank, row)
 
-    holders = isinstance(trial_maker, HeldGraphChainTrialMaker)
     if holders:
         started_rounds = {(nodes[i].population, nodes[i].degree) for i in trials}
     states = {}
@@ -213,6 +218,10 @@ def _node_states(trial_maker, populations, ended_populations, planned):
             # Created during this refresh; include it on the next one.
             continue
         answers = trials.get(node.id, [])
+        # Held nodes have at most one assignment. Keep its history even
+        # when it can no longer contribute to the round.
+        if holders and answers and answers[0]["status"] in ("abandoned", "timed out"):
+            total = n_pending = 0
         jobs = sorted({t["job"] for t in answers if t["job"]})
         pending_repeats = sum(
             t["is_repeat_trial"] and t["status"] in ("in progress", "processing")
@@ -310,7 +319,7 @@ def _by_id(cls, ids):
     return {obj.id: obj for obj in cls.query.filter(cls.id.in_(list(ids)))}
 
 
-def _trials_by_node(nodes):
+def _trials_by_node(nodes, holders):
     now = timenow()
     trials = {}
     query = db.session.execute(
@@ -318,6 +327,7 @@ def _trials_by_node(nodes):
             Trial.id,
             Trial.node_id,
             Trial.participant_id,
+            Trial.sync_group_outcome,
             Trial.is_repeat_trial,
             Trial.failed,
             Trial.finalized,
@@ -336,6 +346,11 @@ def _trials_by_node(nodes):
         job = None
         if trial.failed:
             status = "failed"
+        elif holders and (
+            _left_mid_trial(trial)
+            or (nodes[trial.node_id].output_without_responses and not trial.finalized)
+        ):
+            status = "abandoned"
         elif trial.finalized:
             status = "timed out" if trial.time_limit_reached else "complete"
         elif (
