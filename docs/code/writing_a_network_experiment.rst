@@ -212,8 +212,8 @@ groups alternate between conditions:
         )
 
 The node class must define ``content_without_responses``: what a node
-passes on when its member's trial failed or timed out, or nobody held
-its vertex. Return ``self.own_content`` when the
+passes on when nobody held the vertex, its member left mid-trial, or the
+trial failed or timed out. Return ``self.own_content`` when the
 content is a state that persists, such as an estimate, and a "no action"
 value, such as ``None``, when it is something done each round, such as a
 contribution. Either way the node is marked ``output_without_responses``.
@@ -343,7 +343,7 @@ about; all are ``False`` unless stated:
        ``output_includes_failed_trial``, down its chain or along an edge.
    * - ``output_without_responses``
      - :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`: the
-       vertex was vacant or its trial failed or timed out, so its output
+       vertex had no usable answer at round end, so its output
        came from ``content_without_responses``.
 
 With the same people throughout, each trial also records the group that
