@@ -60,15 +60,15 @@ experiment = [
     "botocore",
     # 13.1.0 runs local PostgreSQL 18, which `psynet services ensure` matches.
     # Pinned to the head of Dallinger#10544 (a CPU job's threads finish
-    # before its process exits, and CPU workers call the experiment's
-    # cpu_worker_warm_up before forking jobs), on top of Dallinger master
-    # after 13.1.0: Dallinger#10423 (the dev server keeps serving while its
-    # reloader scans and its queries run), Dallinger#10431 (live game runner
-    # stats), Dallinger#10459 and #10484 (CPU workers and their job
-    # timeouts), Dallinger#10473 (dev worker and clock start without
-    # auto-reload) and Dallinger#10525 (gunicorn freezes the garbage
-    # collector before forking), until they are released.
-    "dallinger[docker] @ git+https://github.com/Dallinger/Dallinger.git@0235da8030dcac8c208cd55036ce5c2b680b00b9",
+    # before its process exits, and CPU workers configure the SQLAlchemy
+    # mappers and call the experiment's cpu_worker_warm_up before forking
+    # jobs), on top of Dallinger master after 13.1.0: Dallinger#10423 (the
+    # dev server keeps serving while its reloader scans and its queries run),
+    # Dallinger#10431 (live game runner stats), Dallinger#10459 and #10484
+    # (CPU workers and their job timeouts), Dallinger#10473 (dev worker and
+    # clock start without auto-reload) and Dallinger#10525 (gunicorn freezes
+    # the garbage collector before forking), until they are released.
+    "dallinger[docker] @ git+https://github.com/Dallinger/Dallinger.git@87e88ed8f63b0c3549a8a60ae12cf527d423fb99",
     "debugpy",
     "dominate>=3.1",
     "flask",

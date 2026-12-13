@@ -1859,14 +1859,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         table's rows by ID, by running them on an ID that doesn't exist.
         """
         import dallinger.experiment_server.sockets  # noqa: F401
-        from sqlalchemy.orm import configure_mappers
 
         import psynet.trial.static  # noqa: F401
 
         from .async_job import AsyncJob
 
         get_experiment()
-        configure_mappers()
         for mapper in SQLBase.registry.mappers:
             id_column = mapper.columns.get("id")
             if id_column is not None and isinstance(id_column.type, Integer):
