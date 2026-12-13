@@ -407,8 +407,10 @@
             ? `Waiting to ${action} because ${reasons.join(" and ")}.`
             : `About to ${action} into generation ${next}.`;
         if ((node.waiting_for.unplanned || node.waiting_for.unscored) && data.waits_for_previous_generation) {
+            const missing = new Set(data.unfinished_vertices[next - 1]);
             const unfinished = data.nodes.filter(
-                (n) => n.generation <= next - 1 && (n.status === "not_started" || awaitingTrials(n, next - 1)) && !incoming.includes(n.vertex_id),
+                (n) => missing.has(n.vertex_id) && !incoming.includes(n.vertex_id)
+                    && n.generation < next && (n.status === "not_started" || awaitingTrials(n, next - 1)),
             );
             if (unfinished.length) {
                 const held = unfinished.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} (${escapeHtml(blockerLabel(n))})`);

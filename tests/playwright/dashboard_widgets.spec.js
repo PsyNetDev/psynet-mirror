@@ -87,8 +87,15 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
       status: "waiting", output: "done", waiting_for: { incoming: [], repeats: 1 }
     });
     Object.assign(growing.nodes.find(n => n.vertex_id === 4), {
-      status: "waiting", waiting_for: { incoming: [1] }
+      status: "waiting", waiting_for: { incoming: [1], unplanned: true }
     });
+    // Vertex 2 also has a repeat, but retired at generation 1. The planner
+    // needs 1 and 5, not 2, before it can plan generation 2.
+    growing.vertices.find(v => v.id === 2).last_generation = 1;
+    Object.assign(growing.nodes.find(n => n.vertex_id === 2), {
+      status: "waiting", output: "done", waiting_for: { incoming: [], repeats: 1 }
+    });
+    growing.unfinished_vertices = { 1: [1, 5] };
     // In the other population, only the repeat without a stored output blocks planning.
     data.waits_for_previous_generation = true;
     const [waiting, pending, stored] = initial.nodes;
@@ -97,6 +104,7 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
       Object.assign(node, { status: "waiting", waiting_for: { incoming: [], repeats: 1 } });
     }
     stored.output = "done";
+    data.populations[1].unfinished_vertices = { 0: [pending.vertex_id] };
     await page.route("**/dashboard/trial_maker/data?*", route => route.fulfill({ json: data }));
 
     const live = page.locator("#graph-chain-live");
@@ -135,6 +143,8 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
     const details = page.locator("#graph-chain-details");
     await page.locator('td[data-vertex="4"][data-generation="1"]').click();
     await expect(details).toContainText("vertex 1 at generation 0 (repeat pending)");
+    await expect(details).toContainText("Still unfinished: vertex 5");
+    await expect(details).not.toContainText("vertex 2 (repeat pending)");
     await details.getByRole("link", { name: "1", exact: true }).first().click();
     await expect(details).toContainText("Waiting for 1 repeat trial");
     await population.selectOption("1");
@@ -143,6 +153,8 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
     await expect(details).toContainText(`vertex ${pending.vertex_id} (repeat pending)`);
     await expect(details).not.toContainText(`vertex ${stored.vertex_id} (repeat pending)`);
     await population.selectOption("0");
+    await live.check();
+    await expect(change).toContainText("added vertices 4");
     await page.locator("#graph-chain-generation").press("Home");
     await expect(live).not.toBeChecked();
     await expect(change).toHaveText("The initial network.");

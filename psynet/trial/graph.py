@@ -1869,11 +1869,16 @@ class GraphChainTrialMaker(ChainTrialMaker):
         # finished it, and a population with no chain left plans nothing.
         if not db.session.scalar(select(ready.exists())):
             return False
+        waiting = self._missing_generation_outputs(population, generation - 1)
+        return not db.session.scalar(select(waiting.exists()))
+
+    def _missing_generation_outputs(self, population, generation):
+        """Select the live vertices whose outputs the next plan still needs."""
+        ready = self._ready_head_network_ids(population, generation)
         network = aliased(self.network_class)
-        waiting = self._live_vertices(population, generation - 1, network).where(
+        return self._live_vertices(population, generation, network).where(
             or_(network.id.is_(None), network.id.not_in(ready))
         )
-        return not db.session.scalar(select(waiting.exists()))
 
     def _plan_generation(self, experiment, population, generation, leavers=()):
         """Apply and record the change that :meth:`plan_generation` returns for ``generation``.

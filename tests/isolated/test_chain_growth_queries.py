@@ -1882,6 +1882,35 @@ def test_graph_dashboard_data_explains_waiting(db_session, participant):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_dashboard_excludes_retired_vertices_from_planning(db_session, participant):
+    maker = make_graph_trial_maker(
+        {"vertices": [0, 1, 2], "edges": []},
+        maker_class=PlannedGraphTrialMaker,
+        n_generations=3,
+    )
+    maker.planned = []
+    maker.changes = {1: {"remove_vertices": [0]}}
+    maker.create_networks_across(get_experiment())
+    finish_heads(maker, participant, [0, 1, 2])
+    maker.prepare_to_grow(get_experiment())
+    repeat = add_trial(
+        GrowthQueryGraphTrial, maker.get_nodes(0)[0], participant, finalized=False
+    )
+    repeat.is_repeat_trial = True
+    poll_growth(maker)
+    finish_heads(maker, participant, [1])
+    poll_growth(maker)
+    (population,) = maker.dashboard_data()["populations"]
+    assert population["unfinished_vertices"] == {1: [2]}
+    finish_heads(maker, participant, [2])
+    poll_growth(maker)
+    assert maker.planned == [1, 2] and not repeat.finalized
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_wait_for_previous_generation(db_session, participant):
     # Overriding plan_generation waits for the whole previous generation by default.
     trial_maker = make_graph_trial_maker(

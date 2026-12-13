@@ -51,7 +51,8 @@ def graph_chain_dashboard_data(trial_maker):
         :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`; and
         ``populations``, one entry per population, with its ``number``,
         ``label`` and ``sync_group_id``, its ``vertices`` and ``edges`` with
-        the generations they apply to, ``planned_generations``, ``nodes``
+        the generations they apply to, ``planned_generations``,
+        ``unfinished_vertices`` by generation for pending plans and scores, ``nodes``
         with one entry per node (and per added vertex that hasn't started)
         and ``max_generation``.
     """
@@ -121,6 +122,15 @@ def _population_data(trial_maker, population, nodes, vertices, edges, generation
         + generations
         + [0]
     )
+    # Share the planner's membership check. A removed vertex may still
+    # have a pending repeat but no longer hold up the next generation.
+    waiting = {
+        node["generation"]
+        for node in nodes
+        if trial_maker.wait_for_previous_generation
+        and (reason := node["waiting_for"])
+        and (reason.get("unplanned") or reason.get("unscored"))
+    }
     return {
         "number": number,
         "label": population.label,
@@ -144,6 +154,12 @@ def _population_data(trial_maker, population, nodes, vertices, edges, generation
             for edge in edges
         ],
         "planned_generations": generations,
+        "unfinished_vertices": {
+            g: sorted(
+                db.session.scalars(trial_maker._missing_generation_outputs(number, g))
+            )
+            for g in waiting
+        },
         "nodes": nodes,
     }
 
