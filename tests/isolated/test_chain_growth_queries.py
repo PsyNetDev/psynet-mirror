@@ -1533,6 +1533,28 @@ def test_graph_plan_generation_adds_and_removes_vertices(db_session, participant
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_dashboard_counts_teams(db_session, participant):
+    maker = make_graph_trial_maker(
+        ring(1), sync_group_type="main", groups_per_node=2, trials_per_node=None
+    )
+    maker.create_networks_across(get_experiment())
+    node = maker.get_nodes(0)[0]
+    for group_id in (1, 1, 2, 2):
+        trial = add_trial(
+            GrowthQueryGraphTrial, node, participant, finalized=group_id == 1
+        )
+        trial.sync_group_id = group_id
+    data = maker.dashboard_data()
+    assert data["counts_groups"]
+    (state,) = data["populations"][0]["nodes"]
+    assert state["n_completed_trials"] == state["n_pending_trials"] == 1
+    assert state["target_n_trials"] == 2
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_dashboard_data_explains_waiting(db_session, participant):
     trial_maker = make_graph_trial_maker(
         {"vertices": [1, 2], "edges": [{"origin": 2, "target": 1}]},
@@ -1557,6 +1579,7 @@ def test_graph_dashboard_data_explains_waiting(db_session, participant):
     assert states()[1, 0]["waiting_for"] == {
         "incoming": [2],
         "unplanned": True,
+        "unscored": False,
         "round": False,
     }
 
@@ -2793,6 +2816,10 @@ def test_vertex_holders_newcomers_resume_after_everyone_retired(db_session):
     # empty group stays open for newcomers.
     assert play_round(trial_maker, group, [a, b]) == {}
     assert group.n_active_participants == 0 and group.stays_open_while_empty
+    nodes = trial_maker.dashboard_data()["populations"][0]["nodes"]
+    assert {n["waiting_for"]["newcomers"] for n in nodes if n["generation"] == 1} == {
+        True
+    }
     group.add_participant(c)
     assert play_round(trial_maker, group, [c]) == {c: 0}
     assert c.current_trial.node.degree == 1

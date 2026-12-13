@@ -17,11 +17,11 @@ shares its conditions with network growth; don't reimplement them here.
 """
 
 from dallinger.models import timenow
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from psynet.data import db
 from psynet.sync import SyncGroup
-from psynet.trial.chain import _answer_key
+from psynet.trial.chain import _answer_count
 from psynet.trial.graph import GraphChainEdge, GraphChainGeneration, GraphChainVertex
 from psynet.trial.held_graph import HeldGraphChainTrialMaker
 from psynet.trial.main import Trial
@@ -70,8 +70,9 @@ def graph_chain_dashboard_data(trial_maker):
             GraphChainEdge.origin_vertex_id, GraphChainEdge.target_vertex_id
         )
     )
-    ended = _ended_populations(trial_maker) if held else set()
-    nodes = _node_states(trial_maker, ended, planned)
+    populations = {p.number: p for p in trial_maker.populations}
+    ended = _ended_populations(populations.values()) if held else set()
+    nodes = _node_states(trial_maker, populations, ended, planned)
     return {
         "trial_maker_id": trial_maker.id,
         "plans_generations": trial_maker.plans_generations and not held,
@@ -89,7 +90,7 @@ def graph_chain_dashboard_data(trial_maker):
                 edges.get(population.number, []),
                 planned.get(population.number, []),
             )
-            for population in trial_maker.populations
+            for population in populations.values()
         ],
     }
 
@@ -107,7 +108,7 @@ def _population_data(trial_maker, population, nodes, vertices, edges, generation
     for vertex in vertices:
         if vertex.vertex_id not in started:
             nodes.append(
-                _unstarted_vertex_state(trial_maker, number, vertex, generations)
+                _unstarted_vertex_state(trial_maker, population, vertex, generations)
             )
 
     max_generation = max(
@@ -143,35 +144,28 @@ def _population_data(trial_maker, population, nodes, vertices, edges, generation
     }
 
 
-def _ended_populations(trial_maker):
+def _ended_populations(populations):
     """Return the numbers of held populations whose group has closed."""
     groups = {
         group.id: group
         for group in SyncGroup.query.filter(
-            SyncGroup.id.in_(
-                [p.sync_group_id for p in trial_maker.populations if p.sync_group_id]
-            )
+            SyncGroup.id.in_([p.sync_group_id for p in populations if p.sync_group_id])
         )
     }
     return {
         p.number
-        for p in trial_maker.populations
+        for p in populations
         if p.sync_group_id is not None
         and not getattr(groups.get(p.sync_group_id), "active", False)
     }
 
 
-def _node_states(trial_maker, ended_populations, planned):
+def _node_states(trial_maker, populations, ended_populations, planned):
     """Return the shown node states, by population number."""
     network_cls, node_cls = trial_maker.network_class, trial_maker.node_class
-    pending_count = (
-        func.count(_answer_key(Trial.__table__).distinct())
-        if trial_maker._counts_groups
-        else func.count()
-    )
     n_pending = (
         trial_maker._pending_trials_for_node(node_cls)
-        .with_only_columns(pending_count)
+        .with_only_columns(_answer_count(trial_maker._counts_groups))
         .scalar_subquery()
     )
     # Selecting whole node entities here would break the correlation of the
@@ -205,9 +199,14 @@ def _node_states(trial_maker, ended_populations, planned):
             shown[key] = (rank, row)
 
     holders = isinstance(trial_maker, HeldGraphChainTrialMaker)
+    if holders:
+        started_rounds = {(nodes[i].population, nodes[i].degree) for i in trials}
     states = {}
     for _, (node_id, network_id, n_completed, n_pending, ready) in shown.values():
         node, network = nodes[node_id], networks[network_id]
+        if network.population not in populations:
+            # Created during this refresh; include it on the next one.
+            continue
         state = {
             "id": node.id,
             "vertex_id": network.vertex_id,
@@ -231,14 +230,16 @@ def _node_states(trial_maker, ended_populations, planned):
         elif network.population in ended_populations:
             state["status"] = "ended"
         elif holders and not ready and state["holder"] is None and not n_pending:
-            # Nobody holds the vertex this round, so it grows from
-            # content_without_responses once the group finishes.
+            # After an entire cohort retires, the round hasn't started yet.
+            # Newcomers can still answer these nodes.
+            started = (network.population, node.degree) in started_rounds
             state["status"] = "waiting"
             state["waiting_for"] = {
                 "incoming": [],
                 "unplanned": False,
-                "round": True,
-                "vacant": True,
+                "round": started,
+                "vacant": started,
+                "newcomers": not started,
             }
         elif not ready:
             state["status"] = "collecting"
@@ -246,7 +247,7 @@ def _node_states(trial_maker, ended_populations, planned):
             state["status"] = "waiting"
             state["waiting_for"] = _waiting_for(
                 trial_maker,
-                network.population,
+                populations[network.population],
                 network.vertex_id,
                 node.degree + 1,
                 planned.get(network.population, []),
@@ -303,7 +304,9 @@ def _trials_by_node(nodes):
                 "id": trial.id,
                 "participant_id": trial.participant_id,
                 "status": status,
-                "seconds_since_start": int((now - trial.creation_time).total_seconds()),
+                "seconds_since_start": max(
+                    0, int((now - trial.creation_time).total_seconds())
+                ),
                 "answer": _summarize_answer(trial.answer),
                 "failed_reason": trial.failed_reason if trial.failed else None,
             }

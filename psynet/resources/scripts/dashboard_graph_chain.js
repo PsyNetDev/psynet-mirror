@@ -79,9 +79,10 @@
     function renderPopulationSelect() {
         const populations = payload.populations;
         populationSelect.closest("div").hidden = populations.length < 2;
-        const options = populations.map((p) => `<option value="${p.number}">${escapeHtml(populationName(p))}</option>`).join("");
-        if (populationSelect.innerHTML !== options) {
-            populationSelect.innerHTML = options;
+        const options = populationSelect.options;
+        if (options.length !== populations.length || populations.some((p, i) =>
+            options[i].value !== String(p.number) || options[i].textContent !== populationName(p))) {
+            populationSelect.replaceChildren(...populations.map((p) => new Option(populationName(p), p.number)));
         }
         populationSelect.value = populationNumber;
     }
@@ -352,6 +353,9 @@
 
     function describeWaiting(node) {
         const next = nextGeneration(node);
+        if (node.waiting_for.newcomers) {
+            return `Waiting for newcomers to start round ${next - 1}.`;
+        }
         if (node.waiting_for.vacant) {
             return `Nobody holds this vertex in round ${next - 1}, so once the group finishes the round it passes on content_without_responses.`;
         }
@@ -365,20 +369,22 @@
             const which = incoming.length === 1 ? `incoming vertex ${links} hasn't` : `incoming vertices ${links} haven't`;
             reasons.push(`${which} finished generation ${next - 1}`);
         }
-        if (node.waiting_for.unplanned) {
-            reasons.push(`the changes for generation ${next} haven't been decided yet`);
+        if (node.waiting_for.unscored) {
+            reasons.push(`generation ${next - 1} hasn't been scored yet`);
+        } else if (node.waiting_for.unplanned) {
+            reasons.push(`generation ${next} hasn't been planned yet`);
         }
         const action = node.status === "not_started" ? "start" : "grow";
         let html = reasons.length
             ? `Waiting to ${action} because ${reasons.join(" and ")}.`
             : `About to ${action} into generation ${next}.`;
-        if (node.waiting_for.unplanned && data.waits_for_previous_generation) {
+        if ((node.waiting_for.unplanned || node.waiting_for.unscored) && data.waits_for_previous_generation) {
             const unfinished = data.nodes.filter(
                 (n) => n.generation === next - 1 && ["collecting", "not_started"].includes(n.status) && !incoming.includes(n.vertex_id),
             );
             if (unfinished.length) {
                 const held = unfinished.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} (${progress(n) || "not started"})`);
-                html += ` Generation ${next} is planned once every vertex has finished generation ${next - 1}; still unfinished: ${held.join(", ")}.`;
+                html += ` Generation ${next} waits for every vertex to finish generation ${next - 1}. Still collecting answers or waiting to start: ${held.join(", ")}.`;
             }
         }
         const roots = rootBlockers(node);

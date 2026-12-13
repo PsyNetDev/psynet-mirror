@@ -2363,17 +2363,23 @@ class GraphChainTrialMaker(ChainTrialMaker):
         dict
             ``"incoming"``: the incoming vertices whose node at
             ``generation - 1`` isn't ready yet; ``"unplanned"``: whether
-            ``generation`` still waits for :meth:`plan_generation`.
+            ``generation`` still waits for :meth:`plan_generation`;
+            ``"unscored"``: whether the previous generation still needs scores.
         """
         incoming = db.session.scalars(
-            self._missing_ready_incoming(population, vertex_id, generation)
+            self._missing_ready_incoming(population.number, vertex_id, generation)
         ).all()
         unplanned = (
             self.plans_generations
             and generation < self.n_generations
             and generation not in planned_generations
         )
-        return {"incoming": sorted(set(incoming)), "unplanned": unplanned}
+        return {
+            "incoming": sorted(set(incoming)),
+            "unplanned": unplanned,
+            "unscored": self.scores_generations
+            and population.n_generations_scored < generation,
+        }
 
     def generate_source_seed_bundles(self, network_structure):
         """Return each vertex's starting definition in ``network_structure``, by vertex ID."""
