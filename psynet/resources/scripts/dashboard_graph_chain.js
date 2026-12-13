@@ -98,13 +98,16 @@
         }
         renderPopulationSelect();
         const population = populations.find((p) => p.number === populationNumber) || EMPTY_POPULATION;
+        // A vertex and its edges can arrive in separate reads during growth.
+        // Cytoscape rejects the whole update if an endpoint is missing.
+        const vertexIds = new Set(population.vertices.map((v) => v.id));
         data = {
             ...population,
+            edges: population.edges.filter((e) => vertexIds.has(e.origin) && vertexIds.has(e.target)),
             plans_generations: payload.plans_generations,
             waits_for_previous_generation: payload.waits_for_previous_generation,
             n_generations: payload.n_generations,
             counts_groups: payload.counts_groups,
-            vertex_holders: payload.vertex_holders,
         };
         nodeIndex = new Map(data.nodes.map((n) => [`${n.vertex_id}:${n.generation}`, n]));
         failedChains = new Set(data.nodes.filter((n) => n.network_failed).map((n) => n.vertex_id));
@@ -357,6 +360,10 @@
 
     function describeWaiting(node) {
         const next = nextGeneration(node);
+        if (node.waiting_for.repeats) {
+            const count = node.waiting_for.repeats;
+            return `Waiting for ${count} repeat trial${count === 1 ? "" : "s"}. Repeats do not count toward the target.`;
+        }
         if (node.waiting_for.newcomers) {
             return `Waiting for newcomers to start round ${next - 1}.`;
         }
@@ -451,7 +458,8 @@
             node.trials.forEach((trial) => {
                 const reason = trial.failed_reason || trial.job;
                 const status = reason ? `${trial.status} (${reason})` : trial.status;
-                const cells = [trial.id, trial.participant_id ?? "", status, ago(trial.seconds_since_start), trial.answer ?? ""];
+                const id = trial.is_repeat_trial ? `${trial.id} (repeat)` : trial.id;
+                const cells = [id, trial.participant_id ?? "", status, ago(trial.seconds_since_start), trial.answer ?? ""];
                 html += `<tr>${cells.map((c) => `<td>${escapeHtml(c)}</td>`).join("")}</tr>`;
             });
             html += "</table>";

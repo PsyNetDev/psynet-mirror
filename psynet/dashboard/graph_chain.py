@@ -214,6 +214,10 @@ def _node_states(trial_maker, populations, ended_populations, planned):
             continue
         answers = trials.get(node.id, [])
         jobs = sorted({t["job"] for t in answers if t["job"]})
+        pending_repeats = sum(
+            t["is_repeat_trial"] and t["status"] in ("in progress", "processing")
+            for t in answers
+        )
         state = {
             "id": node.id,
             "vertex_id": network.vertex_id,
@@ -245,6 +249,14 @@ def _node_states(trial_maker, populations, ended_populations, planned):
                 if node.async_on_deploy_pending
                 else "async_post_grow_network"
             )
+        elif (
+            pending_repeats
+            and not n_pending
+            and (node.has_output or total >= node.target_n_trials)
+        ):
+            # Repeats don't contribute to the target but do block growth.
+            state["status"] = "waiting"
+            state["waiting_for"] = {"incoming": [], "repeats": pending_repeats}
         elif (
             jobs
             and total >= node.target_n_trials
@@ -306,6 +318,7 @@ def _trials_by_node(nodes):
             Trial.id,
             Trial.node_id,
             Trial.participant_id,
+            Trial.is_repeat_trial,
             Trial.failed,
             Trial.finalized,
             Trial.complete,
@@ -343,6 +356,7 @@ def _trials_by_node(nodes):
             {
                 "id": trial.id,
                 "participant_id": trial.participant_id,
+                "is_repeat_trial": bool(trial.is_repeat_trial),
                 "status": status,
                 "job": job,
                 "seconds_since_start": max(
@@ -362,7 +376,7 @@ def _summarize_output(output):
 def _summarize_answer(answer):
     if answer is None:
         return None
-    return _truncate(answer if isinstance(answer, str) else repr(answer))
+    return _summarize_output(answer)
 
 
 def _truncate(text):

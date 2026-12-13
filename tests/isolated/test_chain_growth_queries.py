@@ -1682,6 +1682,15 @@ def test_graph_dashboard_data_explains_waiting(db_session, participant):
 
     finish_heads(trial_maker, participant, [1])
     assert states()[2, 0]["status"] == "collecting"
+    repeat = add_trial(
+        GrowthQueryGraphTrial, trial_maker.get_nodes(0)[1], participant, finalized=False
+    )
+    repeat.is_repeat_trial = True
+    blocked = states()[1, 0]
+    assert blocked["status"] == "waiting" and blocked["waiting_for"]["repeats"] == 1
+    assert blocked["trials"][-1]["is_repeat_trial"]
+    assert blocked["n_completed_trials"] == 1 and not blocked["n_pending_trials"]
+    repeat.complete = repeat.finalized = True
     assert states()[1, 0]["status"] == "waiting"
     assert states()[1, 0]["waiting_for"] == {
         "incoming": [2],

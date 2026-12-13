@@ -54,17 +54,24 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
   });
   try {
     const origin = new URL(await urlPromise).origin;
+    // Simulate an edge arriving one read before its new endpoint. Initial
+    // rendering must still succeed so the next refresh can show both.
+    await page.route("**/scripts/dashboard_graph_chain.js", async route => {
+      const response = await route.fetch();
+      const earlyEdge = "window.graphChainDashboard.data.populations[0].edges.push({origin:1, target:4, first_generation:1, last_generation:null});";
+      await route.fulfill({ response, body: `${earlyEdge}\n${await response.text()}` });
+    });
     await page.goto(`${origin}/dashboard/trial_maker?trial_maker_id=growing_grid`);
     const change = page.locator("#graph-chain-change");
     await expect(change).toHaveText("The initial network.");
     // Replay a later snapshot through the normal refresh path, without waiting for bots.
     const data = await page.evaluate(() => window.graphChainDashboard.data);
     const [initial] = data.populations;
+    expect(initial.edges.some(edge => edge.target === 4)).toBe(true);
     data.populations.push({ ...initial, number: 1, label: "A & B" });
     const growing = structuredClone(initial);
     data.populations[0] = growing;
     growing.vertices.push({ id: 4, first_generation: 1, last_generation: null });
-    growing.edges.push({ origin: 1, target: 4, first_generation: 1, last_generation: null });
     growing.planned_generations.push(1);
     growing.max_generation = 1;
     growing.nodes[0].network_failed = true;
