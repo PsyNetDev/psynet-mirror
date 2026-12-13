@@ -1,4 +1,5 @@
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from dallinger import db
@@ -3498,7 +3499,34 @@ def test_vertex_holders_wait_for_async_post_trial(db_session):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-@pytest.mark.parametrize("failure", ["plan", "growth", "new vertex"])
+@pytest.mark.parametrize("transient", [True, False])
+def test_vertex_holders_setup_failure(db_session, transient):
+    def structure(group):
+        if transient:
+            raise OperationalError("", {}, SimpleNamespace(pgcode="40P01"))
+        return {"vertices": [0], "edges": [{"origin": 0, "target": 0}]}
+
+    maker = held_trial_maker(network_structure=structure)
+    members = [new_participant(), new_participant()]
+    group = holders_group(members)
+    n_errors = ErrorRecord.query.count()
+    if transient:
+        with pytest.raises(OperationalError):
+            play_round(maker, group, members)
+        assert group.active and not any(m.failed for m in members)
+        assert ErrorRecord.query.count() == n_errors
+    else:
+        assert play_round(maker, group, members) == {}
+        assert not group.active and all(m.failed for m in members)
+        assert ErrorRecord.query.count() == n_errors + 1
+    assert not maker.populations
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("failure", ["plan", "growth", "new vertex", "assignment"])
 def test_vertex_holders_round_error_fails_the_group(db_session, failure, monkeypatch):
     trial_maker = held_trial_maker()
     if failure == "plan":
@@ -3523,6 +3551,13 @@ def test_vertex_holders_round_error_fails_the_group(db_session, failure, monkeyp
     if failure == "growth":
         # The first vertex has already grown when the second refuses.
         held_node(0, 1).can_spawn = False
+    elif failure == "assignment":
+
+        def reject_second_holder(participant, **kwargs):
+            if participant == b:
+                raise ValueError("cannot assign this holder")
+
+        monkeypatch.setattr(trial_maker, "on_trial_created", reject_second_holder)
     assert play_round(trial_maker, group, [a, b, c]) == {}
 
     assert all(m.failed and m.trial_status == "exit" for m in [a, b, c])

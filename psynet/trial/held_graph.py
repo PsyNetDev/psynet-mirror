@@ -248,58 +248,63 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         from ..experiment import get_experiment
 
         experiment = get_experiment()
-        with forbid_commits(f"{type(self).__name__} round with vertex holders"):
-            population = (
-                GraphChainPopulation.query.filter_by(
-                    trial_maker_id=self.id, sync_group_id=group.id
-                )
-                .with_for_update()
-                .one_or_none()
+        population = (
+            GraphChainPopulation.query.filter_by(
+                trial_maker_id=self.id, sync_group_id=group.id
             )
-            if population is None:
-                population = self._create_group_population(experiment, group)
-        self._init_released_members(group, participants, experiment)
+            .with_for_update()
+            .one_or_none()
+        )
         last_round = self._last_round(group)
-        if self._still_processing(last_round):
-            # The nodes' outputs need these answers, so the group comes back
-            # to the barrier once they are processed.
-            for member in participants:
-                member.current_trial, member.trial_status = None, "wait"
-            return
-        self._close_group_rounds(group)
+        processing = self._still_processing(last_round)
+        if not processing:
+            # The previous round stays closed even if the next one fails.
+            self._close_group_rounds(group)
         members = sorted(participants, key=lambda p: p.id)
+        operation = f"{type(self).__name__} round with vertex holders"
+        stage = "creating the population"
         try:
-            with db.session.begin_nested():
-                # Inside the savepoint, so that a commit in plan_generation
-                # can't release it.
-                with forbid_commits(f"{type(self).__name__} round with vertex holders"):
-                    self._start_held_round(
-                        experiment, group, population, members, last_round
-                    )
-        except _PlanFailed as failure:
-            with forbid_commits(f"{type(self).__name__} round with vertex holders"):
-                self._fail_group(group, population, members, failure)
-            return
-        self._start_group_round(group, members)
+            # A barrier retries unhandled errors. Roll back the whole transition
+            # so a broken setup or assignment hook can't strand the group.
+            with db.session.begin_nested(), forbid_commits(operation):
+                if population is None:
+                    population = self._create_group_population(experiment, group)
+                stage = "initializing members"
+                self._init_released_members(group, participants, experiment)
+                if processing:
+                    for member in members:
+                        member.current_trial, member.trial_status = None, "wait"
+                    return
+                stage = "assigning vertices"
+                self._start_held_round(
+                    experiment, group, population, members, last_round
+                )
+                self._start_group_round(group, members)
+        except Exception as error:
+            if is_transient_transaction_error(error):
+                raise
+            with forbid_commits(operation):
+                self._fail_group(group, population, members, stage, error)
 
-    def _fail_group(self, group, population, members, failure):
-        """Record a failed plan, notifying the researcher, then fail the group's members and close it.
-
-        Called while handling ``failure``, after the round's changes were rolled back.
-        """
-        error = failure.__cause__
-        label = f" ({population.label})" if population.label else ""
+    def _fail_group(self, group, population, members, stage, error):
+        """Report the rolled-back transition and close the group."""
+        context = f"group {group.id}"
+        if population is not None:
+            label = f" ({population.label})" if population.label else ""
+            context += f", population {population.number}{label}"
+        if isinstance(error, _PlanFailed):
+            stage = error.hook
+            context += f" at generation {error.generation}"
+            error = error.__cause__
         self._report_growth_error(
             error,
-            f"{type(self).__name__} {self.id!r}: {failure.hook} failed for "
-            f"population {population.number}{label} at generation "
-            f"{failure.generation}, so the population ended and its group's "
-            "members were failed.",
+            f"{type(self).__name__} {self.id!r}: {stage} failed for {context}, "
+            "so the group ended and its members were failed.",
         )
         self._stop_newcomers(group)
         for member in members:
             group._remove_without_quorum_check(member, "group_dissolved")
-            member.fail(f"{failure.hook} failed")
+            member.fail(f"{stage} failed")
             member.current_trial, member.trial_status = None, "exit"
         group.check_numbers()
         if group.n_active_participants == 0:

@@ -369,8 +369,17 @@ def test_a_game_and_the_trial_it_s_played_in_can_t_both_pay():
     # The pick-numbers game pays through its performance_reward.
     barrier = _play().barrier
     barrier._check_trial(PaysNothing())
+    trial = PaysPerWin()
+    trial.module_state = None
+    participant = SimpleNamespace(
+        current_trial=trial, module_state=None, live_game_data={}
+    )
+    trial.complete = False
     with pytest.raises(TypeError, match="PaysPerWin pays through compute_performance"):
-        barrier._check_trial(PaysPerWin())
+        barrier._arrive(participant)
+    # A completed cue can still be current when a standalone game starts.
+    trial.complete = True
+    barrier._arrive(participant)
 
     # A game that leaves the paying to its trial, whose inherited
     # performance_reward PsyNet still wraps.

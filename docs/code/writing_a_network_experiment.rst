@@ -229,11 +229,14 @@ contribution. Either way the node is marked ``output_without_responses``.
 start of every round after the first. Members keep their vertex from round
 to round. A member never moves to another vertex, because they would carry
 what they saw outside the network's edges, so if ``plan_generation`` removes
-the vertex of a member who stays, that member finishes. If computing outputs,
-scoring, planning or growing the network raises an error, PsyNet rolls back
-the round transition, records and reports the error, then ends the population:
-it fails the group's members and closes the group, because they are
-waiting for their next round.
+the vertex of a member who stays, that member finishes.
+
+If a round cannot start, for example because ``network_structure`` returns
+a self-link or ``on_trial_created`` raises an error, PsyNet rolls back the
+whole transition, including trials already assigned for that round. It
+reports the error, fails the members and closes the group so nobody waits
+indefinitely. The same applies to errors computing outputs, scoring, planning
+or growing the network. Transient database conflicts are retried.
 
 Leavers and newcomers
 ~~~~~~~~~~~~~~~~~~~~~
