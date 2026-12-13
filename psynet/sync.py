@@ -3278,14 +3278,35 @@ class Grouper(Barrier):
         return random.choice(participants)
 
 
+def _groupers_in_elements(elements):
+    """Yield groupers in the order the given timeline elements use them."""
+    for elt in elements:
+        barrier = (getattr(elt, "links", None) or {}).get("barrier")
+        if isinstance(barrier, Grouper):
+            yield barrier
+
+
 def groupers_in_timeline(timeline):
     """Yield each :class:`Grouper` in ``timeline`` once, in timeline order."""
     seen = set()
-    for elt in timeline.all_elts:
-        barrier = (getattr(elt, "links", None) or {}).get("barrier")
-        if isinstance(barrier, Grouper) and barrier.id not in seen:
+    for barrier in _groupers_in_elements(timeline.all_elts):
+        if barrier.id not in seen:
             seen.add(barrier.id)
             yield barrier
+
+
+def _grouper_before_module(timeline, module_id, group_type):
+    """Find the most recent matching grouper on the module's timeline branch."""
+    from .timeline import StartModule
+
+    for branch in timeline.elts.values():
+        for i, elt in enumerate(branch):
+            if isinstance(elt, StartModule) and elt.module.id == module_id:
+                for grouper in _groupers_in_elements(reversed(branch[:i])):
+                    if grouper.group_type == group_type:
+                        return grouper
+                return None
+    return None
 
 
 class SimpleGrouper(Grouper):

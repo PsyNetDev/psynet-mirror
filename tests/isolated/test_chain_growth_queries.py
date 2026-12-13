@@ -13,7 +13,8 @@ from psynet.participant import Participant
 from psynet.perf_test.measure import busy_early_finish_stats
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.sqlalchemy_profiling import assert_query_count
-from psynet.sync import SimpleSyncGroup
+from psynet.sync import GroupCloser, Regrouper, SimpleGrouper, SimpleSyncGroup
+from psynet.timeline import Timeline
 from psynet.trial.chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
 from psynet.trial.create_and_rate import (
     CreateAndRateAssignmentPending,
@@ -380,6 +381,34 @@ def test_only_successful_capacity_claims_keep_their_node_lock(db_session, partic
     assert not _locked_elsewhere(full)
     assert trial_maker._claim_node_capacity(free)
     assert _locked_elsewhere(free)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("regroup", [False, True])
+def test_recruitment_uses_the_team_answering_the_chain(
+    db_session, monkeypatch, regroup
+):
+    exp = get_experiment()
+    maker = chain_trial_maker(sync_group_type="team", max_nodes_per_chain=1)
+    teams = (
+        Regrouper("team", group_size=4, every=30)
+        if regroup
+        else SimpleGrouper("team", initial_group_size=4, quorum=4)
+    )
+    timeline = Timeline(
+        SimpleGrouper("team", initial_group_size=2),
+        GroupCloser("team"),
+        teams,
+        maker,
+        GroupCloser("team", id_="close_teams"),
+        SimpleGrouper("team", initial_group_size=3, quorum=3),
+    )
+    monkeypatch.setattr(exp, "timeline", timeline)
+    create_chain_network(maker, exp)
+    assert maker.n_trials_still_required == 4
 
 
 @pytest.mark.parametrize(
@@ -2896,6 +2925,21 @@ def test_vertex_holders_newcomers_resume_after_everyone_retired(db_session):
     assert play_round(trial_maker, group, [c]) == {c: 0}
     assert c.current_trial.node.degree == 1
     assert trial_maker.get_network_structure(1)["vertices"] == [0, 1, 2]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_failed_held_trial_uses_fallback_at_release(db_session):
+    maker = held_trial_maker()
+    a, b = new_participant(), new_participant()
+    group = holders_group([a, b])
+    play_round(maker, group, [a, b])
+    b.current_trial.fail(reason="invalid response")
+    assert play_round(maker, group, [a, b]) == {a: 0, b: 1}
+    assert held_node(0, 1).output_without_responses
+    assert held_node(1, 1).own_content == "kept"
 
 
 @pytest.mark.parametrize(

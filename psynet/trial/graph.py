@@ -609,7 +609,8 @@ class GraphChainTrial(_SeedBundleMixin, ChainTrial):
         Fail the trial.
 
         Before its node's output is computed, a failed trial just doesn't
-        count, and the node waits for another response. Afterwards nothing
+        count. Ordinary nodes wait for enough valid responses; held vertices
+        use their fallback at round end if no usable answer remains. Afterwards nothing
         is remade: the node is marked ``output_includes_failed_trial``, and
         the nodes made directly from it, down its chain and along its links,
         are marked ``made_from_failed_trial``.
@@ -863,10 +864,10 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
 
     def content_without_responses(self, experiment):
         """
-        Return this node's output when nobody answered it, with :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`.
+        Return the output when a held vertex has no usable answer.
 
         With vertex holders, a node has no usable response when its member's
-        trial ended on its time limit, or when nobody held its vertex. Node
+        trial failed or timed out, or when nobody held its vertex. Node
         classes used with :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker` must override this method, because
         the right answer depends on what the content is:
 
@@ -957,7 +958,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
     propagate_failure
         Deprecated and ignored. A trial that fails before its node's output
-        is computed doesn't count, and the node waits for another response.
+        is computed doesn't count. Ordinary nodes wait for enough valid
+        responses; held vertices use their fallback at round end.
         One that fails afterwards changes nothing but marks: its node gets
         ``output_includes_failed_trial``, and the nodes made directly from it,
         down its chain and along its links, get ``made_from_failed_trial``.

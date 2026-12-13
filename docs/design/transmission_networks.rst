@@ -265,15 +265,15 @@ their neighbours (see :doc:`live_games`).
 When a trial fails
 ------------------
 
-A trial that fails while its node is still collecting responses doesn't
-count towards the node, which waits for another response instead (see
-:doc:`chains`). A trial that fails after its node has all its responses
-changes nothing: the node's output, which the nodes made from it down its
-chain and along its links receive, stays, and those nodes are marked as made
-from a failed trial. Unlike in a single chain, failure never travels downstream,
-because downstream in a network soon means most of the network. The rule is
-the same in both ways of running a network, and the export records the
-marks, so you can trace their influence or leave them out of an analysis.
+If a trial fails before the node stores its output, its answer doesn't
+count. An ordinary chain waits for enough valid answers. With the same
+people throughout, the group moves on at the end of the round. A vertex
+with no valid answer then uses the fallback you chose, such as keeping its
+previous estimate.
+
+In both designs a later failure leaves the stored output intact. PsyNet
+marks its source and the nodes that received it directly, so you can trace
+its influence in the export. See :ref:`graph_chain_failed_trials`.
 
 Why this design identifies influence
 ------------------------------------

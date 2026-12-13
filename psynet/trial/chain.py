@@ -2246,8 +2246,9 @@ class ChainTrialMaker(NetworkTrialMaker):
         """Return how many more participant trials the chains need.
 
         With ``sync_group_type``, each answer a node still needs takes a
-        trial from every member of a group of the grouper's
-        ``initial_group_size``.
+        trial from every member. Estimate this using the last matching
+        grouper before this trial maker (``initial_group_size`` for a
+        simple grouper, ``group_size`` for a regrouper).
         """
         return self._n_answers_still_required() * self._group_size()
 
@@ -2256,14 +2257,19 @@ class ChainTrialMaker(NetworkTrialMaker):
         if not self._counts_groups:
             return 1
         from ..experiment import get_experiment
-        from ..sync import groupers_in_timeline
+        from ..sync import _grouper_before_module
 
-        for grouper in groupers_in_timeline(get_experiment().timeline):
-            size = getattr(grouper, "initial_group_size", None)
-            if grouper.group_type == self.sync_group_type and size:
-                return size
+        # A group type can be closed and reused at a different size.
+        grouper = _grouper_before_module(
+            get_experiment().timeline, self.id, self.sync_group_type
+        )
+        size = getattr(grouper, "initial_group_size", None) or getattr(
+            grouper, "group_size", None
+        )
+        if size:
+            return size
         logger.warning(
-            "Trial maker %r found no grouper with an initial_group_size for "
+            "Trial maker %r found no preceding grouper with a known size for "
             "group type %r, so recruitment counts each group as one participant.",
             self.id,
             self.sync_group_type,
