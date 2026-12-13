@@ -584,7 +584,9 @@ example to follow how many ratings each stimulus has while the experiment
 runs. Set :attr:`~psynet.trial.main.TrialMaker.dashboard_page_title`, return
 the page's data from :meth:`~psynet.trial.main.TrialMaker.dashboard_data`,
 and render a template in :meth:`~psynet.trial.main.TrialMaker.dashboard_page`
-with :meth:`~psynet.trial.main.TrialMaker.render_dashboard_template`:
+with :meth:`~psynet.trial.main.TrialMaker.render_dashboard_template`.
+This example assumes your trial class is called ``RatingTrial``, each
+node's definition has a ``"name"`` key, and each answer is a single number:
 
 .. code-block:: python
 

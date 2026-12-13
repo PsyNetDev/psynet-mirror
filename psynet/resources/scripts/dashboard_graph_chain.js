@@ -342,6 +342,15 @@
         return latest;
     }
 
+    // A repeat can delay an output, but can't take back one already stored.
+    function awaitingTrials(node) {
+        return node.output === null && (["collecting", "processing"].includes(node.status) || node.waiting_for?.repeats);
+    }
+
+    function blockerLabel(node) {
+        return node.waiting_for?.repeats ? "repeat pending" : node.job || progress(node) || "not started";
+    }
+
     // Follow waiting reasons back to nodes collecting or processing trials.
     function rootBlockers(node, seen = new Set()) {
         const roots = [];
@@ -352,7 +361,7 @@
                 return;
             }
             seen.add(blocker);
-            if (["collecting", "processing"].includes(blocker.status)) {
+            if (awaitingTrials(blocker)) {
                 roots.push(blocker);
             } else if (blocker.waiting_for) {
                 roots.push(...rootBlockers(blocker, seen));
@@ -397,17 +406,17 @@
             : `About to ${action} into generation ${next}.`;
         if ((node.waiting_for.unplanned || node.waiting_for.unscored) && data.waits_for_previous_generation) {
             const unfinished = data.nodes.filter(
-                (n) => n.generation === next - 1 && ["collecting", "processing", "not_started"].includes(n.status) && !incoming.includes(n.vertex_id),
+                (n) => n.generation === next - 1 && (n.status === "not_started" || awaitingTrials(n)) && !incoming.includes(n.vertex_id),
             );
             if (unfinished.length) {
-                const held = unfinished.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} (${escapeHtml(n.job || progress(n) || "not started")})`);
+                const held = unfinished.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} (${escapeHtml(blockerLabel(n))})`);
                 html += ` Generation ${next} waits for every vertex to finish generation ${next - 1}. Still unfinished: ${held.join(", ")}.`;
             }
         }
         const roots = rootBlockers(node);
         const direct = roots.every((n) => incoming.includes(n.vertex_id) && n.generation === next - 1);
         if (roots.length && !direct) {
-            const held = roots.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} at generation ${n.generation} (${escapeHtml(n.job || progress(n))})`);
+            const held = roots.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} at generation ${n.generation} (${escapeHtml(blockerLabel(n))})`);
             html += ` Waiting on ${held.join(", ")}.`;
         }
         return html;

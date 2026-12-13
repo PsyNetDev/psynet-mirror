@@ -82,6 +82,14 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
     growing.max_generation = 1;
     growing.nodes[0].network_failed = true;
     growing.nodes[0].status = "failed";
+    // In the other population, only the repeat without a stored output blocks planning.
+    data.waits_for_previous_generation = true;
+    const [waiting, pending, stored] = initial.nodes;
+    Object.assign(waiting, { status: "waiting", waiting_for: { incoming: [], unplanned: true } });
+    for (const node of [pending, stored]) {
+      Object.assign(node, { status: "waiting", waiting_for: { incoming: [], repeats: 1 } });
+    }
+    stored.output = "done";
     await page.route("**/dashboard/trial_maker/data?*", route => route.fulfill({ json: data }));
 
     const live = page.locator("#graph-chain-live");
@@ -119,6 +127,10 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
     await expect(page.locator('td[data-vertex="0"][data-generation="1"]')).toHaveText("failed");
     await population.selectOption("1");
     await expect(change).toHaveText("The initial network.");
+    await page.locator(`td[data-vertex="${waiting.vertex_id}"][data-generation="0"]`).click();
+    const details = page.locator("#graph-chain-details");
+    await expect(details).toContainText(`vertex ${pending.vertex_id} (repeat pending)`);
+    await expect(details).not.toContainText(`vertex ${stored.vertex_id} (repeat pending)`);
     await population.selectOption("0");
     await page.locator("#graph-chain-generation").press("Home");
     await expect(live).not.toBeChecked();
