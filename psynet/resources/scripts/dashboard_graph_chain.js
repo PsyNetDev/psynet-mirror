@@ -379,7 +379,7 @@
             return `Waiting for ${count} repeat trial${count === 1 ? "" : "s"}. Repeats do not count toward the target.`;
         }
         if (node.waiting_for.newcomers) {
-            return `Waiting for newcomers to start round ${next - 1}.`;
+            return "Waiting for newcomers to resume the group.";
         }
         if (node.waiting_for.vacant) {
             return `Nobody holds this vertex in round ${next - 1}, so once the group finishes the round it passes on content_without_responses.`;
