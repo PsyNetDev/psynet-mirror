@@ -197,6 +197,13 @@ for trials per participant or chains, and recruits only by
 ``target_n_participants``. Members influence each other only along edges,
 from one round to the next, so the trial class can't play a live game.
 
+The trial maker synchronizes the group between rounds. Don't add a
+:class:`~psynet.sync.GroupBarrier` for the same group inside a trial or
+its feedback. For example, with three members on ``ring(2)``, two members
+would wait at that barrier while the third, who has no vertex, waits for
+the next round. PsyNet rejects the extra barrier even if everyone has a
+vertex in the current round.
+
 Each group that reaches the trial maker gets its own population, built from
 ``network_structure``. It can also be a function that takes ``group`` or
 ``population_number``, the number the group's population will get,

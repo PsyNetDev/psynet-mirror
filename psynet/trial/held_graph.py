@@ -40,7 +40,7 @@ from .graph import (
     GraphChainTrialMaker,
     GraphChainVertex,
 )
-from .main import TrialNode, _record_sync_group
+from .main import TrialNode, _PrepareTrialBarrier, _record_sync_group
 
 logger = get_logger()
 
@@ -82,7 +82,9 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
 
     Members influence each other only along edges, from one round to the
     next, so the trial class can't play a live game, which would let them
-    influence each other within a round. The node class must define
+    influence each other within a round. Only the trial maker can synchronize
+    this group: members without a vertex skip the trial and its barriers.
+    The node class must define
     :meth:`~GraphChainNode.content_without_responses`.
 
     The parameters not listed below are as for :class:`GraphChainTrialMaker`.
@@ -231,6 +233,16 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
 
     def _check_live_game(self, trial_class):
         raise _live_game_refusal(self.id, trial_class)
+
+    def _check_group_barrier(self, barrier):
+        if not isinstance(barrier, _PrepareTrialBarrier):
+            raise ValueError(
+                f"GroupBarrier {barrier.id!r} can't synchronize group "
+                f"{self.sync_group_type!r} inside held trial maker {self.id!r}. "
+                "Members without a vertex sit out the trial and can't reach "
+                "this barrier. Remove it; the trial maker synchronizes the "
+                "group between rounds."
+            )
 
     def _store_output(self, node, experiment, participant=None):
         """Read under the node lock; only the end of a held round can produce output."""

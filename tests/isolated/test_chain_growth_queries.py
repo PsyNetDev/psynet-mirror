@@ -15,7 +15,13 @@ from psynet.participant import Participant
 from psynet.perf_test.measure import busy_early_finish_stats
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.sqlalchemy_profiling import assert_query_count
-from psynet.sync import GroupCloser, Regrouper, SimpleGrouper, SimpleSyncGroup
+from psynet.sync import (
+    GroupBarrier,
+    GroupCloser,
+    Regrouper,
+    SimpleGrouper,
+    SimpleSyncGroup,
+)
 from psynet.timeline import Timeline
 from psynet.trial.chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
 from psynet.trial.create_and_rate import (
@@ -3189,6 +3195,29 @@ def test_failed_held_head_does_not_block_other_vertices(db_session):
     assert node.network.failed
     assert play_round(maker, group, [a, b]) == {a: 0}
     assert maker.get_outputs(1) == {0: a.id, 2: "kept"}
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("size", [2, 3])
+def test_held_trials_reject_extra_group_barriers(db_session, monkeypatch, size):
+    maker = held_trial_maker(network_structure=ring(2))
+    monkeypatch.setitem(get_experiment().timeline.trial_makers, maker.id, maker)
+    members = [new_participant() for _ in range(size)]
+    group = holders_group(members)
+    # One member is still answering; the other is already on feedback.
+    play_round(maker, group, members, unfinished=[members[0]])
+    if size == 3:
+        assert members[2].trial_status == "wait"
+
+    # Arrival also catches barriers created dynamically by a nested PageMaker.
+    barrier = GroupBarrier("answered", group_type="society", max_wait_time=None)
+    for holder in members[:2]:
+        with pytest.raises(ValueError, match="answered.*sit out"):
+            barrier.receive_participant(holder)
+        assert "answered" not in holder.active_barriers
 
 
 @pytest.mark.parametrize(
