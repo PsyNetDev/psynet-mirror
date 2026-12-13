@@ -1889,6 +1889,41 @@ def test_graph_plan_generation_adds_and_removes_vertices(db_session, participant
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_waits_for_an_incoming_vertex_that_has_not_started(
+    db_session, participant
+):
+    maker = make_graph_trial_maker(
+        {"vertices": [1, 2], "edges": []},
+        maker_class=PlannedGraphTrialMaker,
+        wait_for_previous_generation=False,
+    )
+    maker.planned = []
+    maker.changes = {
+        1: {
+            "add_vertices": [3],
+            "add_edges": [{"origin": 1, "target": 3}, {"origin": 3, "target": 2}],
+        }
+    }
+    maker.create_networks_across(get_experiment())
+    # Vertex 2 reaches generation 1 before vertex 3 can start from vertex 1.
+    finish_heads(maker, participant, [2])
+    poll_growth(maker)
+    assert 3 not in graph_networks(maker)
+    finish_heads(maker, participant, [2])
+    maker.prepare_to_grow(get_experiment())
+    assert not maker.get_networks_ready_to_grow()
+
+    finish_heads(maker, participant, [1])
+    poll_growth(maker)
+    finish_heads(maker, participant, [3])
+    poll_growth(maker)
+    assert graph_networks(maker)[2].head.incoming_vertex_ids == [3]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_wait_for_previous_generation(db_session, participant):
     # Overriding plan_generation waits for the whole previous generation by default.
     trial_maker = make_graph_trial_maker(

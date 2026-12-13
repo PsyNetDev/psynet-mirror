@@ -2297,39 +2297,41 @@ class GraphChainTrialMaker(ChainTrialMaker):
         :meth:`_generation_is_due` ignores it. Callers correlate the select
         and test that it is empty.
         """
-        incoming_network = aliased(self.network_class)
-        incoming_head = aliased(self.node_class)
-        return (
-            select(GraphChainEdge.id)
-            .outerjoin(
-                incoming_network,
+        source = aliased(self.network_class)
+        node = aliased(self.node_class)
+        has_output = (
+            select(node.id)
+            .where(
+                node.network_id == source.id,
+                node.degree == generation - 1,
+                node.failed.is_(False),
+                node.has_output.is_(True),
+            )
+            .correlate_except(node)
+            .exists()
+        )
+        # Look up each origin by its full vertex key. Before PostgreSQL has
+        # statistics, a left join can scan the whole population once per edge.
+        resolved = (
+            select(source.id)
+            .where(
                 _same_vertex(
-                    incoming_network,
+                    source,
                     GraphChainEdge.trial_maker_id,
                     GraphChainEdge.population,
                     GraphChainEdge.origin_vertex_id,
                 ),
+                or_(source.failed.is_(True), has_output),
             )
-            .outerjoin(
-                incoming_head,
-                and_(
-                    incoming_head.network_id == incoming_network.id,
-                    incoming_head.degree == generation - 1,
-                    incoming_head.failed.is_(False),
-                    incoming_head.has_output.is_(True),
-                ),
-            )
-            .where(
-                GraphChainEdge.trial_maker_id == self.id,
-                GraphChainEdge.population == population,
-                GraphChainEdge.target_vertex_id == target_vertex_id,
-                _edge_applies_at(generation),
-                incoming_head.id.is_(None),
-                or_(
-                    incoming_network.id.is_(None),
-                    incoming_network.failed.is_(False),
-                ),
-            )
+            .correlate(GraphChainEdge)
+            .exists()
+        )
+        return select(GraphChainEdge.id).where(
+            GraphChainEdge.trial_maker_id == self.id,
+            GraphChainEdge.population == population,
+            GraphChainEdge.target_vertex_id == target_vertex_id,
+            _edge_applies_at(generation),
+            ~resolved,
         )
 
     def _answered_without_trials_condition(self, node_cls):
