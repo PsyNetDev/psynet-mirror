@@ -262,6 +262,7 @@ wait for newcomers:
         quorum=1,
         below_quorum="continue_without_group",
         join_existing_groups=True,
+        use_admission_points=False,
         top_up_wait=300,
     )
 
@@ -274,10 +275,11 @@ and resumes the population on their own. It waits up to the grouper's
 ``top_up_wait`` after falling below its quorum, or until the population
 finishes if ``top_up_wait`` is ``None``.
 
-In every set-up, newcomers join at the start of a round and take the vacant
-vertices in order; a newcomer left without one sits out the round. Members
-who finish because their vertex was removed, and members who retire, leave
-the group.
+With this grouper, newcomers join the group immediately and take vacant
+vertices in order at the next round's start. A newcomer left without a
+vertex sits out the round. The group stops accepting newcomers as soon as
+the last round has holders. Members who finish because their vertex was
+removed, and members who retire, leave the group.
 
 The ``features/graph_vertex_holders`` demo runs groups of three on a ring of
 four, so one vertex is always empty.
