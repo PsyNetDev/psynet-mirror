@@ -22,9 +22,10 @@ lets the experiment change the structure from a given generation onwards.
 Changes never apply to a generation that already has nodes, so every node of
 a generation is built with the same structure. When generations are planned,
 :class:`GraphChainGeneration` records each planned generation, and no node of
-a generation is created before it is planned. Planning happens only in the
-growth poller (:meth:`GraphChainTrialMaker.prepare_to_grow`), which is what
-keeps a plan from racing with growth in participant requests.
+a response generation is created before it is planned. The growth poller
+(:meth:`GraphChainTrialMaker.prepare_to_grow`) plans ordinary populations;
+held populations plan at the end of each round. Both store each output once
+under the node lock and score finished generations before planning the next.
 """
 
 import traceback
@@ -43,6 +44,7 @@ from sqlalchemy import (
     UniqueConstraint,
     and_,
     func,
+    inspect,
     or_,
     select,
 )
@@ -611,6 +613,10 @@ class GraphChainTrial(_SeedBundleMixin, ChainTrial):
         the nodes made directly from it, down its chain and along its links,
         are marked ``made_from_failed_trial``.
         """
+        if inspect(self).persistent:
+            # Another request may have finalized the trial since it was loaded.
+            db.session.flush()
+            db.session.refresh(self, ["failed", "finalized"], with_for_update=True)
         if not self.failed and self.finalized and not self.is_repeat_trial:
             # The node's lock orders this with computing its output, so the
             # output either leaves this trial out or gets marked.
@@ -770,12 +776,23 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         Once its output has been computed, other nodes may already be made
         from it, and nothing will remake it, so the vertex's chain fails too:
         the vertices it feeds then go on without it, as with any failed chain.
+        A held chain can't replay an earlier round, so it always fails too.
         """
         super().fail(reason)
-        if self.has_output and not self.network.failed:
+        if self.network.failed:
+            return
+        if (
+            self.has_output
+            or db.session.scalar(
+                select(GraphChainPopulation.sync_group_id).where(
+                    GraphChainPopulation.trial_maker_id == self.trial_maker_id,
+                    GraphChainPopulation.number == self.population,
+                )
+            )
+            is not None
+        ):
             self.network.fail(
-                reason=f"Node {self.id} failed after its output was computed "
-                f"(reason: {reason})"
+                reason=f"Node {self.id} cannot be replayed (reason: {reason})"
             )
 
     def _lock(self):
@@ -807,7 +824,7 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         for reader in readers:
             reader.made_from_failed_trial = True
 
-    def create_seed(self, experiment, participant, with_holders=False):
+    def create_seed(self, experiment, participant):
         """
         Return what this node produced, summarizing its trials only once.
 
@@ -815,14 +832,16 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         linked to all read this, so it is computed once, when the node finishes
         its trials, and stored, and they all get the same output even when
         :meth:`summarize_trials` is random or expensive. Trials that fail
-        afterwards don't change it. With ``with_holders``, as with
+        afterwards don't change it. Raises ``RuntimeError`` if the node
+        isn't ready yet. With
         :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`, trials that ended on their time limit don't
         count, and a node with no other trials gets
         :meth:`content_without_responses` instead.
         """
-        # Also when the output exists, so that a node made from it sees
-        # whether a trial failing at the same time marked it.
-        self._lock()
+        return self.trial_maker._node_output(self, experiment, participant)
+
+    def _compute_output(self, experiment, participant, *, with_holders=False):
+        """Summarize a locked, finished node or supply the vacant round's content."""
         if not self.has_output:
             self._reload_trials()
             trials = self.completed_and_processed_trials
@@ -1464,25 +1483,29 @@ class GraphChainTrialMaker(ChainTrialMaker):
     def _candidate_query(self, participant, experiment, *, focused=True):
         query = super()._candidate_query(participant, experiment, focused=focused)
         if self.stay_in_population and self.n_populations > 1:
-            population = self._first_population(participant)
-            if population is not None:
+            # Incompatible histories leave no eligible population for this team.
+            for population in self._prior_populations(participant):
                 query = query.filter(self.network_class.population == population)
         return query
 
-    def _first_population(self, participant):
-        """Return the population of the first trial here of the participant or their group, if any."""
+    def _prior_populations(self, participant):
+        """Return populations already visited by this group or any current member."""
         # From the database, not the module state, so that it holds across
         # runs of the trial maker and for a group's new leader.
-        takers = [Trial.participant_id == participant.id]
         group = self._active_sync_group(participant)
-        if group is not None:
-            takers.append(Trial.sync_group_id == group.id)
-        return db.session.scalar(
+        if group is None:
+            takers = Trial.participant_id == participant.id
+        else:
+            takers = or_(
+                Trial.sync_group_id == group.id,
+                Trial.participant_id.in_([p.id for p in group.active_participants]),
+            )
+        return db.session.scalars(
             select(self.network_class.population)
             .join(Trial, Trial.network_id == self.network_class.id)
-            .where(self.network_class.trial_maker_id == self.id, or_(*takers))
-            .order_by(Trial.id)
-            .limit(1)
+            .where(self.network_class.trial_maker_id == self.id, takers)
+            .distinct()
+            .limit(2)
         )
 
     def plan_generation(
@@ -2174,7 +2197,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
     def _node_output(self, node, experiment, participant):
         """Return what ``node`` produced, for the nodes made from it."""
-        return node.create_seed(experiment, participant)
+        self._store_output(node, experiment, participant)
+        if not node.has_output:
+            raise RuntimeError(f"Node {node.id} is not ready to produce an output.")
+        return node.output
 
     def create_seed_bundle(self, head, experiment, participant):
         incoming_nodes = head.get_incoming_nodes()
@@ -2231,17 +2257,17 @@ class GraphChainTrialMaker(ChainTrialMaker):
             self._store_output(node, experiment)
         return all(node.has_output for node in nodes)
 
-    def _store_output(self, node, experiment):
+    def _store_output(self, node, experiment, participant=None):
         """Lock ``node`` and store its output if it has finished its trials."""
         node._lock()
-        if node.has_output:
+        if node.has_output or not self.grows_when_ready:
             return
         node_cls = type(node)
         finished = and_(
             node_cls.failed.is_(False), self.local_head_ready_condition(node_cls)
         )
         if db.session.scalar(select(finished).where(node_cls.id == node.id)):
-            node.create_seed(experiment, None)
+            node._compute_output(experiment, participant)
 
     def _seed_bundle(
         self, vertex_id, center_content, incoming_nodes, experiment, participant

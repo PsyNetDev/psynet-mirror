@@ -1046,11 +1046,14 @@ class ChainNode(TrialNode):
         trials = self.completed_and_processed_trials
         return self.summarize_trials(trials, experiment, participant)
 
-    def _reload_trials(self):
+    def _reload_trials(self, *, lock=False):
         """Reload this node's trials, replacing copies this session loaded before another transaction finalized or failed them."""
         # Reloading would discard the trials' unflushed changes.
         db.session.flush()
-        Trial.query.filter(Trial.node_id == self.id).populate_existing().all()
+        query = Trial.query.filter(Trial.node_id == self.id).populate_existing()
+        if lock:
+            query = query.order_by(Trial.id).with_for_update(of=Trial.__table__)
+        query.all()
         db.session.expire(self, ["all_trials"])
 
     def _note_reduced_groups(self, trials):
@@ -3615,7 +3618,14 @@ class ChainTrialMaker(NetworkTrialMaker):
         participant = None
         if not check_readiness or self.network_is_ready_to_grow(network):
             head = network.head
-            head._reload_trials()
+            # Selecting the network locked it, not its answers. A trial may
+            # have failed since then. Keep the answers stable through growth.
+            head._reload_trials(lock=True)
+            if (
+                db.session.scalar(self.ready_to_grow_network_id_select([network.id]))
+                is None
+            ):
+                return False
             if self.sync_group_type is not None:
                 head._note_reduced_groups(head.completed_and_processed_trials)
 

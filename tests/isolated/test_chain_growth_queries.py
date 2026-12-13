@@ -438,6 +438,22 @@ def test_a_chain_grows_once_every_group_has_answered(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_growth_rechecks_answers_after_selection(db_session, participant):
+    maker = chain_trial_maker(trials_per_node=2)
+    network = create_chain_network(maker, get_experiment())
+    add_trial(GrowthQueryTrial, network.head, participant)
+    trial = add_trial(GrowthQueryTrial, network.head, participant)
+    db.session.commit()
+    (ready,) = maker.get_networks_ready_to_grow()
+    trial.fail()
+    assert not maker.call_grow_network(ready, check_readiness=False)
+    assert network.head.degree == 0
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_growth_sees_trials_finalized_by_another_transaction(db_session, participant):
     trial_maker = chain_trial_maker()
     network = create_chain_network(trial_maker, get_experiment())
@@ -1361,6 +1377,25 @@ def test_graph_participants_stay_in_their_first_population(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_regrouping_respects_each_members_population(db_session, participant):
+    exp = get_experiment()
+    maker = make_graph_trial_maker(
+        [ring(2), ring(2)], sync_group_type="society", trials_per_node=None
+    )
+    maker.create_networks_across(exp)
+    initialize_trial_maker_state(maker, participant)
+    follower = new_participant()
+    add_trial(GrowthQueryGraphTrial, maker.get_nodes(0, 1)[0], follower)
+    holders_group([participant, follower])
+    assert {n.population for n in maker.find_chains(participant, exp)} == {1}
+    add_trial(GrowthQueryGraphTrial, maker.get_nodes(0, 0)[0], participant)
+    assert not maker.find_chains(participant, exp)
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_n_generations_replaces_max_nodes_per_chain(db_session):
     structure = graph_trial_maker().network_structure
     with pytest.warns(DeprecationWarning, match="n_generations"):
@@ -1385,9 +1420,10 @@ def test_graph_node_output_is_the_same_for_every_reader(db_session, participant)
     finish_heads(trial_maker, participant, [1, 2, 3])
     db.session.commit()
 
-    for vertex_id in [1, 3]:
-        trial_maker.grow_network(networks[vertex_id], get_experiment())
-
+    before = CountingGraphNode.n_calls
+    poll_growth(trial_maker)
+    assert CountingGraphNode.n_calls == before + 3
+    assert networks[1].head.degree == networks[3].head.degree == 1
     assert networks[1].head.own_content == networks[3].head.incoming_contents[1]
 
 
@@ -1731,6 +1767,22 @@ def test_graph_output_counts_as_answered_after_its_trial_fails(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_cannot_freeze_a_partial_output(db_session, participant):
+    maker = make_graph_trial_maker(ring(1), trials_per_node=2)
+    exp = get_experiment()
+    exp.timeline.trial_makers[maker.id] = maker
+    maker.create_networks_across(exp)
+    node = maker.get_nodes(0)[0]
+    add_trial(GrowthQueryGraphTrial, node, participant)
+    with pytest.raises(RuntimeError, match="not ready"):
+        node.create_seed(exp, None)
+    assert not node.has_output
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_failures_and_output_reads_lock_the_node(db_session, participant):
     exp = get_experiment()
     trial_maker = make_graph_trial_maker({"vertices": [1], "edges": []})
@@ -1740,6 +1792,10 @@ def test_graph_failures_and_output_reads_lock_the_node(db_session, participant):
     trial_maker._node_output(head, exp, None)
     db.session.commit()
 
+    # This session loaded the trial before another request finalized it.
+    from sqlalchemy.orm.attributes import set_committed_value
+
+    set_committed_value(trial, "finalized", False)
     # Failing a trial that may be in the output waits for whoever computes it.
     trial.fail(reason="late failure")
     assert _locked_elsewhere(head) and head.output_includes_failed_trial
@@ -2007,7 +2063,7 @@ def test_graph_growth_error_fails_a_network_whose_head_has_an_output(
         trial_maker_id=trial_maker.id, vertex_id=1
     ).one()
     add_trial(GrowthQueryGraphTrial, network.head, participant)
-    network.head.create_seed(exp, None)
+    trial_maker.prepare_to_grow(exp)
 
     trial_maker._fail_after_grow_error(network)
 
@@ -2715,6 +2771,23 @@ def play_round(trial_maker, group, members, timed_out=()):
 
 def held_node(generation, vertex_id):
     return HeldGraphNode.query.filter_by(degree=generation, vertex_id=vertex_id).one()
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_failed_held_head_does_not_block_other_vertices(db_session):
+    maker = held_trial_maker()
+    a, b = new_participant(), new_participant()
+    group = holders_group([a, b])
+    play_round(maker, group, [a, b])
+    play_round(maker, group, [a, b])
+    node = held_node(1, 1)
+    node.fail(reason="manual failure")
+    assert node.network.failed
+    assert play_round(maker, group, [a, b]) == {a: 0}
+    assert maker.get_outputs(1) == {0: a.id, 2: "kept"}
 
 
 @pytest.mark.parametrize(

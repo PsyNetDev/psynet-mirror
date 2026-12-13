@@ -138,6 +138,8 @@ def create_graph_scenario(trial_maker, participant):
     trial_maker.create_networks_across(get_experiment())
     for network in GraphChainNetwork.query.filter_by(trial_maker_id=trial_maker.id):
         add_trial(network.head, participant, finalized=True)
+    # The poller stores finished nodes' outputs before querying readiness.
+    trial_maker.prepare_to_grow(get_experiment())
     db.session.commit()
 
 

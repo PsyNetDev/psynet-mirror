@@ -109,10 +109,12 @@ its population's condition, and several populations can share one:
 
     network_structure = [CENTRALIZED] * 10 + [DECENTRALIZED] * 10
 
-Each participant stays in the population of their first chain, so that
-populations are independent observations; pass ``stay_in_population=False``
-to let them contribute to several. In code, ``network.population_label`` and
-``node.population_label`` give a population's label.
+Each participant stays in the population of their first chain. If you
+regroup participants, all members must be eligible for the same population.
+For example, a team with one member from each condition above has no
+eligible chain. Pass ``stay_in_population=False`` to let people contribute
+to several populations. ``network.population_label`` and
+``node.population_label`` give the label.
 
 Changing the network
 --------------------
@@ -299,8 +301,8 @@ makers can add a page of their own in the same way by setting
 
 .. _graph_chain_failed_trials:
 
-When a trial fails
-------------------
+When a trial or node fails
+--------------------------
 
 Graph chains never fail nodes downstream, and their trial maker ignores
 ``propagate_failure``. Everything that waits for a node, such as the nodes
@@ -313,6 +315,11 @@ output, down its chain or along its edges, is marked
 directly from that output are marked, not the generations after them, so to
 drop everything descended from it, follow ``incoming_nodes`` and the chain
 forwards from the marked nodes in your analysis.
+
+Failing the node itself ends its chain if the node has already produced
+an output, is the first node, or belongs to a held population. A held
+group can't replay an earlier round. Other vertices continue without the
+failed chain.
 
 Where the data goes
 -------------------
