@@ -270,7 +270,10 @@ class StaticTrialMaker(ChainTrialMaker):
         Number of repeat trials to present to the participant. These trials
         are typically used to estimate the reliability of the participant's
         responses. Repeat trials are presented at the end of the trial maker,
-        after all blocks have been completed.
+        after all blocks have been completed. A synchronized group repeats
+        only rounds that all current members completed in this run. Each
+        member repeats their own trial. If a newcomer joins during repeats,
+        the group ends the repeat phase.
         Defaults to 0.
 
     choose_participant_group

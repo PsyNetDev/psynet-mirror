@@ -1572,7 +1572,9 @@ class ChainTrialMaker(NetworkTrialMaker):
     n_repeat_trials
         Number of repeat trials to present to the participant. These trials
         are typically used to estimate the reliability of the participant's
-        responses.
+        responses. A synchronized group repeats only rounds that all current
+        members completed in this run. Each member repeats their own trial.
+        If a newcomer joins during repeats, the group ends the repeat phase.
         Defaults to ``0``.
 
     wait_for_networks
