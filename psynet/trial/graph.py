@@ -636,11 +636,6 @@ class GraphChainTrial(_SeedBundleMixin, ChainTrial):
             self.node.mark_output_includes_failed_trial()
 
 
-def _left_mid_trial(trial):
-    """Sync records a removal reason only if the player left before answering."""
-    return trial.sync_group_outcome not in (None, "stayed")
-
-
 class GraphChainNode(_SeedBundleMixin, ChainNode):
     """
     A Node class for graph chains.
@@ -860,7 +855,7 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
                 trials = [
                     t
                     for t in trials
-                    if not t.time_limit_reached and not _left_mid_trial(t)
+                    if not t.time_limit_reached and not t.left_sync_group_mid_trial
                 ]
                 if not trials:
                     self.output = self.content_without_responses(experiment)

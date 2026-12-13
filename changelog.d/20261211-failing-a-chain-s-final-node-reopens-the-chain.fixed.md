@@ -1,1 +1,1 @@
-Fixed a chain staying full after its final node was failed, for example from the dashboard, so the chain could never grow that node again.
+Fixed a chain staying full after its final node failed. If a failure invalidates several generations, the chain now reopens at the last surviving node so that replacement participants never receive an invalidated answer.

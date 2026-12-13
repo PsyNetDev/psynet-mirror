@@ -536,6 +536,16 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             "``None`` while nothing has happened yet, and for ungrouped trials."
         ),
     )
+    left_sync_group_mid_trial = Column(
+        Boolean,
+        default=False,
+        nullable=False,
+        doc=(
+            "Whether the participant left this trial's sync group before "
+            "completing the trial, even if an earlier barrier had already "
+            'recorded ``"stayed"`` in :attr:`sync_group_outcome`.'
+        ),
+    )
     definition = Column(PythonObject)
 
     complete = Column(

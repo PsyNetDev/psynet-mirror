@@ -865,6 +865,33 @@ def test_grow_network_uses_live_readiness_not_cached_flag(db_session, participan
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_cascade_reopens_chain_at_last_surviving_node(db_session, participant):
+    exp = get_experiment()
+    maker = chain_trial_maker()
+    network = create_chain_network(maker, exp)
+    start = network.head
+    first = add_trial(
+        GrowthQueryTrial, start, participant, answer=1, propagate_failure=True
+    )
+    assert maker.grow_network(network, exp)
+    add_trial(GrowthQueryTrial, network.head, participant, answer=2)
+    assert maker.grow_network(network, exp) and network.full
+    first.fail(reason="invalid response")
+    replacement = new_participant()
+    initialize_trial_maker_state(maker, replacement)
+    trial, status = maker.prepare_trial(exp, replacement)
+    assert status == "available" and trial.node == start
+    trial.answer = 3
+    trial.complete = trial.finalized = True
+    assert maker.grow_network(network, exp)
+    assert network.head.definition == {"x": 3} and not network.full
+    assert maker.n_trials_still_required == 1
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_failing_the_final_node_reopens_the_chain(db_session, participant):
     exp = get_experiment()
     trial_maker = chain_trial_maker(max_nodes_per_chain=1)
@@ -3007,18 +3034,27 @@ def test_held_round_advances_when_a_late_member_leaves_mid_trial(db_session, rep
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-def test_held_round_ignores_a_response_submitted_after_removal(db_session):
+@pytest.mark.parametrize("earlier_barrier", [False, True])
+def test_held_round_ignores_a_response_submitted_after_removal(
+    db_session, earlier_barrier
+):
     maker = held_trial_maker(replace_leavers=True)
     a, b, c = [new_participant() for _ in range(3)]
     group = holders_group([a, b, c])
     play_round(maker, group, [a, b, c], unfinished=[b])
     first = a.current_trial
     first.finalized = False
+    if earlier_barrier:
+        # An earlier barrier in the trial has already recorded "stayed".
+        b.current_trial.group_round._close(
+            [a.current_trial, b.current_trial, c.current_trial]
+        )
     group.remove_participant(b, reason="late")
     group.remove_participant(c, reason="finished")  # already answered
     maker._try_to_prepare_trial_group(group, [a])
     assert a.trial_status == "wait"
     late = b.current_trial
+    assert late.sync_group_outcome == ("stayed" if earlier_barrier else "late")
     late.answer = 4321
     late.complete = late.finalized = first.finalized = True
     assert play_round(maker, group, [a]) == {a: 0}

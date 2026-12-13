@@ -22,12 +22,7 @@ from sqlalchemy import select
 from psynet.data import db
 from psynet.sync import SyncGroup
 from psynet.trial.chain import _answer_count, _viable_trial_count_expression
-from psynet.trial.graph import (
-    GraphChainEdge,
-    GraphChainGeneration,
-    GraphChainVertex,
-    _left_mid_trial,
-)
+from psynet.trial.graph import GraphChainEdge, GraphChainGeneration, GraphChainVertex
 from psynet.trial.held_graph import HeldGraphChainTrialMaker
 from psynet.trial.main import Trial
 from psynet.utils import get_logger
@@ -327,7 +322,7 @@ def _trials_by_node(nodes, holders):
             Trial.id,
             Trial.node_id,
             Trial.participant_id,
-            Trial.sync_group_outcome,
+            Trial.left_sync_group_mid_trial,
             Trial.is_repeat_trial,
             Trial.failed,
             Trial.finalized,
@@ -347,7 +342,7 @@ def _trials_by_node(nodes, holders):
         if trial.failed:
             status = "failed"
         elif holders and (
-            _left_mid_trial(trial)
+            trial.left_sync_group_mid_trial
             or (nodes[trial.node_id].output_without_responses and not trial.finalized)
         ):
             status = "abandoned"
