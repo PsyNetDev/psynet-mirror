@@ -5,10 +5,10 @@ game, so that each chain stands for a lineage of teams.
 
 ## What participants do
 
-Participants play in teams of two. A team sees its own chain's previous
-estimate and the linked chain's, and each teammate guesses a number. The
-team's estimate, the mean guess, goes down its chain and along its link to
-the other chain's next team.
+Two teammates see opposite views of the same jar of jelly beans. They see
+the two starting estimates or, later, the two previous teams' estimates.
+Each guesses the total privately. They then learn their team's rounded mean
+and the actual count. Both chains receive the team estimate, not the count.
 
 ## What it shows
 

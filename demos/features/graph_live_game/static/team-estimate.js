@@ -1,28 +1,46 @@
 export function activate({root, psynet}) {
-  let status = root.querySelector("#game-status");
-  if (!psynet.liveGame.hasGame) {
+  const live = psynet.liveGame;
+  if (!live.hasGame) {
     return;
   }
-  let guess = root.querySelector("#guess");
-  psynet.liveGame.enableWhilePlaying(guess);
-  psynet.liveGame.onChange((view) => {
+  const status = root.querySelector("#game-status");
+  const jar = root.querySelector("#jar");
+  const sticker = root.querySelector("#partner-sticker");
+  const guess = root.querySelector("#guess");
+  const input = root.querySelector("#guess-number");
+  live.enableWhilePlaying(input, guess);
+  live.onChange((view) => {
     if (view === null) {
       return;
     }
-    if (!psynet.liveGame.started) {
-      status.textContent = "Waiting for your teammate";
-    } else if (view.guessed === null) {
-      status.textContent = "Make your guess";
-    } else {
-      status.textContent = "Waiting for your teammate's guess";
+    if (!jar.hasAttribute("src")) {
+      jar.src = `/static/jar-${live.player}.webp`;
+    }
+    const partner = live.players.find(player => !player.you);
+    if (partner) {
+      // PsyNet renders and escapes the sticker on the server.
+      sticker.innerHTML = partner.sticker_html;
+    }
+    const name = partner?.label ?? "your teammate";
+    if (view.guessed !== null) {
+      input.disabled = guess.disabled = true;
+      status.textContent = `You guessed ${view.guessed}. Waiting for ${name}…`;
+    } else if (live.started) {
+      status.textContent = `You’re playing with ${name}.`;
     }
   });
-  psynet.liveGame.onRejected((message, reason) => {
+  live.onRejected((message, reason) => {
     root.querySelector("#game-error").textContent = reason;
   });
   guess.addEventListener("click", () => {
-    psynet.liveGame.send("guess", {
-      number: Number(root.querySelector("#guess-number").value),
-    });
+    if (input.reportValidity()) {
+      live.send("guess", {number: input.valueAsNumber});
+    }
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      guess.click();
+    }
   });
 }

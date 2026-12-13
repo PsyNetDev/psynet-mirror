@@ -75,14 +75,20 @@ The node class says how each vertex starts and what a node passes on:
   it, so every node made from it gets the same output even when
   ``summarize_trials`` is random.
 
-The ``features/graph_network_changes`` demo asks each participant for the
-average of the numbers they see:
+In ``features/graph_network_changes``, each vertex is a weather station.
+Participants predict whether it will rain in town before sunset. They see
+a local observation and the earlier forecasts from their station and its
+neighbours. Their answer becomes their station's next forecast.
 
 .. literalinclude:: ../../demos/features/graph_network_changes/experiment.py
-   :pyobject: AverageNode
+   :start-at: STATIONS = [
+   :end-at: FORECASTS =
 
 .. literalinclude:: ../../demos/features/graph_network_changes/experiment.py
-   :pyobject: AverageTrial
+   :pyobject: ForecastNode
+
+.. literalinclude:: ../../demos/features/graph_network_changes/experiment.py
+   :pyobject: ForecastTrial
 
 How a network grows
 -------------------

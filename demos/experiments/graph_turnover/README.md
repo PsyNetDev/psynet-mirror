@@ -7,9 +7,10 @@ generations.
 
 ## What participants do
 
-Each participant sees the previous estimates of a line's length from their
-lineage and its neighbours, and gives their own. Four lineages start in a
-ring, all seeded with an exaggerated estimate.
+Each participant sees the same pattern of dots for 1.5 seconds. Once the
+dots disappear, they see earlier estimates from their lineage and its
+neighbours, then give their own count. Four lineages start in a ring, all
+seeded with an exaggerated estimate.
 
 ## What it shows
 

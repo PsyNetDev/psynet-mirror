@@ -19,7 +19,7 @@ from psynet.trial.graph import (
     lattice,
 )
 
-COLOR_OPTIONS = ["red", "green", "blue"]
+COLOR_OPTIONS = ["#ce4536", "#18805b", "#305fa8"]
 NECKLACE_LENGTH = 9
 GRID_SIZE = 3
 N_POPULATIONS = 2
@@ -105,15 +105,14 @@ class NecklaceNAFCPage(ModularPage):
     def __init__(self, label: str, prompt: str, necklace_states: List[List[int]]):
         circles = []
         for i, coloring in enumerate(necklace_states):
-            circles += necklace(
-                f"necklace_{i}", x=150, y=100 + 75 * i, coloring=coloring
-            )
+            circles += necklace(f"necklace_{i}", x=46, y=40 + 72 * i, coloring=coloring)
         super().__init__(
             label,
             prompt=GraphicPrompt(
                 text=prompt,
-                dimensions=[640, 480],
-                viewport_width=0.7,
+                dimensions=[460, 8 + 72 * len(necklace_states)],
+                viewport_width=0.9,
+                max_viewport_height=0.52,
                 frames=[Frame(circles, activate_control_submit=False)],
                 prevent_control_submit=True,
             ),
@@ -133,14 +132,15 @@ class NecklaceInteractivePage(ModularPage):
             label,
             prompt=GraphicPrompt(
                 text=prompt,
-                dimensions=[640, 480],
-                viewport_width=0.7,
+                dimensions=[460, 120],
+                viewport_width=0.9,
+                max_viewport_height=0.18,
                 frames=[
                     Frame(
                         necklace(
                             "necklace",
-                            x=140,
-                            y=150,
+                            x=46,
+                            y=60,
                             coloring=necklace_state,
                             interactive=True,
                         )
@@ -169,7 +169,7 @@ def necklace(necklace_id, x, y, coloring, interactive=False):
     return [
         NecklaceCircle(
             id_=f"{necklace_id}_circle_{i}",
-            x=x + 41 * i,
+            x=x + 46 * i,
             y=y,
             radius=20,
             color_options=COLOR_OPTIONS,
@@ -187,13 +187,13 @@ class CustomTrial(GraphChainTrial):
     def show_trial(self, experiment, participant):
         page_1 = NecklaceNAFCPage(
             label="choose",
-            prompt="Choose the necklace which you like most.",
+            prompt="Pick a necklace for your village. Tap a bead in your favourite row and remember the pattern.",
             necklace_states=list(self.contents.values()),
         )
 
         page_2 = NecklaceInteractivePage(
             label="reproduce",
-            prompt="Recolor the present necklace like the necklace you just chose.",
+            prompt="Recreate the pattern from memory. Tap each bead to cycle through red, green and blue.",
             necklace_state=random_necklace(),
         )
 
@@ -227,12 +227,12 @@ class Exp(psynet.experiment.Experiment):
     timeline = Timeline(
         MainConsent(),
         InfoPage(
-            "In each trial you will see a few necklaces of colored beads. "
-            "Choose the one you like most, then recolor another necklace to "
-            "match it.",
-            time_estimate=5,
+            "You’re a travelling bead maker. At each of three villages, "
+            "choose a pattern from the local necklaces and those of nearby "
+            "villages. Then make a copy from memory. Your version becomes "
+            "part of the tradition the next bead makers inherit.",
+            time_estimate=10,
         ),
-        InfoPage("Let's begin!", time_estimate=3),
         GraphChainTrialMaker(
             id_="graph_demo",
             trial_class=CustomTrial,
@@ -256,7 +256,7 @@ class Exp(psynet.experiment.Experiment):
                 f"col_{participant.id % GRID_SIZE}"
             ),
         ),
-        InfoPage("You finished the experiment!", time_estimate=0),
+        InfoPage("Thank you for passing on the necklace patterns!", time_estimate=0),
     )
 
     test_n_bots = GRID_SIZE**2 * N_POPULATIONS

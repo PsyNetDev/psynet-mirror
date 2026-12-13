@@ -2,6 +2,7 @@ from statistics import mean
 from typing import List
 
 from dominate import tags
+from pydantic import PositiveInt
 
 import psynet.experiment
 from psynet.bot import Bot
@@ -22,11 +23,13 @@ N_GENERATIONS = 2
 # Two chains of teams, each learning from the other's previous team.
 NETWORK = complete(2)
 STARTING_ESTIMATES = {0: 20, 1: 80}
+# jar-0.webp and jar-1.webp show opposite sides of the same pile.
+BEAN_COUNT = 57
 
 
 class Guess(LiveMessage):
     type = "guess"
-    number: int
+    number: PositiveInt
 
     def apply(self, game, state, player, now):
         state["guesses"][player] = self.number
@@ -78,6 +81,7 @@ class EstimateTrial(GraphChainTrial):
 
     def show_trial(self, experiment, participant):
         previous = list(self.contents.values())
+        source = "Starting estimates" if self.node.generation == 0 else "Previous teams"
         return PlayLiveGame(
             group_type="team",
             game_class=TeamEstimate,
@@ -87,19 +91,58 @@ class EstimateTrial(GraphChainTrial):
             page=LiveGamePage(
                 "team_estimate",
                 tags.div(
-                    tags.p(
-                        "Earlier teams estimated: "
-                        + ", ".join(str(number) for number in previous)
+                    tags.h3("How many jelly beans are in the jar?"),
+                    tags.img(
+                        id="jar",
+                        alt="Glass jar filled with colourful jelly beans",
+                        style="height: min(31vh, 260px); max-width: 100%; object-fit: contain",
                     ),
-                    tags.p("Joining...", id="game-status"),
-                    tags.input_(type="number", id="guess-number", value="50"),
-                    tags.button("Guess", type="button", id="guess"),
-                    tags.p(id="game-error"),
+                    tags.p(
+                        f"{source}: ",
+                        tags.strong(" and ".join(map(str, previous))),
+                        cls="mt-2",
+                    ),
+                    tags.div(
+                        tags.span(id="partner-sticker"),
+                        tags.span(
+                            "Joining your teammate…", id="game-status", role="status"
+                        ),
+                        cls="d-flex justify-content-center align-items-center gap-2 mb-3",
+                    ),
+                    tags.div(
+                        tags.input_(
+                            type="number",
+                            min=1,
+                            step=1,
+                            required=True,
+                            id="guess-number",
+                            aria_label="Your estimate in beans",
+                            cls="form-control",
+                            style="max-width: 8em",
+                        ),
+                        tags.button(
+                            "Submit guess",
+                            type="button",
+                            id="guess",
+                            cls="btn btn-primary",
+                        ),
+                        cls="d-flex justify-content-center gap-2",
+                    ),
+                    tags.p(id="game-error", role="alert", cls="text-danger"),
+                    cls="text-center",
                 ),
                 module="/static/team-estimate.js",
                 time_estimate=self.time_estimate,
             ),
         )
+
+    def show_feedback(self, experiment, participant):
+        if self.answer and self.answer["estimate"] is not None:
+            return InfoPage(
+                f"Your team estimated {self.answer['estimate']} jelly beans. "
+                f"The jar holds {BEAN_COUNT}.",
+                time_estimate=3,
+            )
 
 
 class Exp(psynet.experiment.Experiment):
@@ -109,9 +152,11 @@ class Exp(psynet.experiment.Experiment):
 
     timeline = Timeline(
         InfoPage(
-            "You'll make an estimate together with a teammate, after seeing "
-            "the estimates of earlier teams.",
-            time_estimate=5,
+            "You and a teammate will see opposite sides of the same jar. "
+            "Each of you will guess how many jelly beans are inside, including "
+            "the ones you can’t see. We’ll average your guesses to get your team’s "
+            "estimate. Later teams can use it to help them decide.",
+            time_estimate=10,
         ),
         SimpleGrouper(group_type="team", initial_group_size=TEAM_SIZE),
         GraphChainTrialMaker(
@@ -151,6 +196,7 @@ class Exp(psynet.experiment.Experiment):
             children = trial_maker.get_nodes(generation + 1)
             for vertex, node in trial_maker.get_nodes(generation).items():
                 (estimate,) = {t.answer["estimate"] for t in node.viable_trials}
+                assert estimate == round(mean(node.contents.values())) + 5
                 # The team's estimate goes down its chain and along its link.
                 assert children[vertex].own_content == estimate
                 assert children[1 - vertex].incoming_contents == {vertex: estimate}
