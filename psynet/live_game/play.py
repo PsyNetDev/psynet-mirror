@@ -380,7 +380,11 @@ class _LiveGameBarrier(GroupBarrier):
         # Also here, for games that a nested page maker builds, which the
         # trial's own check can't see.
         trial = participant.current_trial
-        if trial is not None and trial.module_state is participant.module_state:
+        if (
+            trial is not None
+            and not trial.complete
+            and trial.module_state is participant.module_state
+        ):
             self._check_trial(trial)
         _set_live_game_id(
             participant,
