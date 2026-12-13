@@ -2075,10 +2075,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
     def _start_vertex(self, experiment, vertex):
         """Start an added vertex, returning False if its inputs are not ready."""
         generation = vertex.first_generation
-        sources = _get_incoming_nodes(
-            self.id, vertex.population, vertex.vertex_id, generation
-        )
-        if not self._store_outputs(sources, experiment):
+        target = (self.id, vertex.population, vertex.vertex_id, generation)
+        sources = _get_incoming_nodes(*target)
+        if not self._store_outputs(
+            sources, experiment
+        ) or sources != _get_incoming_nodes(*target):
             return False
         seed = self._seed_bundle(vertex.vertex_id, vertex.seed, sources)
         start_node = self.node_class(
@@ -2187,6 +2188,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
     def _build_child(self, sources, experiment):
         """Build the next generation from the same sources that passed readiness."""
         head, *incoming = sources
+        # Readiness checks the live graph. A neighbour may have advanced or
+        # failed since we chose the rows to lock. Retry with the new set
+        # rather than mixing its readiness with the old inputs.
+        if incoming != head.get_incoming_nodes():
+            return None
         network = head.network
         if is_method_overridden(self, GraphChainTrialMaker, "create_seed_bundle"):
             seed_bundle = self.create_seed_bundle(head, experiment, None)
