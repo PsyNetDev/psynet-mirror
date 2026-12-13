@@ -342,9 +342,11 @@
         return latest;
     }
 
-    // A repeat can delay an output, but can't take back one already stored.
-    function awaitingTrials(node) {
-        return node.output === null && (["collecting", "processing"].includes(node.status) || node.waiting_for?.repeats);
+    // A stored output satisfies this generation, but a repeat can still
+    // prevent its chain from reaching a later generation.
+    function awaitingTrials(node, requiredGeneration) {
+        return (node.generation < requiredGeneration || node.output === null)
+            && (["collecting", "processing"].includes(node.status) || node.waiting_for?.repeats);
     }
 
     function blockerLabel(node) {
@@ -361,7 +363,7 @@
                 return;
             }
             seen.add(blocker);
-            if (awaitingTrials(blocker)) {
+            if (awaitingTrials(blocker, g)) {
                 roots.push(blocker);
             } else if (blocker.waiting_for) {
                 roots.push(...rootBlockers(blocker, seen));
@@ -391,7 +393,7 @@
         const reasons = [];
         const incoming = node.waiting_for.incoming;
         if (incoming.length) {
-            const links = incoming.map((v) => vertexLink(v, next - 1)).join(", ");
+            const links = incoming.map((v) => vertexLink(v, latestNodeUpTo(v, next - 1)?.generation ?? next - 1)).join(", ");
             const which = incoming.length === 1 ? `incoming vertex ${links} hasn't` : `incoming vertices ${links} haven't`;
             reasons.push(`${which} finished generation ${next - 1}`);
         }
@@ -406,7 +408,7 @@
             : `About to ${action} into generation ${next}.`;
         if ((node.waiting_for.unplanned || node.waiting_for.unscored) && data.waits_for_previous_generation) {
             const unfinished = data.nodes.filter(
-                (n) => n.generation === next - 1 && (n.status === "not_started" || awaitingTrials(n)) && !incoming.includes(n.vertex_id),
+                (n) => n.generation <= next - 1 && (n.status === "not_started" || awaitingTrials(n, next - 1)) && !incoming.includes(n.vertex_id),
             );
             if (unfinished.length) {
                 const held = unfinished.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} (${escapeHtml(blockerLabel(n))})`);

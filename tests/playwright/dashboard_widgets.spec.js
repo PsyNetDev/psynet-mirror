@@ -82,6 +82,13 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
     growing.max_generation = 1;
     growing.nodes[0].network_failed = true;
     growing.nodes[0].status = "failed";
+    // Vertex 1 has supplied generation 0, but its repeat blocks generation 1.
+    Object.assign(growing.nodes.find(n => n.vertex_id === 1), {
+      status: "waiting", output: "done", waiting_for: { incoming: [], repeats: 1 }
+    });
+    Object.assign(growing.nodes.find(n => n.vertex_id === 4), {
+      status: "waiting", waiting_for: { incoming: [1] }
+    });
     // In the other population, only the repeat without a stored output blocks planning.
     data.waits_for_previous_generation = true;
     const [waiting, pending, stored] = initial.nodes;
@@ -125,10 +132,14 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
     await expect.poll(graphWidth).toBeGreaterThan(narrowWidth);
     expect(await canvas.evaluate(el => el._cyreg.cy.zoom())).toBeCloseTo(manual);
     await expect(page.locator('td[data-vertex="0"][data-generation="1"]')).toHaveText("failed");
+    const details = page.locator("#graph-chain-details");
+    await page.locator('td[data-vertex="4"][data-generation="1"]').click();
+    await expect(details).toContainText("vertex 1 at generation 0 (repeat pending)");
+    await details.getByRole("link", { name: "1", exact: true }).first().click();
+    await expect(details).toContainText("Waiting for 1 repeat trial");
     await population.selectOption("1");
     await expect(change).toHaveText("The initial network.");
     await page.locator(`td[data-vertex="${waiting.vertex_id}"][data-generation="0"]`).click();
-    const details = page.locator("#graph-chain-details");
     await expect(details).toContainText(`vertex ${pending.vertex_id} (repeat pending)`);
     await expect(details).not.toContainText(`vertex ${stored.vertex_id} (repeat pending)`);
     await population.selectOption("0");
