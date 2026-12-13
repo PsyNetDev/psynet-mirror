@@ -229,9 +229,6 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
     def _check_live_game(self, trial_class):
         raise _live_game_refusal(self.id, trial_class)
 
-    def _store_output(self, node, experiment):
-        """Do nothing: outputs are stored when the round ends, with the answers it has."""
-
     def _try_to_prepare_trial_group(self, group, participants):
         """End the group's last round and start its next one."""
         from ..experiment import get_experiment
@@ -476,7 +473,8 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         # Every vertex passes on an output, content_without_responses if
         # nobody answered it. In node ID order, as in _store_outputs.
         for network in playing:
-            network.head.create_seed(experiment, None, with_holders=True)
+            network.head._lock()
+            network.head._compute_output(experiment, None, with_holders=True)
         hook, hook_generation = "score_generation", generation - 1
         try:
             if self.scores_generations:
