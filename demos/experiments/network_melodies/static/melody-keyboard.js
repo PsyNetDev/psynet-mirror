@@ -132,4 +132,10 @@ export async function activate({ root, psynet }) {
   if (choice) activateChoice(choice, psynet);
   const keyboard = root.querySelector(".melody-keyboard");
   if (keyboard) activateKeyboard(keyboard, psynet);
+  // In-place navigation keeps the module alive. Stop scheduled notes before recall.
+  return () => {
+    const context = audio;
+    audio = null;
+    return context?.close();
+  };
 }

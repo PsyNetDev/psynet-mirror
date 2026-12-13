@@ -223,6 +223,9 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
     def create_networks_across(self, experiment):
         """Do nothing: each group's population is created when the group arrives."""
 
+    def _init_chain_selection(self, experiment, participant):
+        """Holders use their assigned vertices, not block or participant-group selection."""
+
     # A population grows when its group finishes a round.
     grows_when_ready = False
 
@@ -386,9 +389,14 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
                 node=heads[holders[member.id]],
                 participant=member,
                 experiment=experiment,
-                trial_class=self.trial_class,
             )
             _record_sync_group(trial, member, group)
+            self.on_trial_created(
+                trial=trial,
+                experiment=experiment,
+                participant=member,
+                selection_context=None,
+            )
             member.current_trial, member.trial_status = trial, "available"
 
     def _retire_members(self, group, members):

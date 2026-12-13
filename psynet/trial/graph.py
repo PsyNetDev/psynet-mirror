@@ -1028,6 +1028,12 @@ class GraphChainTrialMaker(ChainTrialMaker):
         sync_group_waiting_message=None,
         sync_group_newcomer_max_wait: Optional[float] = None,
     ):
+        if node_class.create_seed is not GraphChainNode.create_seed:
+            raise TypeError(
+                f"{node_class.__name__} overrides create_seed. Override "
+                "summarize_trials(trials, experiment, participant) instead so "
+                "all neighbours receive the same stored output."
+            )
         if chain_type == "within":
             raise ValueError(
                 f"Trial maker {id_!r}: graph chains run across participants, so "
