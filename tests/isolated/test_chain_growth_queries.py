@@ -627,6 +627,42 @@ def test_a_group_does_not_answer_a_node_twice(
         assert not head.answered_by_reduced_group
 
 
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("length", [1, 2])
+def test_teams_move_on_only_after_the_last_playable_head(db_session, length):
+    exp = get_experiment()
+    maker = chain_trial_maker(
+        sync_group_type="society",
+        groups_per_node=2,
+        chains_per_experiment=2,
+        max_nodes_per_chain=length,
+        max_trials_per_participant=4,
+        allow_revisiting_networks_in_across_chains=True,
+        interleave_chains=False,
+        wait_for_networks=True,
+    )
+    heads = [create_chain_network(maker, exp).head for _ in range(2)]
+    leaders = []
+    for head in heads:
+        members = [new_participant(), new_participant()]
+        group = holders_group(members)
+        leaders.append(members[0])
+        for member in members:
+            initialize_trial_maker_state(maker, member)
+            add_trial(GrowthQueryTrial, head, member).sync_group_id = group.id
+        maker._on_node_claimed(head, members[0])
+
+    for leader, other in zip(leaders, reversed(heads)):
+        choice = maker._select_trial_node(leader, exp)
+        if length == 1:
+            assert choice.value is other
+        else:
+            assert choice == "wait"
+
+
 def fail_trials_before(monkeypatch, obj, method_name, trials):
     """Fail ``trials`` just before ``obj.method_name`` runs, as if another request failed them right after a check."""
     method = getattr(obj, method_name)

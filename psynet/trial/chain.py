@@ -2699,17 +2699,20 @@ class ChainTrialMaker(NetworkTrialMaker):
         """
         if busy_networks is not None:
             return any(_network_needs_trials(n) for n in busy_networks)
-        network, node = self.network_class, self.node_class
-        still_growing = and_(
-            node.can_spawn.is_(True),
-            or_(network.max_size.is_(None), node.degree + 1 < network.max_size),
-        )
         busy_with_demand = and_(
             not_(self._candidate_is_available(participant)),
-            or_(not_(self._candidate_is_not_pending()), still_growing),
+            or_(not_(self._candidate_is_not_pending()), self._has_playable_successor()),
         )
         query = self._candidate_query(participant, experiment).filter(busy_with_demand)
         return db.session.query(query.exists()).scalar()
+
+    def _has_playable_successor(self):
+        """SQL: can the head grow another trial-taking node, not just a final summary?"""
+        network, node = self.network_class, self.node_class
+        return and_(
+            node.can_spawn.is_(True),
+            or_(network.max_size.is_(None), node.degree + 1 < network.max_size),
+        )
 
     def _focus_network_id(self, state):
         """Return the network the participant is committed to in this block, if any."""
@@ -2792,6 +2795,14 @@ class ChainTrialMaker(NetworkTrialMaker):
                 if not isinstance(prop.expression, Column)
             ),
         )
+        if self.chain_type == "across" and self._counts_groups:
+            # Once this team has seen the last playable node, the chain is
+            # exhausted for them. Release any focus instead of waiting on it.
+            group = participant.active_sync_groups[self.sync_group_type]
+            query = query.filter(
+                self._has_playable_successor()
+                | ~self._group_assignments(group).exists()
+            )
         return self._filter_candidate_query(query, participant, experiment)
 
     def _candidate_is_not_pending(self):
@@ -2812,7 +2823,10 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     def _candidate_is_available(self, participant):
         """Return a SQL condition for candidates that can take a trial from ``participant`` now."""
-        conditions = [self._candidate_is_not_pending()]
+        conditions = [
+            self._candidate_is_not_pending(),
+            ~self._answered_without_trials_condition(self.node_class),
+        ]
         if self.chain_type == "across" and self._counts_groups:
             # Assignment history is permanent. Failure frees capacity for
             # another group, but this group must wait for the next node.

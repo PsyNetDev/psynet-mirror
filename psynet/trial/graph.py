@@ -2337,12 +2337,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
         # the node needs no more answers.
         return node_cls.has_output.is_(True)
 
-    def _candidate_is_available(self, participant):
-        return and_(
-            super()._candidate_is_available(participant),
-            self.node_class.has_output.is_(False),
-        )
-
     def network_ready_to_grow_condition(self, network_cls=None, node_cls=None):
         if network_cls is None:
             network_cls = self.network_class
