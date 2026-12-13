@@ -148,7 +148,7 @@ class NecklaceInteractivePage(ModularPage):
                 ],
             ),
             time_estimate=10,
-            bot_response=lambda: random.choice(range(len(COLOR_OPTIONS))),
+            bot_response=random_necklace,
         )
 
     def format_answer(self, raw_answer, **kwargs):
@@ -270,6 +270,8 @@ class Exp(psynet.experiment.Experiment):
         assert populations == {
             p: GRID_SIZE**2 * N_GENERATIONS for p in range(N_POPULATIONS)
         }
+        for node in CustomNode.query.filter_by(has_output=True):
+            assert len(node.output) == NECKLACE_LENGTH
 
     def test_check_bot(self, bot: Bot, **kwargs):
         assert len(bot.alive_trials) == GRID_SIZE

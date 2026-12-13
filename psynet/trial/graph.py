@@ -1446,7 +1446,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 f"{generation} to have finished, but vertices {unfinished} "
                 "haven't finished it yet."
             )
-        return self._outputs(nodes, experiment)
+        return {vertex_id: node.output for vertex_id, node in nodes.items()}
 
     def _outputs(self, nodes, experiment):
         """Return the outputs of ``nodes``, a dict of finished nodes by vertex ID."""
@@ -2169,6 +2169,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
             head = network.head
             sources = [head, *head.get_incoming_nodes()]
             if not self._store_outputs(sources, experiment):
+                return False
+            # Manual growth can skip scheduling, but not scoring and planning.
+            # Advancing even one head too early can strand the whole generation.
+            if db.session.scalar(self._growable_network_ids([network.id])) is None:
                 return False
             seed_bundle = self.create_seed_bundle(head, experiment, participant)
             node = self.node_class(

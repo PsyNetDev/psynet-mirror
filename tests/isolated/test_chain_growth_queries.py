@@ -1813,6 +1813,10 @@ def test_graph_generation_is_scored_before_the_next_is_planned(db_session, parti
     finish_heads(trial_maker, participant, [1])
     poll_growth(trial_maker)
     assert population.n_generations_scored == 0 and trial_maker.planned == []
+    # Even explicit growth must not advance a head past an unplanned generation.
+    assert not trial_maker.grow_network(
+        graph_networks(trial_maker)[1], get_experiment(), check_readiness=False
+    )
 
     finish_heads(trial_maker, participant, [2])
     poll_growth(trial_maker)
@@ -2911,7 +2915,7 @@ def test_vertex_holders_plan_can_change_a_leavers_edges(db_session):
 )
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_vertex_holders_newcomers_resume_after_everyone_retired(db_session):
-    trial_maker = held_trial_maker(tenure=1)
+    trial_maker = held_trial_maker(tenure=1, n_generations=2)
     a, b, c = [new_participant() for _ in range(3)]
     group = holders_group([a, b])
 
@@ -2924,6 +2928,8 @@ def test_vertex_holders_newcomers_resume_after_everyone_retired(db_session):
     group.add_participant(c)
     assert play_round(trial_maker, group, [c]) == {c: 0}
     assert c.current_trial.node.degree == 1
+    # Once the last playable round starts, newcomers would get no trials.
+    assert not group.accepts_top_ups and not group.waits_when_empty
     assert trial_maker.get_network_structure(1)["vertices"] == [0, 1, 2]
 
 

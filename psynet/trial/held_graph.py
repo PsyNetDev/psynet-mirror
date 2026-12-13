@@ -289,10 +289,7 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             f"{failure.generation}, so the population ended and its group's "
             "members were failed.",
         )
-        if isinstance(group, SimpleSyncGroup):
-            group.waits_when_empty = False
-            if group.accepts_top_ups:
-                group._close_to_top_ups()
+        self._stop_newcomers(group)
         for member in members:
             group._remove_without_quorum_check(member, "group_dissolved")
             member.fail(f"{failure.hook} failed")
@@ -357,12 +354,7 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             and network.target_n_nodes > generation
         }
         if not heads:
-            # The last generation is over, or no vertex is left to hold, so
-            # newcomers would have nothing to join.
-            if isinstance(group, SimpleSyncGroup):
-                group.waits_when_empty = False
-            if group.accepts_top_ups:
-                group._close_to_top_ups()
+            self._stop_newcomers(group)
             for member in members:
                 if generation < self.n_generations:
                     group.remove_participant(member, reason="finished")
@@ -385,6 +377,10 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         for member in members:
             if member.id not in holders and vacant:
                 holders[member.id] = vacant.pop(0)
+        # If everyone retired, a newcomer can still start the last round.
+        # Once assigned, though, there is no later round for them to play.
+        if holders and generation == self.n_generations - 1:
+            self._stop_newcomers(group)
         for member in members:
             if member.id not in holders:
                 member.current_trial, member.trial_status = None, "wait"
@@ -402,6 +398,14 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
                 selection_context=None,
             )
             member.current_trial, member.trial_status = trial, "available"
+
+    @staticmethod
+    def _stop_newcomers(group):
+        """Close admissions once no further round can start."""
+        if isinstance(group, SimpleSyncGroup):
+            group.waits_when_empty = False
+        if group.accepts_top_ups:
+            group._close_to_top_ups()
 
     def _retire_members(self, group, members):
         """Retire members whose tenure is over.
