@@ -2064,7 +2064,10 @@ class ChainTrialMaker(NetworkTrialMaker):
     def init_participant(self, experiment, participant):
         super().init_participant(experiment, participant)
         participant.module_state.participated_networks = []
+        self._init_chain_selection(experiment, participant)
 
+    def _init_chain_selection(self, experiment, participant):
+        """Set up the blocks and participant groups used to select chains."""
         sync_group = self._active_sync_group(participant)
         if self.sync_group_type is not None and sync_group is None:
             # Removed from their group: they leave before their first trial,

@@ -2049,6 +2049,12 @@ def test_graph_needs_at_least_one_generation():
         make_graph_trial_maker(ring(2), n_generations=0)
 
 
+def test_graph_rejects_overrides_that_bypass_stored_outputs(monkeypatch):
+    monkeypatch.setattr(GrowthQueryGraphNode, "create_seed", lambda *args: "custom")
+    with pytest.raises(TypeError, match="summarize_trials"):
+        make_graph_trial_maker(ring(2))
+
+
 @pytest.mark.parametrize(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
@@ -2771,6 +2777,31 @@ def play_round(trial_maker, group, members, timed_out=()):
 
 def held_node(generation, vertex_id):
     return HeldGraphNode.query.filter_by(degree=generation, vertex_id=vertex_id).one()
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_held_assignments_use_trial_hooks_and_ignore_other_groups_blocks(db_session):
+    maker = held_trial_maker()
+    maker.changes = {
+        1: {"add_vertices": [{"vertex_id": 4, "participant_group": "custom"}]}
+    }
+    selected, created = [], []
+
+    def choose(node, participant, experiment):
+        selected.append(participant)
+        return GrowthQueryGraphTrial
+
+    maker.get_trial_class = choose
+    maker.on_trial_created = lambda trial, **kwargs: created.append(trial.participant)
+    a, b, c = new_participant(), new_participant(), new_participant()
+    group = holders_group([a, b])
+    play_round(maker, group, [a, b])
+    play_round(maker, group, [a, b])
+    play_round(maker, holders_group([c]), [c])
+    assert selected == created == [a, b, a, b, c]
 
 
 @pytest.mark.parametrize(
