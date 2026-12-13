@@ -125,6 +125,8 @@
         return `e${edge.origin}-${edge.target}-${edge.first_generation}`;
     }
 
+    let manualViewport = false;
+
     function syncElements() {
         // Positions are computed over every vertex and edge of every
         // generation, so moving through generations doesn't move vertices.
@@ -157,10 +159,11 @@
             const firstLayout = cy.elements().empty();
             cy.add(missing);
             if (firstLayout) {
+                manualViewport = false;
                 bestRandomLayout();
             } else {
-                // Refine existing positions, so vertices already shown stay close to where they were.
-                cy.layout({ ...LAYOUT, animate: true, randomize: false, fit: false }).run();
+                // Keep the whole network visible until the user pans or zooms.
+                cy.layout({ ...LAYOUT, animate: false, randomize: false, fit: !manualViewport }).run();
             }
         }
     }
@@ -632,6 +635,9 @@
         ],
     });
 
+    cy.on("dragpan scrollzoom pinchzoom", () => {
+        manualViewport = true;
+    });
     cy.on("tap", "node", (event) => {
         selectedVertex = event.target.data("vertex");
         render();

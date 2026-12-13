@@ -71,12 +71,15 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
     data.populations.push({ ...initial, number: 1, label: "A & B" });
     const growing = structuredClone(initial);
     data.populations[0] = growing;
-    growing.vertices.push({ id: 4, first_generation: 1, last_generation: null });
+    for (let id = 4; id <= 12; id++) {
+      growing.vertices.push({ id, first_generation: 1, last_generation: null });
+      if (id > 4) growing.edges.push({ origin: 1, target: id, first_generation: 1, last_generation: null });
+      growing.nodes.push({ ...initial.nodes[1], vertex_id: id, generation: 1 });
+    }
     growing.planned_generations.push(1);
     growing.max_generation = 1;
     growing.nodes[0].network_failed = true;
     growing.nodes[0].status = "failed";
-    growing.nodes.push({ ...initial.nodes[1], vertex_id: 4, generation: 1 });
     await page.route("**/dashboard/trial_maker/data?*", route => route.fulfill({ json: data }));
 
     const live = page.locator("#graph-chain-live");
@@ -84,8 +87,15 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
     await live.uncheck();
     await expect(population).toBeVisible();
     await live.check();
-    await expect(change).toContainText("added vertex 4");
+    await expect(change).toContainText("added vertices 4");
     await expect(change).toContainText("1→4");
+    // The graph itself, not just its table, must show the new vertices.
+    const canvas = page.locator("#graph-chain-canvas");
+    await expect.poll(() => canvas.evaluate(el => {
+      const cy = el._cyreg.cy;
+      const box = cy.nodes().renderedBoundingBox();
+      return box.x1 >= 0 && box.y1 >= 0 && box.x2 <= cy.width() && box.y2 <= cy.height();
+    })).toBe(true);
     await expect(page.locator('td[data-vertex="0"][data-generation="1"]')).toHaveText("failed");
     await population.selectOption("1");
     await expect(change).toHaveText("The initial network.");
