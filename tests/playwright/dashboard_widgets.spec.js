@@ -61,6 +61,8 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
       const earlyEdge = "window.graphChainDashboard.data.populations[0].edges.push({origin:1, target:4, first_generation:1, last_generation:null});";
       await route.fulfill({ response, body: `${earlyEdge}\n${await response.text()}` });
     });
+    // Start at a known size even on projects with a mobile viewport.
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${origin}/dashboard/trial_maker?trial_maker_id=growing_grid`);
     const change = page.locator("#graph-chain-change");
     await expect(change).toHaveText("The initial network.");
@@ -91,11 +93,28 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
     await expect(change).toContainText("1→4");
     // The graph itself, not just its table, must show the new vertices.
     const canvas = page.locator("#graph-chain-canvas");
-    await expect.poll(() => canvas.evaluate(el => {
+    const fitsCanvas = () => canvas.evaluate(el => {
       const cy = el._cyreg.cy;
       const box = cy.nodes().renderedBoundingBox();
       return box.x1 >= 0 && box.y1 >= 0 && box.x2 <= cy.width() && box.y2 <= cy.height();
-    })).toBe(true);
+    });
+    await expect.poll(fitsCanvas).toBe(true);
+    const graphWidth = () => canvas.evaluate(el => el._cyreg.cy.width());
+    const initialWidth = await graphWidth();
+    await page.setViewportSize({ width: 800, height: 800 });
+    await expect.poll(graphWidth).toBeLessThan(initialWidth);
+    await expect.poll(fitsCanvas).toBe(true);
+    // Replay Cytoscape's scroll zoom without depending on native wheel timing.
+    const manual = await canvas.evaluate(el => {
+      const cy = el._cyreg.cy;
+      cy.zoom(cy.zoom() / 2);
+      cy.emit("scrollzoom");
+      return cy.zoom();
+    });
+    const narrowWidth = await graphWidth();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect.poll(graphWidth).toBeGreaterThan(narrowWidth);
+    expect(await canvas.evaluate(el => el._cyreg.cy.zoom())).toBeCloseTo(manual);
     await expect(page.locator('td[data-vertex="0"][data-generation="1"]')).toHaveText("failed");
     await population.selectOption("1");
     await expect(change).toHaveText("The initial network.");

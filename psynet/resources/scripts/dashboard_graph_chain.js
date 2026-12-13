@@ -638,6 +638,11 @@
     cy.on("dragpan scrollzoom pinchzoom", () => {
         manualViewport = true;
     });
+    cy.on("resize", () => {
+        if (!manualViewport && cy.nodes().length) {
+            cy.fit(undefined, LAYOUT.padding);
+        }
+    });
     cy.on("tap", "node", (event) => {
         selectedVertex = event.target.data("vertex");
         render();
