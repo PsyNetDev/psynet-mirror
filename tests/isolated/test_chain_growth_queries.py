@@ -2993,6 +2993,11 @@ def test_held_round_advances_when_a_late_member_leaves_mid_trial(db_session, rep
     members = list(holders)
     assert play_round(maker, group, members) == holders
     assert held_node(1, 1).own_content == "kept"
+    states = maker.dashboard_data()["populations"][0]["nodes"]
+    left = next(n for n in states if n["generation"] == 0 and n["vertex_id"] == 1)
+    assert left["holder"] == b.id and left["output_without_responses"]
+    assert left["n_pending_trials"] == left["n_completed_trials"] == 0
+    assert left["trials"][0]["status"] == "abandoned"
     assert play_round(maker, group, members) == holders
     assert play_round(maker, group, members) == {}
     assert all(held_node(3, v).own_content == p.id for p, v in holders.items())

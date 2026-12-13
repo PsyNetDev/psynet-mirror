@@ -1557,6 +1557,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             return tab_list + [group]
 
         def trial_maker_tabs():
+            if "dashboard.dashboard_trial_maker" not in route2tab:
+                return []
             return [
                 DashboardTab(
                     title=f"{trial_maker.dashboard_page_title}: {trial_maker.id}",
