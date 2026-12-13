@@ -6,9 +6,10 @@ whole game.
 
 ## What participants do
 
-Every round, each member sees their own last estimate and their neighbours',
-and gives a new one. Once the whole group has answered, the next round
-starts.
+Everyone sees a pattern of dots for 1.5 seconds and estimates the count.
+In two further rounds, members can revise their estimates after seeing
+their neighbours' previous answers. Animal stickers identify the players;
+an estimate carried over without an answer is labelled separately.
 
 ## What it shows
 

@@ -1,11 +1,12 @@
 import random
 from collections import defaultdict
-from statistics import mean
 from typing import List
+
+from markupsafe import Markup
 
 import psynet.experiment
 from psynet.bot import Bot
-from psynet.modular_page import ModularPage, NumberControl
+from psynet.modular_page import ModularPage, PushButtonControl
 from psynet.page import InfoPage
 from psynet.timeline import Timeline
 from psynet.trial.graph import (
@@ -25,6 +26,15 @@ logger = get_logger()
 #   |   |
 #   2 - 3
 INITIAL_NETWORK = lattice(2, 2)
+STATIONS = [
+    ("Harbour", "A bank of dark clouds is moving in from the sea."),
+    ("Cliffs", "The wind has picked up, but the horizon is clear."),
+    ("Orchard", "The air feels heavy and the leaves are still."),
+    ("Mill", "The sun is breaking through a layer of grey cloud."),
+    ("Meadow", "Tall clouds are building over the hills."),
+    ("Lake", "The morning mist has lifted and the sky is bright."),
+]
+FORECASTS = ["Rain", "No rain"]
 
 # From generation 2 the grid gains a third row, and from generation 3 it loses
 # its top-left corner:
@@ -53,24 +63,36 @@ EXPECTED_TRIAL_VERTICES = {
 }
 
 
-class AverageNode(GraphChainNode):
+class ForecastNode(GraphChainNode):
     @staticmethod
     def generate_class_seed(vertex=None):
-        return random.randint(0, 100)
+        # Start with conflicting forecasts.
+        return FORECASTS[vertex % 2]
 
 
-class AverageTrial(GraphChainTrial):
-    time_estimate = 5
+class ForecastTrial(GraphChainTrial):
+    time_estimate = 10
 
     def show_trial(self, experiment, participant):
-        numbers = list(self.contents.values())
+        station, observation = STATIONS[self.node.vertex_id]
+        forecasts = Markup("").join(
+            Markup(
+                '<div class="d-flex justify-content-between border-bottom py-2">'
+                "<span>{}</span><strong>{}</strong></div>"
+            ).format(STATIONS[vertex][0], forecast)
+            for vertex, forecast in self.contents.items()
+        )
         return ModularPage(
-            "average",
-            "Enter the average of these numbers, rounded to a whole number: "
-            + ", ".join(str(n) for n in numbers),
-            NumberControl(),
+            "forecast",
+            Markup(
+                "<h3>Will it rain in town before sunset?</h3>"
+                "<p><strong>From the {}:</strong> {}</p>"
+                '<p class="mb-0">Earlier forecasts for town</p>'
+                '<div class="mx-auto mb-3" style="max-width: 18rem">{}</div>'
+            ).format(station, observation, forecasts),
+            PushButtonControl(FORECASTS, arrange_vertically=False),
             time_estimate=self.time_estimate,
-            bot_response=round(mean(numbers)),
+            bot_response=lambda: random.choice(list(self.contents.values())),
         )
 
 
@@ -84,15 +106,16 @@ class Exp(psynet.experiment.Experiment):
 
     timeline = Timeline(
         InfoPage(
-            "Each participant sees the numbers from one place on a small grid "
-            "and from its neighbours, and enters their average. The grid "
-            "grows a row and then loses a corner as the generations go by.",
-            time_estimate=5,
+            "The town is planning an outdoor concert. Will it rain before sunset? "
+            "Use what you see at your weather station and the earlier forecasts "
+            "to make your call. Your forecast will go to the next forecasters "
+            "at your station and nearby stations.",
+            time_estimate=10,
         ),
         GrowingGridTrialMaker(
             id_="growing_grid",
-            node_class=AverageNode,
-            trial_class=AverageTrial,
+            node_class=ForecastNode,
+            trial_class=ForecastTrial,
             network_structure=INITIAL_NETWORK,
             chain_type="across",
             expected_trials_per_participant=1,
@@ -108,7 +131,7 @@ class Exp(psynet.experiment.Experiment):
             # without waiting for the whole previous one.
             wait_for_previous_generation=False,
         ),
-        InfoPage("You finished the experiment!", time_estimate=0),
+        InfoPage("Thank you. Your station’s forecast is in.", time_estimate=0),
     )
 
     test_n_bots = sum(len(v) for v in EXPECTED_TRIAL_VERTICES.values())
@@ -118,7 +141,8 @@ class Exp(psynet.experiment.Experiment):
         assert all(len(bot.alive_trials) == 1 for bot in bots)
 
         trial_vertices = defaultdict(list)
-        for trial in AverageTrial.query.filter_by(failed=False).all():
+        for trial in ForecastTrial.query.filter_by(failed=False).all():
+            assert trial.answer in FORECASTS
             trial_vertices[trial.node.generation].append(trial.node.vertex_id)
         assert {g: sorted(v) for g, v in trial_vertices.items()} == (
             EXPECTED_TRIAL_VERTICES
@@ -126,7 +150,7 @@ class Exp(psynet.experiment.Experiment):
 
         # Every node was built from the neighbours that its generation's
         # network gives it.
-        nodes = AverageNode.query.filter_by(trial_maker_id="growing_grid").all()
+        nodes = ForecastNode.query.filter_by(trial_maker_id="growing_grid").all()
         for node in nodes:
             assert list(node.incoming_contents) == node.incoming_vertex_ids, (
                 node.generation,

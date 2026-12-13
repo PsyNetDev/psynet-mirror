@@ -2,10 +2,9 @@ import random
 from statistics import mean
 from typing import List
 
-from markupsafe import Markup
-
 import psynet.experiment
 from psynet.bot import Bot
+from psynet.graphics import Circle, Frame, GraphicPrompt, Text
 from psynet.modular_page import ModularPage, NumberControl
 from psynet.page import InfoPage
 from psynet.timeline import Timeline
@@ -24,15 +23,47 @@ logger = get_logger()
 # The founding lineages start from an exaggerated estimate, like the
 # confederates who started the arbitrary tradition in Jacobs and Campbell
 # (1961).
-TRADITION = 30
-# What the bots would answer on their own.
-BOT_BELIEF = 10
+TRADITION = 95
+DOT_COUNT = 62
 N_FOUNDERS = 4
 # Nodes at generations 0-3 take trials; generation 4 holds the final nodes.
 N_GENERATIONS = 4
 
 # The founding lineages, in a ring.
 INITIAL_NETWORK = ring(N_FOUNDERS)
+
+
+def dot_prompt(source, estimates):
+    """Show the same pattern to everyone, then reveal the inherited estimates."""
+    rng = random.Random(17)
+    dots = [
+        Circle(
+            f"dot_{cell}",
+            x=16 + 32 * (cell % 15) + rng.randint(-8, 8),
+            y=16 + 32 * (cell // 15) + rng.randint(-8, 8),
+            radius=6,
+            attributes={"fill": "#137463", "stroke": "none"},
+        )
+        for cell in rng.sample(range(15 * 9), DOT_COUNT)
+    ]
+    hints = [
+        Text("source", source, 240, 110, attributes={"font-size": 30}),
+        Text(
+            "estimates",
+            "  ·  ".join(map(str, estimates)),
+            240,
+            170,
+            attributes={"font-size": 42, "font-weight": "bold"},
+        ),
+    ]
+    return GraphicPrompt(
+        text="How many dots did you see? Give your own estimate.",
+        dimensions=[480, 288],
+        viewport_width=0.9,
+        max_viewport_height=0.4,
+        frames=[Frame(dots, duration=1.5), Frame(hints, activate_control_submit=True)],
+        prevent_control_submit=True,
+    )
 
 
 class EstimateNode(GraphChainNode):
@@ -46,20 +77,16 @@ class EstimateTrial(GraphChainTrial):
 
     def show_trial(self, experiment, participant):
         estimates = [e for e in self.contents.values() if e is not None]
+        source = (
+            "Founding estimates" if self.node.generation == 0 else "Previous estimates"
+        )
         return ModularPage(
             "estimate",
-            Markup(
-                "<p>How long is this line, in centimetres?</p>"
-                '<div style="width: 300px; height: 4px; background: black; '
-                'margin: 20px 0"></div>'
-                "<p>Earlier participants in your group estimated: "
-                + ", ".join(f"{e} cm" for e in estimates)
-                + "</p>"
-            ),
+            dot_prompt(source, estimates),
             NumberControl(),
             time_estimate=self.time_estimate,
             bot_response=lambda: round(
-                0.7 * mean(estimates) + 0.3 * BOT_BELIEF + random.gauss(0, 3)
+                0.7 * mean(estimates) + 0.3 * DOT_COUNT + random.gauss(0, 3)
             ),
         )
 
@@ -102,8 +129,9 @@ class Exp(psynet.experiment.Experiment):
 
     timeline = Timeline(
         InfoPage(
-            "You will estimate the length of a line, after seeing the "
-            "estimates of earlier participants in your group.",
+            "Can a guess become a tradition? A pattern of dots will flash up "
+            "for a moment. Then you’ll see some earlier estimates. Decide how "
+            "many dots you saw. Your guess will help the next group.",
             time_estimate=5,
         ),
         TurnoverTrialMaker(
@@ -122,7 +150,7 @@ class Exp(psynet.experiment.Experiment):
             n_generations=N_GENERATIONS,
             wait_for_networks=True,
         ),
-        InfoPage("You finished the experiment!", time_estimate=0),
+        InfoPage(f"There were {DOT_COUNT} dots. Thanks for playing!", time_estimate=3),
     )
 
     test_n_bots = N_FOUNDERS * N_GENERATIONS

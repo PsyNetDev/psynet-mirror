@@ -6,8 +6,10 @@ smallest graph chain demo to start from.
 
 ## What participants do
 
-Each participant sees the numbers of one vertex and its neighbours and
-enters their average.
+The town is planning an outdoor concert. Will it rain before sunset?
+Each participant gets a local weather observation and sees earlier forecasts
+from their station and its neighbours. They choose “Rain” or “No rain”.
+Their answer becomes their station’s next forecast.
 
 ## What it shows
 

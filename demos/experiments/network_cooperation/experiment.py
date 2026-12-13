@@ -1,6 +1,6 @@
 from typing import List
 
-from markupsafe import Markup, escape
+from markupsafe import Markup
 
 import psynet.experiment
 from psynet.bot import Bot
@@ -20,7 +20,6 @@ from psynet.trial.held_graph import HeldGraphChainTrialMaker
 GROUP_SIZE = 4
 N_GROUPS = 2
 N_ROUNDS = 4
-PLAYERS = ["A", "B", "C", "D"]
 COST = 50
 BENEFIT = 100
 # Groups alternate between a network that stays a ring and one whose
@@ -102,8 +101,10 @@ class ChoiceTrial(GraphChainTrial):
     def show_trial(self, experiment, participant):
         me = self.node.vertex_id
         round_ = self.node.generation
-        # A player who left still passes on their last action, but is gone.
-        players = self.trial_maker.get_nodes(round_, self.node.population)
+        # The roster is fixed for this round, even if someone leaves mid-page.
+        players = {
+            t.node.vertex_id: t.participant.pseudonym for t in self.group_round.trials
+        }
         neighbours = {
             v: action for v, action in self.incoming_contents.items() if v in players
         }
@@ -111,13 +112,14 @@ class ChoiceTrial(GraphChainTrial):
             ModularPage(
                 "choice",
                 Markup(
-                    f"<p><strong>Round {round_ + 1} of {N_ROUNDS}.</strong> You "
-                    f"are Player {PLAYERS[me]}.</p>"
-                    f"{self.last_round_summary()}"
-                    f"{neighbour_list(neighbours)}"
-                    f"<p>Cooperating costs you {COST} points for each neighbour "
-                    f"and gives each of them {BENEFIT} points. Do you cooperate "
-                    "this round?</p>"
+                    f"<h3>Round {round_ + 1} of {N_ROUNDS}</h3>"
+                    "<p>You are {}.</p>{}{}"
+                    f"<p>Cooperating costs you <strong>{COST * len(neighbours)} points</strong> "
+                    f"in total and gives each neighbour {BENEFIT} points.</p>"
+                ).format(
+                    identity(players[me]),
+                    self.last_round_summary(),
+                    neighbour_list(neighbours, players),
                 ),
                 PushButtonControl(
                     ["cooperate", "keep"], ["Cooperate", "Don't cooperate"]
@@ -129,8 +131,12 @@ class ChoiceTrial(GraphChainTrial):
         if self.node.population_label == "changing" and round_ + 1 < N_ROUNDS:
             others = [v for v in players if v != me and v not in neighbours]
             choices = [f"cut_{v}" for v in neighbours] + [f"link_{v}" for v in others]
-            labels = [f"Cut my link with Player {PLAYERS[v]}" for v in neighbours] + [
-                f"Ask to link with Player {PLAYERS[v]}" for v in others
+            labels = [
+                Markup("Cut my link with {}").format(identity(players[v]))
+                for v in neighbours
+            ] + [
+                Markup("Ask to link with {}").format(identity(players[v]))
+                for v in others
             ]
             pages.append(
                 ModularPage(
@@ -150,14 +156,21 @@ class ChoiceTrial(GraphChainTrial):
         if self.node.generation == 0:
             return ""
         verb = "cooperated" if self.own_content["cooperate"] else "didn't cooperate"
-        return (
-            f"<p>Last round you {verb} and earned {self.node.parent.score} points.</p>"
-        )
+        return Markup(
+            "<p>Last round you {} and earned <strong>{} points</strong>.</p>"
+        ).format(verb, self.node.parent.score)
 
 
-def neighbour_list(neighbours):
+def identity(player):
+    """Keep the animal sticker and name together on small screens."""
+    return Markup(
+        '<span class="d-inline-block"><span class="small">{}</span> <strong>{}</strong></span>'
+    ).format(player.sticker_html, player.name)
+
+
+def neighbour_list(neighbours, players):
     if not neighbours:
-        return "<p>You have no neighbours this round.</p>"
+        return Markup("<p>You have no neighbours this round.</p>")
     rows = []
     for vertex, action in neighbours.items():
         if action["cooperate"] is None:
@@ -166,8 +179,14 @@ def neighbour_list(neighbours):
             status = "cooperated last round"
         else:
             status = "didn't cooperate last round"
-        rows.append(f"<li>Player {PLAYERS[vertex]}: {escape(status)}</li>")
-    return f"<p>Your neighbours:</p><ul>{''.join(rows)}</ul>"
+        rows.append(
+            Markup('<li class="py-1">{} {}</li>').format(
+                identity(players[vertex]), status
+            )
+        )
+    return Markup(
+        '<p class="mb-1">Your neighbours:</p><ul class="list-unstyled">{}</ul>'
+    ).format(Markup("").join(rows))
 
 
 def bot_choice(me, neighbours):
@@ -266,7 +285,7 @@ class Exp(psynet.experiment.Experiment):
             if population.label == "fixed":
                 assert all(links(population, g) == ring for g in range(N_ROUNDS + 1))
             else:
-                # After round 1, B and D ask for each other; after round 2,
-                # A's neighbours cut it off for not cooperating.
+                # After round 1, vertices 1 and 3 link up; after round 2,
+                # they both cut off the free rider at vertex 0.
                 assert links(population, 1) == ring | {(1, 3)}
                 assert links(population, 2) == {(1, 2), (2, 3), (1, 3)}
