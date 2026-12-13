@@ -636,6 +636,11 @@ class GraphChainTrial(_SeedBundleMixin, ChainTrial):
             self.node.mark_output_includes_failed_trial()
 
 
+def _left_mid_trial(trial):
+    """Sync records a removal reason only if the player left before answering."""
+    return trial.sync_group_outcome not in (None, "stayed")
+
+
 class GraphChainNode(_SeedBundleMixin, ChainNode):
     """
     A Node class for graph chains.
@@ -839,8 +844,9 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         :meth:`summarize_trials` is random or expensive. Trials that fail
         afterwards don't change it. Raises ``RuntimeError`` if the node
         isn't ready yet. With
-        :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`, trials that ended on their time limit don't
-        count, and a node with no other trials gets
+        :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`, trials
+        that timed out or were answered after removal don't count.
+        A node with no usable trials gets
         :meth:`content_without_responses` instead.
         """
         return self.trial_maker._node_output(self, experiment, participant)
@@ -851,7 +857,11 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
             self._reload_trials()
             trials = self.completed_and_processed_trials
             if with_holders:
-                trials = [t for t in trials if not t.time_limit_reached]
+                trials = [
+                    t
+                    for t in trials
+                    if not t.time_limit_reached and not _left_mid_trial(t)
+                ]
                 if not trials:
                     self.output = self.content_without_responses(experiment)
                     self.output_without_responses = True
@@ -866,8 +876,8 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         """
         Return the output when a held vertex has no usable answer.
 
-        With vertex holders, a node has no usable response when its member's
-        trial failed or timed out, or when nobody held its vertex. Node
+        A node has no usable response when its holder left before answering,
+        the trial failed or timed out, or nobody held the vertex. Node
         classes used with :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker` must override this method, because
         the right answer depends on what the content is:
 
@@ -2054,13 +2064,13 @@ class GraphChainTrialMaker(ChainTrialMaker):
             )
 
     def _start_vertex(self, experiment, vertex):
-        """Create the network of an added vertex, from its incoming neighbours' nodes."""
+        """Start an added vertex, returning False if its inputs are not ready."""
         generation = vertex.first_generation
         sources = _get_incoming_nodes(
             self.id, vertex.population, vertex.vertex_id, generation
         )
         if not self._store_outputs(sources, experiment):
-            return
+            return False
         seed = self._seed_bundle(
             vertex.vertex_id, vertex.seed, sources, experiment, participant=None
         )
@@ -2090,6 +2100,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             vertex.population,
             generation,
         )
+        return True
 
     def _n_answers_still_required(self):
         n_answers = super()._n_answers_still_required()

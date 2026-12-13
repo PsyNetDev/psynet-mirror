@@ -38,6 +38,7 @@ from .graph import (
     GraphChainTrial,
     GraphChainTrialMaker,
     GraphChainVertex,
+    _left_mid_trial,
 )
 from .main import TrialNode, _record_sync_group
 
@@ -239,9 +240,8 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         # A member removed mid-trial can leave an unfinished trial behind.
         # Once round release has stored the fallback, that trial cannot
         # contribute, even if the member returns to submit an answer.
-        return node_cls.output_without_responses.is_not(
-            True
-        ) & super()._has_pending_trials_for_node(node_cls)
+        pending = super()._has_pending_trials_for_node(node_cls)
+        return pending & ~node_cls.output_without_responses
 
     def _try_to_prepare_trial_group(self, group, participants):
         """End the group's last round and start its next one."""
@@ -458,6 +458,7 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         """
         return last_round is not None and any(
             not trial.failed
+            and not _left_mid_trial(trial)
             and not trial.finalized
             and (
                 trial.complete
@@ -493,14 +494,14 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             if network.head.degree == generation - 1
             and network.target_n_nodes >= generation
         ]
-        # Every vertex passes on an output, content_without_responses if
-        # nobody answered it. In node ID order, as in _store_outputs.
-        for network in playing:
-            network.head._lock()
-            network.head._compute_output(experiment, None, with_holders=True)
-        hook, hook_generation = "score_generation", generation - 1
+        hook, hook_generation = "computing held outputs", generation - 1
         try:
+            # Lock in node ID order, as in _store_outputs.
+            for network in playing:
+                network.head._lock()
+                network.head._compute_output(experiment, None, with_holders=True)
             if self.scores_generations:
+                hook = "score_generation"
                 self._score_generation(experiment, population, generation - 1)
             hook, hook_generation = "plan_generation", generation
             if generation < self.n_generations:
@@ -518,13 +519,17 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
                     raise RuntimeError(
                         f"Vertex {network.vertex_id} did not grow into generation {generation}."
                     )
+            hook = "starting added vertices"
+            for vertex in self._vertices_without_networks().filter(
+                GraphChainVertex.population == population.number,
+                GraphChainVertex.first_generation == generation,
+            ):
+                if not self._start_vertex(experiment, vertex):
+                    raise RuntimeError(
+                        f"Vertex {vertex.vertex_id} has unfinished inputs."
+                    )
+            db.session.flush()
         except Exception as err:
             if is_transient_transaction_error(err):
                 raise
             raise _PlanFailed(hook_generation, hook) from err
-        for vertex in self._vertices_without_networks().filter(
-            GraphChainVertex.population == population.number,
-            GraphChainVertex.first_generation == generation,
-        ):
-            self._start_vertex(experiment, vertex)
-        db.session.flush()

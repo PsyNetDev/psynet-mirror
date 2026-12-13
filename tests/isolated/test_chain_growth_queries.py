@@ -2880,6 +2880,29 @@ def test_held_round_advances_when_a_late_member_leaves_mid_trial(db_session, rep
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_held_round_ignores_a_response_submitted_after_removal(db_session):
+    maker = held_trial_maker(replace_leavers=True)
+    a, b, c = [new_participant() for _ in range(3)]
+    group = holders_group([a, b, c])
+    play_round(maker, group, [a, b, c], unfinished=[b])
+    first = a.current_trial
+    first.finalized = False
+    group.remove_participant(b, reason="late")
+    group.remove_participant(c, reason="finished")  # already answered
+    maker._try_to_prepare_trial_group(group, [a])
+    assert a.trial_status == "wait"
+    late = b.current_trial
+    late.answer = 4321
+    late.complete = late.finalized = first.finalized = True
+    assert play_round(maker, group, [a]) == {a: 0}
+    assert maker.outputs_seen[1] == {0: a.id, 1: "kept", 2: c.id}
+    assert held_node(1, 0).incoming_contents == {1: "kept", 2: c.id}
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_vertex_holders_newcomers_take_vacant_vertices(db_session):
     trial_maker = held_trial_maker(tenure=2, replace_leavers=True, n_generations=4)
     a, b, c, d, e = [new_participant() for _ in range(5)]
@@ -3009,11 +3032,23 @@ def test_vertex_holders_wait_for_async_post_trial(db_session):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-@pytest.mark.parametrize("failure", ["plan", "growth"])
-def test_vertex_holders_round_error_fails_the_group(db_session, failure):
+@pytest.mark.parametrize("failure", ["plan", "growth", "new vertex"])
+def test_vertex_holders_round_error_fails_the_group(db_session, failure, monkeypatch):
     trial_maker = held_trial_maker()
     if failure == "plan":
         trial_maker.changes = {1: {"add_vertices": [0]}}
+    elif failure == "new vertex":
+        trial_maker.changes = {1: {"add_vertices": [9]}}
+        create = HeldGraphNode.create_definition_from_seed
+
+        def reject_new_vertex(self, seed, experiment, participant):
+            if seed[0]["vertex_id"] == 9:
+                raise ValueError("invalid starting content")
+            return create(self, seed, experiment, participant)
+
+        monkeypatch.setattr(
+            HeldGraphNode, "create_definition_from_seed", reject_new_vertex
+        )
     a, b, c = [new_participant() for _ in range(3)]
     group = holders_group([a, b, c])
     n_errors = ErrorRecord.query.count()
