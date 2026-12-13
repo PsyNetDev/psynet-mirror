@@ -437,6 +437,28 @@ def test_a_chain_grows_once_every_group_has_answered(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("graph", [False, True])
+def test_manual_growth_still_requires_answers(db_session, participant, graph):
+    exp = get_experiment()
+    if graph:
+        maker = make_graph_trial_maker(ring(1))
+        maker.create_networks_across(exp)
+        network = graph_networks(maker)[0]
+    else:
+        maker = chain_trial_maker()
+        network = create_chain_network(maker, exp)
+    maker.grows_when_ready = False
+    assert not maker.grow_network(network, exp, check_readiness=False)
+    add_trial(maker.trial_class, network.head, participant)
+    assert not maker.get_networks_ready_to_grow()
+    assert maker.grow_network(network, exp, check_readiness=False)
+    assert network.head.degree == 1
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_growth_rechecks_answers_after_selection(db_session, participant):
     maker = chain_trial_maker(trials_per_node=2)
     network = create_chain_network(maker, get_experiment())
@@ -1932,7 +1954,15 @@ def test_failing_a_graph_node_whose_output_was_read_fails_its_chain(
         add_trial(GrowthQueryGraphTrial, network.head, participant)
         assert trial_maker.grow_network(network, exp, check_readiness=False)
 
-    network.head.parent.fail()
+    # A stale session saw the node before its output was used. No live
+    # trial remains whose failure could incidentally refresh the node.
+    from sqlalchemy.orm.attributes import set_committed_value
+
+    parent = network.head.parent
+    parent.alive_trials[0].fail()
+    db.session.flush()
+    set_committed_value(parent, "has_output", False)
+    parent.fail()
 
     # Its targets would otherwise wait forever for a node at its generation.
     assert network.failed

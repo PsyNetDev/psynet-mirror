@@ -448,6 +448,7 @@ def _get_incoming_nodes(trial_maker_id, population, target_vertex_id, generation
             GraphChainEdge.population == population,
             GraphChainEdge.target_vertex_id == target_vertex_id,
             _edge_applies_at(generation),
+            GraphChainNetwork.failed.is_(False),
             GraphChainNode.degree == generation - 1,
             GraphChainNode.failed.is_(False),
         )
@@ -781,6 +782,9 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         super().fail(reason)
         if self.network.failed:
             return
+        # A neighbour may have consumed this node since we loaded it.
+        # Refresh even if no live trial remained to take the lock for us.
+        self._lock()
         if (
             self.has_output
             or db.session.scalar(
@@ -2250,7 +2254,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
     def _store_output(self, node, experiment, participant=None):
         """Lock ``node`` and store its output if it has finished its trials."""
         node._lock()
-        if node.has_output or not self.grows_when_ready:
+        if node.has_output:
             return
         node_cls = type(node)
         finished = and_(

@@ -232,6 +232,10 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
     def _check_live_game(self, trial_class):
         raise _live_game_refusal(self.id, trial_class)
 
+    def _store_output(self, node, experiment, participant=None):
+        """Read under the node lock; only the end of a held round can produce output."""
+        node._lock()
+
     def _try_to_prepare_trial_group(self, group, participants):
         """End the group's last round and start its next one."""
         from ..experiment import get_experiment
