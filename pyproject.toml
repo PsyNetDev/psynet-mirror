@@ -68,7 +68,7 @@ experiment = [
     # timeouts), Dallinger#10473 (dev worker and clock start without
     # auto-reload) and Dallinger#10525 (gunicorn freezes the garbage
     # collector before forking), until they are released.
-    "dallinger[docker] @ git+https://github.com/Dallinger/Dallinger.git@0235da8030dcac8c208cd55036ce5c2b680b00b9",
+    "dallinger[docker] @ git+https://github.com/pmcharrison/Dallinger.git@3a4b18bbf17a3dcb0fb849b6587901c7bc929b4b",
     "debugpy",
     "dominate>=3.1",
     "flask",
