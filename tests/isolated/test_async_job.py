@@ -59,6 +59,12 @@ class TestAsyncJobs:
         assert not job.finished
         assert not job.pending
 
+    def test_cpu_worker_warm_up(self):
+        # CPU workers only log a failed warm-up, so check here that it runs.
+        from psynet.experiment import get_experiment
+
+        get_experiment().cpu_worker_warm_up()
+
     def test_async_job_participant(self, participant):
         assert len(participant.async_jobs) == 0
         job = LocalAsyncJob(do_nothing, participant=participant).enqueue()

@@ -1849,6 +1849,31 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "Please check the logs to find out why ⚠️"
         )
 
+    @staticmethod
+    def cpu_worker_warm_up():
+        """Load what async jobs use once, before a CPU worker forks a process
+        for each job, so that jobs start sooner.
+
+        Imports the modules that jobs import lazily, loads the experiment, and
+        compiles the queries that claim an async job and that load each
+        table's rows by ID, by running them on an ID that doesn't exist.
+        """
+        import dallinger.experiment_server.sockets  # noqa: F401
+        from sqlalchemy.orm import configure_mappers
+
+        import psynet.trial.static  # noqa: F401
+
+        from .async_job import AsyncJob
+
+        get_experiment()
+        configure_mappers()
+        for mapper in SQLBase.registry.mappers:
+            id_column = mapper.columns.get("id")
+            if id_column is not None and isinstance(id_column.type, Integer):
+                mapper.class_.query.filter_by(id=-1).one_or_none()
+        AsyncJob._lock_async_job_query(-1).one_or_none()
+        db.session.rollback()
+
     @classmethod
     def get_request_statistics(cls, lookback_s):
         now = datetime.now()
