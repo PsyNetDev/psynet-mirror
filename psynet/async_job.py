@@ -538,10 +538,10 @@ class AsyncJob(SQLBase, SQLMixin):
     # has been issued to the database, but it does not guarantee that the commit has finished execution.
     # This is why we add some retry logic to ensure that the job is available in the database before continuing.
     def get_async_job(cls, async_job_id: int):
-        return cls._lock_async_job_query(async_job_id).one()
+        return cls.locking_query(async_job_id).one()
 
     @staticmethod
-    def _lock_async_job_query(async_job_id: int):
+    def locking_query(async_job_id: int):
         """Query that loads and locks an async job."""
         return (
             AsyncJob.query.filter_by(id=async_job_id)

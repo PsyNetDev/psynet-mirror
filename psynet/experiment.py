@@ -1856,7 +1856,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         Imports the modules that jobs import lazily, loads the experiment, and
         compiles the queries that claim an async job and that load each
-        table's rows by ID, by running them on an ID that doesn't exist.
+        table's rows by ID (with ``filter_by`` and ``session.get``), by
+        running them on an ID that doesn't exist. Dallinger runs it before
+        the CPU worker's first job, once the tables exist.
         """
         import dallinger.experiment_server.sockets  # noqa: F401
 
@@ -1869,7 +1871,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             id_column = mapper.columns.get("id")
             if id_column is not None and isinstance(id_column.type, Integer):
                 mapper.class_.query.filter_by(id=-1).one_or_none()
-        AsyncJob._lock_async_job_query(-1).one_or_none()
+                db.session.get(mapper.class_, -1)
+        AsyncJob.locking_query(-1).one_or_none()
         db.session.rollback()
 
     @classmethod
