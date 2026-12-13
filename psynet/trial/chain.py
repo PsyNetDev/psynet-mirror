@@ -1131,7 +1131,12 @@ class ChainNode(TrialNode):
 
     def fail(self, reason=None):
         if self.network.head == self:
-            self.network.head = self.parent
+            # A cascade fails ancestors before reaching the head. None of
+            # those failed nodes can be assigned a replacement trial.
+            survivor = self.parent
+            while survivor is not None and survivor.failed:
+                survivor = survivor.parent
+            self.network.head = survivor
             self.network.full = False
         if self.is_start_node:
             self.network.fail(reason=f"Start node failed (reason: {reason})")

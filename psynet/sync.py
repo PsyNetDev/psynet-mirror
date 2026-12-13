@@ -6255,17 +6255,14 @@ def _trial_class():
 def _record_leaving_the_round(group, participant, reason):
     """Record why the participant left ``group`` on the round they are playing in it, if any.
 
-    That is their trial in a round of ``group`` (see :func:`_round_trial`), if it
-    is not complete yet and no barrier has released the group with them in
-    it. Leaving after that, or between rounds, records nothing on the trial.
+    An earlier barrier's ``"stayed"`` outcome is permanent, but the member
+    can still leave before completing the trial. Record that separately.
     """
     trial = _round_trial(group, participant)
-    if (
-        trial is not None
-        and not trial.complete
-        and trial.sync_group_outcome != "stayed"
-    ):
-        trial.sync_group_outcome = reason
+    if trial is not None and not trial.complete:
+        trial.left_sync_group_mid_trial = True
+        if trial.sync_group_outcome != "stayed":
+            trial.sync_group_outcome = reason
 
 
 def _open_rounds(group, participants):

@@ -38,7 +38,6 @@ from .graph import (
     GraphChainTrial,
     GraphChainTrialMaker,
     GraphChainVertex,
-    _left_mid_trial,
 )
 from .main import TrialNode, _record_sync_group
 
@@ -458,7 +457,7 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         """
         return last_round is not None and any(
             not trial.failed
-            and not _left_mid_trial(trial)
+            and not trial.left_sync_group_mid_trial
             and not trial.finalized
             and (
                 trial.complete

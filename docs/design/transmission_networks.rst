@@ -137,10 +137,12 @@ depend on the previous generation's responses: then you make every chain
 wait for each generation to finish (see `Changing the network`_).
 
 **With the same people throughout**, the whole network moves *in lockstep*:
-every chain is at the same generation. A round ends when every member has
-responded or the time limit has run out, and then every chain grows at once.
-Each round waits for its slowest member, but never longer than the time
-limit.
+every chain is at the same generation. Once all remaining members finish
+their trials and their responses have been processed, every chain grows at
+once. To limit how long a member can take, set a trial time limit or
+:ref:`configure how to handle late members <graph_chains_vertex_holders>`.
+A barrier's waiting limit applies to the people waiting, not to the person
+still answering.
 
 .. figure:: ../_static/images/design/networks/growth.svg
    :alt: An animation of four chains in a line, A to B to C to D, growing
