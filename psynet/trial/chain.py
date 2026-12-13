@@ -3500,8 +3500,6 @@ class ChainTrialMaker(NetworkTrialMaker):
             network_cls = self.network_class
         if node_cls is None:
             node_cls = self.node_class
-        if not self.grows_when_ready:
-            return false()
         return and_(
             network_cls.failed.is_(False),
             network_cls.full.is_(False),
@@ -3512,6 +3510,12 @@ class ChainTrialMaker(NetworkTrialMaker):
     def ready_to_grow_network_id_select(
         self, network_ids: Optional[Iterable[int]] = None
     ):
+        """Select networks eligible for automatic growth."""
+        query = self._growable_network_ids(network_ids)
+        return query if self.grows_when_ready else query.where(false())
+
+    def _growable_network_ids(self, network_ids):
+        """Check readiness independently of who schedules growth."""
         query = (
             select(self.network_class.id)
             .select_from(self.network_class)
@@ -3624,10 +3628,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             # Selecting the network locked it, not its answers. A trial may
             # have failed since then. Keep the answers stable through growth.
             head._reload_trials(lock=True)
-            if (
-                db.session.scalar(self.ready_to_grow_network_id_select([network.id]))
-                is None
-            ):
+            if db.session.scalar(self._growable_network_ids([network.id])) is None:
                 return False
             if self.sync_group_type is not None:
                 head._note_reduced_groups(head.completed_and_processed_trials)

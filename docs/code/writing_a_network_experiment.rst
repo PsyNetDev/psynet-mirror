@@ -128,7 +128,7 @@ every node of that generation and later:
 
 .. literalinclude:: ../../demos/features/graph_network_changes/experiment.py
    :start-at: CHANGES = {
-   :end-at: 3: {"remove_vertices": [0]},
+   :end-before: # The vertices that take trials
 
 - A removed vertex takes no trials from that generation. Its last outputs
   still feed its neighbours, and its chain ends with a final node, like a
