@@ -1539,16 +1539,31 @@ def test_graph_dashboard_counts_teams(db_session, participant):
     )
     maker.create_networks_across(get_experiment())
     node = maker.get_nodes(0)[0]
-    for group_id in (1, 1, 2, 2):
-        trial = add_trial(
-            GrowthQueryGraphTrial, node, participant, finalized=group_id == 1
-        )
+    # One finished team, and one with a member still answering.
+    for group_id, done in [(1, True), (1, True), (2, True), (2, False)]:
+        trial = add_trial(GrowthQueryGraphTrial, node, participant, finalized=done)
         trial.sync_group_id = group_id
     data = maker.dashboard_data()
     assert data["counts_groups"]
     (state,) = data["populations"][0]["nodes"]
     assert state["n_completed_trials"] == state["n_pending_trials"] == 1
     assert state["target_n_trials"] == 2
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_dashboard_distinguishes_processing_and_failed_chains(db_session):
+    maker = make_graph_trial_maker(ring(3))
+    maker.create_networks_across(get_experiment())
+    nodes = maker.get_nodes(0)
+    nodes[0].async_on_deploy_requested = True
+    nodes[1].network.async_post_grow_network_requested = True
+    nodes[2].network.fail()
+    states = maker.dashboard_data()["populations"][0]["nodes"]
+    assert [s["status"] for s in states] == ["processing", "processing", "failed"]
+    assert states[2]["network_failed"]
 
 
 @pytest.mark.parametrize(

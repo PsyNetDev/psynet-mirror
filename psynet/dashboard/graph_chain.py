@@ -21,7 +21,7 @@ from sqlalchemy import select
 
 from psynet.data import db
 from psynet.sync import SyncGroup
-from psynet.trial.chain import _answer_count
+from psynet.trial.chain import _answer_count, _viable_trial_count_expression
 from psynet.trial.graph import GraphChainEdge, GraphChainGeneration, GraphChainVertex
 from psynet.trial.held_graph import HeldGraphChainTrialMaker
 from psynet.trial.main import Trial
@@ -165,18 +165,23 @@ def _node_states(trial_maker, populations, ended_populations, planned):
     network_cls, node_cls = trial_maker.network_class, trial_maker.node_class
     n_pending = (
         trial_maker._pending_trials_for_node(node_cls)
+        .where(Trial.__table__.c.is_repeat_trial.is_(False))
         .with_only_columns(_answer_count(trial_maker._counts_groups))
         .scalar_subquery()
     )
+    # A team with one finalized member and one still playing is in progress,
+    # not both in progress and done. Count each viable answer just once.
+    n_answers = _viable_trial_count_expression(node_cls.id, trial_maker._counts_groups)
     # Selecting whole node entities here would break the correlation of the
     # trial-count subqueries, so select IDs and load the objects afterwards.
     rows = db.session.execute(
         select(
             node_cls.id,
             network_cls.id,
-            trial_maker._completed_trial_count_for_node(node_cls),
+            n_answers,
             n_pending,
             trial_maker.local_head_ready_condition(node_cls),
+            trial_maker._candidate_is_not_pending(),
         )
         .join(network_cls, node_cls.network_id == network_cls.id)
         .where(network_cls.trial_maker_id == trial_maker.id)
@@ -202,7 +207,7 @@ def _node_states(trial_maker, populations, ended_populations, planned):
     if holders:
         started_rounds = {(nodes[i].population, nodes[i].degree) for i in trials}
     states = {}
-    for _, (node_id, network_id, n_completed, n_pending, ready) in shown.values():
+    for _, (node_id, network_id, total, n_pending, ready, available) in shown.values():
         node, network = nodes[node_id], networks[network_id]
         if network.population not in populations:
             # Created during this refresh; include it on the next one.
@@ -211,7 +216,8 @@ def _node_states(trial_maker, populations, ended_populations, planned):
             "id": node.id,
             "vertex_id": network.vertex_id,
             "generation": node.degree,
-            "n_completed_trials": n_completed,
+            "network_failed": network.failed,
+            "n_completed_trials": total - n_pending,
             "n_pending_trials": n_pending,
             "target_n_trials": node.target_n_trials,
             "summary": _summarize_content(node),
@@ -229,6 +235,13 @@ def _node_states(trial_maker, populations, ended_populations, planned):
             state["status"] = "final"
         elif network.population in ended_populations:
             state["status"] = "ended"
+        elif not available:
+            state["status"] = "processing"
+            state["job"] = (
+                "async_on_deploy"
+                if node.async_on_deploy_pending
+                else "async_post_grow_network"
+            )
         elif holders and not ready and state["holder"] is None and not n_pending:
             # After an entire cohort retires, the round hasn't started yet.
             # Newcomers can still answer these nodes.

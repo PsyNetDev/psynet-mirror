@@ -8,6 +8,7 @@
         future: { label: "Not reached yet", color: "#e9ecef", text: "#495057" },
         not_started: { label: "Added, not started", color: "#ffd8a8", text: "#212529" },
         collecting: { label: "Collecting trials", color: "#0d6efd", text: "#fff" },
+        processing: { label: "Processing a background job", color: "#6f42c1", text: "#fff" },
         waiting: { label: "Waiting to grow", color: "#fd7e14", text: "#fff" },
         complete: { label: "Complete", color: "#198754", text: "#fff" },
         final: { label: "Final node (no trials)", color: "#6c757d", text: "#fff" },
@@ -15,7 +16,7 @@
         ended: { label: "Ended early (group closed)", color: "#343a40", text: "#fff" },
     };
     const REFRESH_MS = 5000;
-    const FINAL_TEXT = "The chains end here: each vertex has its final node, which takes no trials.";
+    const FINAL_TEXT = "The chains end here: the remaining vertices have final nodes, which take no trials.";
 
     const config = window.graphChainDashboard;
     const slider = document.getElementById("graph-chain-generation");
@@ -26,6 +27,7 @@
     let populationNumber = null;
     let data = null;
     let nodeIndex = new Map();
+    let failedChains = new Set();
     let generation = 0;
     let selectedVertex = null;
     let cy = null;
@@ -51,11 +53,12 @@
 
     function statusAt(vertex, g) {
         const node = nodeAt(vertex.id, g);
-        return node ? node.status : "future";
+        if (node) return node.status;
+        return failedChains.has(vertex.id) ? "failed" : "future";
     }
 
     function latestActiveGeneration() {
-        const active = data.nodes.filter((n) => ["collecting", "waiting", "not_started"].includes(n.status));
+        const active = data.nodes.filter((n) => ["collecting", "processing", "waiting", "not_started"].includes(n.status));
         if (active.length === 0) {
             return data.max_generation;
         }
@@ -104,6 +107,7 @@
             vertex_holders: payload.vertex_holders,
         };
         nodeIndex = new Map(data.nodes.map((n) => [`${n.vertex_id}:${n.generation}`, n]));
+        failedChains = new Set(data.nodes.filter((n) => n.network_failed).map((n) => n.vertex_id));
         slider.max = data.max_generation;
         if (liveSwitch.checked) {
             generation = latestActiveGeneration();
@@ -308,7 +312,7 @@
     }
 
     function isFinalGeneration(g) {
-        const vertices = data.vertices.filter((v) => appliesAt(v, g));
+        const vertices = data.vertices.filter((v) => appliesAt(v, g) && !failedChains.has(v.id));
         return vertices.length > 0 && vertices.every((v) => statusAt(v, g) === "final");
     }
 
@@ -414,6 +418,9 @@
         if (node && node.holder !== null) {
             rows.push(["Held by", `participant ${node.holder}`]);
         }
+        if (node && node.job) {
+            rows.push(["Waiting for", node.job]);
+        }
         if (node && node.target_n_trials !== null && node.status !== "final") {
             const unit = data.counts_groups ? "Group answers" : "Trials";
             rows.push([unit, `${node.n_completed_trials} of ${node.target_n_trials} done, ${node.n_pending_trials} in progress`]);
@@ -464,6 +471,8 @@
                 return "✓";
             case "collecting":
                 return progress(node);
+            case "processing":
+                return "processing";
             case "waiting":
             case "not_started":
                 return "waits";

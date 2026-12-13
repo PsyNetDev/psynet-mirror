@@ -634,7 +634,8 @@ fresh data:
                 });
             }
             show({{ data | tojson }});
-            setInterval(async () => show(await (await fetch({{ data_url | tojson }})).json()), 5000);
+            const url = new URL({{ data_url | tojson }}, window.location.origin);
+            setInterval(async () => show(await (await fetch(url)).json()), 5000);
         </script>
     {% endblock %}
 

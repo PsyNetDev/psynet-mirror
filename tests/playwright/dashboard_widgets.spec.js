@@ -47,3 +47,46 @@ test("dashboard widgets", { tag: "@both" }, async ({ page }) => {
     await stopExperiment(proc);
   }
 });
+
+test("graph dashboard follows growth and lets you inspect earlier generations", { tag: "@both" }, async ({ page }) => {
+  const { proc, urlPromise } = startExperiment(path.resolve("demos/features/graph_network_changes"), {
+    env: { dashboard_user: DASHBOARD_CREDENTIALS.username, dashboard_password: DASHBOARD_CREDENTIALS.password }
+  });
+  try {
+    const origin = new URL(await urlPromise).origin;
+    await page.goto(`${origin}/dashboard/trial_maker?trial_maker_id=growing_grid`);
+    const change = page.locator("#graph-chain-change");
+    await expect(change).toHaveText("The initial network.");
+    // Replay a later snapshot through the normal refresh path, without waiting for bots.
+    const data = await page.evaluate(() => window.graphChainDashboard.data);
+    const [initial] = data.populations;
+    data.populations.push({ ...initial, number: 1, label: "A & B" });
+    const growing = structuredClone(initial);
+    data.populations[0] = growing;
+    growing.vertices.push({ id: 4, first_generation: 1, last_generation: null });
+    growing.edges.push({ origin: 1, target: 4, first_generation: 1, last_generation: null });
+    growing.planned_generations.push(1);
+    growing.max_generation = 1;
+    growing.nodes[0].network_failed = true;
+    growing.nodes[0].status = "failed";
+    growing.nodes.push({ ...initial.nodes[1], vertex_id: 4, generation: 1 });
+    await page.route("**/dashboard/trial_maker/data?*", route => route.fulfill({ json: data }));
+
+    const live = page.locator("#graph-chain-live");
+    const population = page.locator("#graph-chain-population");
+    await live.uncheck();
+    await expect(population).toBeVisible();
+    await live.check();
+    await expect(change).toContainText("added vertex 4");
+    await expect(change).toContainText("1→4");
+    await expect(page.locator('td[data-vertex="0"][data-generation="1"]')).toHaveText("failed");
+    await population.selectOption("1");
+    await expect(change).toHaveText("The initial network.");
+    await population.selectOption("0");
+    await page.locator("#graph-chain-generation").press("Home");
+    await expect(live).not.toBeChecked();
+    await expect(change).toHaveText("The initial network.");
+  } finally {
+    await stopExperiment(proc);
+  }
+});
