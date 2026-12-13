@@ -213,7 +213,10 @@ groups alternate between conditions:
 
 The node class must define ``content_without_responses``: what a node
 passes on when nobody held the vertex, its member left mid-trial, or the
-trial failed or timed out. Return ``self.own_content`` when the
+trial failed or timed out. An answer submitted before the member left still
+counts. An answer submitted after removal does not, even if the group is
+still waiting for other answers to finish processing.
+Return ``self.own_content`` when the
 content is a state that persists, such as an estimate, and a "no action"
 value, such as ``None``, when it is something done each round, such as a
 contribution. Either way the node is marked ``output_without_responses``.
@@ -226,8 +229,9 @@ contribution. Either way the node is marked ``output_without_responses``.
 start of every round after the first. Members keep their vertex from round
 to round. A member never moves to another vertex, because they would carry
 what they saw outside the network's edges, so if ``plan_generation`` removes
-the vertex of a member who stays, that member finishes. If the plan raises,
-PsyNet records and notifies the error as above, then ends the population:
+the vertex of a member who stays, that member finishes. If computing outputs,
+scoring, planning or growing the network raises an error, PsyNet rolls back
+the round transition, records and reports the error, then ends the population:
 it fails the group's members and closes the group, because they are
 waiting for their next round.
 
