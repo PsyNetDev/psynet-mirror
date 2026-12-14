@@ -9,11 +9,42 @@ step. Example: releasing 13.1.1 from the existing `release-13.1` branch.
 
 ```bash
 git checkout release-13.1
+git fetch origin master release-13.1
 git pull origin release-13.1
-git log --oneline v13.1.0..HEAD   # confirm which fixes are included
+git log --oneline v13.1.0..HEAD   # confirm which fixes are already included
 ```
 
-### 2. Prepare the release commits
+### 2. Audit `master` for missing backports
+
+Before preparing the patch commits, check **every** first-parent merge on
+`origin/master` since the base tag (`v13.1.0..origin/master`) so no eligible
+backport is missed (do not limit the scan to recent commits or only `*.fixed.md`
+fragments — small `documentation`, `removed`, and `changed` fixes are easy to
+overlook):
+
+```bash
+git log --first-parent --oneline v13.1.0..origin/master
+```
+
+For each merge not already present on `release-13.1` (matching by commit
+subject or cherry-pick source SHA):
+
+1. Inspect its diff and `changelog.d/` fragments (`git diff --stat <sha>^1..<sha>`).
+2. Check patch eligibility:
+   - No breaking changes (`*.breaking.md`) or new features belonging to the next minor/major series.
+   - No database schema changes (`Column(`, `__tablename__`) or newer-Dallinger requirements.
+   - No references to files or symbols introduced only on `master` (verify with `git diff <sha>^1..<sha> | git apply --check`).
+   - Note any new translatable strings (`_(`, `_p(`), which require running `psynet translate` in step 3.
+3. Group remaining commits into:
+   - **Cleanly eligible** (`git apply --check` passes, patch-safe)
+   - **Eligible with manual adaptation** (substantively patch-safe, but conflicts with `master`-only hunks/tests)
+   - **Not eligible** (next-series features, breaking changes, or coupled to them)
+
+> **Human checkpoint:** present the candidate list to the release manager and
+> confirm which commits to cherry-pick (`git cherry-pick -x <commit>`) before
+> folding the changelog.
+
+### 3. Prepare the release commits
 
 Perform the shared steps, in this order:
 
@@ -27,7 +58,7 @@ Perform the shared steps, in this order:
 4. [Update package translations](shared-steps.md#update-package-translations) if this
    patch changed translatable PsyNet strings
 
-### 3. Push the release branch
+### 4. Push the release branch
 
 > **Human checkpoint:** confirm with the release manager that the local
 > commits look correct before they become visible on `origin`.
@@ -36,7 +67,7 @@ Perform the shared steps, in this order:
 git push origin release-13.1
 ```
 
-### 4. Publish
+### 5. Publish
 
 Perform the shared steps, in this order:
 
@@ -48,7 +79,7 @@ Perform the shared steps, in this order:
 5. [Create the GitLab release](shared-steps.md#create-the-gitlab-release)
 6. [Announce the release on Slack](shared-steps.md#announce-the-release-on-slack)
 
-### 5. Merge back to master (if applicable)
+### 6. Merge back to master (if applicable)
 
 > **Human checkpoint:** the release manager must approve merging or
 > cherry-picking release-branch fixes back into `master`.
