@@ -1,4 +1,5 @@
 import uuid
+from pathlib import Path
 
 import pytest
 from dallinger import db
@@ -9,6 +10,7 @@ from psynet.participant import Participant
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.trial.chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
 from psynet.trial.main import Trial
+from psynet.trial.record import RecordTrial
 
 
 def _reserve_trial_recording(trial, directory, *, background=False, required=True):
@@ -948,6 +950,61 @@ def test_async_post_trial_finalizes_trial_completed_concurrently(
     assert trial.finalized is True
 
 
+class PlottedRecordingTrial(RecordTrial, FinalizeBackstopTrial):
+    def analyze_recording(self, audio_file, output_plot):
+        Path(output_plot).write_text("analysis plot")
+        return {"failed": False}
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+def test_recording_analysis_worker_deposits_plot_before_returning(
+    db_session, deployment_info, participant, monkeypatch, tmp_path
+):
+    """A CPU worker must finish the plot deposit before its process exits."""
+    from psynet.asset import LocalStorage
+    from psynet.async_job import LocalAsyncJob, WorkerAsyncJob
+    from psynet.trial.record import Recording
+
+    exp = get_experiment()
+    monkeypatch.setattr(exp.assets, "storage", LocalStorage(str(tmp_path / "assets")))
+    monkeypatch.setattr(LocalStorage, "on_deployed_server", lambda self: True)
+    # Model the RQ work horse's exit: nested threads cannot finish their work.
+    monkeypatch.setattr(LocalAsyncJob, "launch", classmethod(lambda cls, spec: None))
+    network = _create_network(_chain_trial_maker(), exp)
+    trial = PlottedRecordingTrial(
+        experiment=exp,
+        node=network.head,
+        participant=participant,
+        propagate_failure=False,
+        is_repeat_trial=False,
+    )
+    trial.async_post_trial_requested = True
+    recording_path = tmp_path / "recording.wav"
+    recording_path.write_bytes(b"recording")
+    Recording(
+        input_path=str(recording_path), local_key="recording", parent=trial
+    ).deposit()
+    trial.complete = True
+    job = WorkerAsyncJob(trial.call_async_post_trial, trial=trial, cpu_heavy=True)
+    # Execute the post-trial job directly without launching an RQ worker.
+    db.session.add(job)
+    db.session.flush()
+    job_id, trial_id = job.id, trial.id
+    db.session.commit()
+
+    WorkerAsyncJob.call_function(job_id)
+
+    assert db.session.get(WorkerAsyncJob, job_id).finished
+    trial = db.session.get(Trial, trial_id)
+    plot = trial.recording_analysis_plot
+    assert plot is not None
+    assert plot.deposited and not plot.used_cache
+    assert plot.read_text() == "analysis plot"
+    assert trial.finalized
+
+
 class CommittingFinalizeTrial(FinalizeBackstopTrial):
     def on_finalized(self):
         db.session.commit()
@@ -1349,7 +1406,6 @@ def test_deposit_callbacks_in_a_worker_never_expose_a_finalizable_trial(
     queued analysis. A failing hook's changes are discarded and the hook is
     retried; only a persistent failure fails the trial."""
     import io
-    from pathlib import Path
 
     from sqlalchemy import text
     from sqlalchemy.orm import Session
