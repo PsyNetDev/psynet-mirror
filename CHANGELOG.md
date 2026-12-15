@@ -1,5 +1,48 @@
 # CHANGELOG
 
+## [14.0.1](https://gitlab.com/PsyNetDev/PsyNet/-/releases/v14.0.1) Release - 2026-12-15
+
+### Changed
+
+- Reduced idle PsyNet clock CPU and PostgreSQL polling overhead by skipping clock pollers for unused features (barriers, sync groups, network growth, async recording uploads), relaxing the pending-trial finalization backstop from 0.5 s to 5 s (it returns to 0.5 s for 30 s whenever an immediate finalize re-check gives up), and backing off clock pollers to 30 s intervals after 5 minutes without participant traffic. The clock keeps its normal cadence during active Dallinger real-time sessions and polls barriers every 0.5 s while participants are waiting. Sending participant activity, barrier arrival, and fast-finalization hints to the clock does not wait for a free connection in the shared Redis pool.
+  Network growth polling remains enabled for trial makers with custom growth-readiness queries, even if they use the built-in static network class.
+
+### Removed
+
+- Removed the launch prompt that asked whether to continue when `requirements.txt` mentioned `computational-audition-lab/psynet`, PsyNet's old repository location. It also matched other repositories in that GitLab group, such as `psynet-integrity`, and stopped non-interactive runs of `psynet test local`.
+
+### Fixed
+
+- `psynet export local`, `psynet run-bot`, `psynet db` and `psynet experiment-variables` now use a `psynet debug local --isolated` server running in the same experiment directory, and say which database they use, instead of silently reading the shared `dallinger` database. If you set `DATABASE_URL`, `REDIS_URL` or `base_port` yourself, they use your settings instead.
+- A `SimpleGrouper` with `start_short_after` no longer shows a participant the other waiters' countdown when another request has just released them; until their page moves on, it shows the message for an unknown countdown (a callable `waiting_message` receives `seconds_left=None`). In sandbox and live deployments, barrier waiting messages and waiting-status updates now show an unknown countdown, with a warning in the log, if the release estimate fails; tests, `psynet debug local` and `psynet test local` still raise the error.
+- Fixed `psynet debug local` restarting, and taking over a second per check, whenever a Python file changed anywhere in `/tmp`, such as another PsyNet checkout or another server's experiment. Development folders now default to `/tmp/psynet_develop/dallinger_develop`, and each `--isolated` server uses `dallinger_develop` inside a new private folder `/tmp/psynet_develop_<port>_<random>`, removed when it stops, so the auto-reloader watches only its own development folder and other users' files in `/tmp` can't get in its way. Every user on a machine can create the default folder, as in `/tmp`. If you set `dallinger_develop_directory` yourself, put it inside a folder that holds nothing else. Run `psynet scripts update` in existing experiments so that the VS Code debugger configuration in `.vscode/launch.json` uses the new folder.
+- Fixed `AudioMeterControl` ignoring its `grace`, `warn_on_clip` and `msg_duration` settings in the browser. The "Too quiet!" and "Too loud!" warnings used hard-coded 1.5 s and 0 s grace periods (so `TappingAudioMeterControl` and the REPP prescreens' 0.2 s grace for loud input had no effect), `warn_on_clip` was never consulted, and warning messages were reset without waiting for `msg_duration`. Grace periods now count from the first microphone reading, so the meter no longer warns before any audio has arrived. Calibration sliders are now read as numbers.
+- `dev-lucid-recruiter`, which `get_lucid_settings(debug_recruiter=True)`
+  selects for `psynet debug local`, now simulates the server's survey and
+  respondent requests to Lucid instead of sending them. Local runs no longer
+  create a real Lucid survey and no longer need Lucid credentials to run, and a
+  deployment that sets `recruiter = dev-lucid-recruiter` no longer publishes a
+  real survey on the marketplace. The dev recruiter's status also no longer
+  breaks the recruiter status check every minute.
+- `psynet test ssh` refuses to run bots against an app deployed with `psynet deploy ssh`, whose live data they would join and whose recruitment places they could take, unless given `--allow-live`. It also stops when it can't read how the app was deployed.
+- Fixed intermittent HTTP 503 responses in the REPP tapping demos (`tapping_iterated`, `tapping_memory`, `tapping_static`, `repp_prescreen` and the `tapping` pipeline). A tapping analysis never yields to the other async jobs running in its worker process, so a job holding the participant's database lock could stall until the participant's next response timed out. These demos now set `config = {"worker_greenlets_per_process": 1}` on `Exp`; experiments with CPU-heavy async jobs should do the same and scale with more worker processes instead.
+- A pass of a barrier's `waiting_logic` that shows no page, for example because a trial maker has no trial left for the participant, now shows a short waiting page and then tries the waiting logic again, instead of repeating on the server until `max_wait_time` failed the participant.
+- Fixed parallel bot tests that hung or timed out because bots answering a barrier's `waiting_logic` pages instantly (for example filler trials in a `SimpleGrouper` lobby) kept the barrier from ever grouping them; once the barrier is ready to release them, bots now stop answering those pages until they are released, so you no longer need `test_time_factor` as a workaround.
+- A participant whose arrival at a barrier with `waiting_logic` releases them at once, such as the one who completes a group, normally no longer starts the waiting logic, so they no longer get a filler trial that was never shown and was failed with `failed_reason="interrupted_by_release"`. Participants who arrive at the same moment don't see each other's arrivals yet, so each of them can still get such a trial, which is not paid.
+- The "N s left" chip of a page with a `time_limit` is now hidden while a barrier's release notice ("Your group is ready. Moving on in 3 s.") counts down, instead of overlapping it.
+- Fixed a client-side `ReferenceError: detectIncognito is not defined` during the entry browser check when content blockers prevent `detectIncognito.min.js` from loading, routing it into the existing incognito-detection fallback path.
+- Prevented SSH deployments from automatically hibernating while trials are ready to finalize.
+
+### Updated
+
+- Updated the minimum supported Dallinger version to 13.2.0.
+
+### Documentation
+
+- Added a recipe to the synchronization docs for asking quiz questions with feedback and points while participants wait for a group, including timed questions, feedback that moves on by itself, and sizing or reusing the question pool.
+- Fixed the "Ask DeepWiki" badge in the README, which showed as a broken image on PyPI.
+- Documented that `StaticTrialMaker` and `ChainTrialMaker` count `expected_trials_per_participant` and `max_trials_per_participant` without repeat trials, which `n_repeat_trials` adds on top, and said so in the error raised when `expected_trials_per_participant` exceeds the number of nodes.
+
 ## [14.0.0](https://gitlab.com/PsyNetDev/PsyNet/-/releases/v14.0.0) Release - 2026-11-20
 
 ### Breaking Changes

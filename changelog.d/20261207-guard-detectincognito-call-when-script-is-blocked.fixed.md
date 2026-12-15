@@ -1,1 +1,0 @@
-Fixed a client-side `ReferenceError: detectIncognito is not defined` during the entry browser check when content blockers prevent `detectIncognito.min.js` from loading, routing it into the existing incognito-detection fallback path.
