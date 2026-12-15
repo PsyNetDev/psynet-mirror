@@ -213,3 +213,36 @@ Upgrading
    changes above; in Cursor, ``/upgrade-to-psynet-14`` follows the same
    checklist.
 2. Run ``psynet test local``, then a debug deployment, before collecting data.
+
+PsyNet 14.0.1
+-------------
+
+**Lower server resource usage.** Web workers share more memory, which can
+reduce RAM use on servers hosting several experiments. PsyNet skips checks
+for unused features and queries PostgreSQL less often after five minutes
+without participant activity. Docker also runs fewer health checks after
+startup, reducing idle CPU use. Redis avoids redundant disk writes by
+skipping snapshots when it already logs each change.
+
+**Docker requirements.** Before deploying, check that local Docker hosts
+and SSH deployment servers have Docker Engine 25.0 or later and Docker
+Compose 2.24.0 or later. Existing experiments keep their previous Docker
+settings until you redeploy them.
+
+**Other fixes**
+
+- Local commands such as ``psynet export local`` now use the isolated debug
+  server running in the same experiment directory. If you use the generated
+  VS Code debugger configuration, run ``psynet scripts update`` to pick up
+  the new development directory. See :ref:`running_several_local_experiments`.
+- ``psynet test ssh`` now refuses to run bots against a live deployment by
+  default. Use a debug deployment so bot data stays out of your live study.
+- Group waiting pages now recover when there is no filler trial to show,
+  and the browser audio meter honors its warning settings.
+- Participants no longer get stuck at the browser check when a content
+  blocker prevents the incognito detection script from loading
+  (thanks to Ilia Sucholutsky for identifying the cause and suggesting the fix).
+
+To upgrade, pin ``psynet[experiment]==14.0.1`` in ``requirements.txt`` and
+run ``psynet setup``. The patch requires Dallinger 13.2.0 or newer in the
+13.x series. See :ref:`dependencies_updating_psynet`.

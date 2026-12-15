@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Dallinger 13.2.0 helps Gunicorn web workers share more memory, reducing RAM use across workers. Docker health checks run every 30 seconds after startup to reduce idle CPU use, and Redis skips redundant snapshots when append-only logging is enabled.
 - Reduced idle PsyNet clock CPU and PostgreSQL polling overhead by skipping clock pollers for unused features (barriers, sync groups, network growth, async recording uploads), relaxing the pending-trial finalization backstop from 0.5 s to 5 s (it returns to 0.5 s for 30 s whenever an immediate finalize re-check gives up), and backing off clock pollers to 30 s intervals after 5 minutes without participant traffic. The clock keeps its normal cadence during active Dallinger real-time sessions and polls barriers every 0.5 s while participants are waiting. Sending participant activity, barrier arrival, and fast-finalization hints to the clock does not wait for a free connection in the shared Redis pool.
   Network growth polling remains enabled for trial makers with custom growth-readiness queries, even if they use the built-in static network class.
 
@@ -35,7 +36,7 @@
 
 ### Updated
 
-- Updated the minimum supported Dallinger version to 13.2.0.
+- Updated the minimum supported Dallinger version to 13.2.0. Local Docker hosts and SSH deployment servers now require Docker Engine 25.0 or later and Docker Compose 2.24.0 or later. Existing deployments keep their Compose files until redeployed. For the shared PostgreSQL container, the new health checks take effect after `dallinger docker-ssh servers upgrade`.
 
 ### Documentation
 
