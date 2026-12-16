@@ -182,11 +182,9 @@ test("players move around shared_canvas_live with prediction and interpolation, 
 
     // The other player's page draws the first player between the game's
     // tick views, at positions no view had, rather than jumping from one to
-    // the next. The frames are counted for at most a second, so the player
-    // is still well away from the wall, however slowly frames come. A tick
-    // view that arrives late holds the drawing at its position for a few
-    // frames, and under load few frames come at all, so one frame between
-    // tick positions is enough to show the page interpolates.
+    // the next. A tick view that arrives late holds the drawing at its
+    // position for a few frames, and under load few frames come at all, so
+    // one frame between tick positions is enough to show interpolation.
     await expect
       .poll(async () => Math.abs((await drawnPlayer(second, start.id)).x - start.x), {
         intervals: [20],
@@ -215,14 +213,32 @@ test("players move around shared_canvas_live with prediction and interpolation, 
     expect(drawn.frames).toBeGreaterThan(2);
     expect(drawn.between, JSON.stringify(drawn)).toBeGreaterThan(0);
 
-    // Once the key is released, the player slows down and stops, and the
-    // other page draws them where they stopped.
+    // The horizontal move can reach a wall while we wait for the other
+    // browser. Test coasting with a fresh vertical move from mid-canvas.
+    // Sample at keyup, since the player may already have stopped by the
+    // time a separate browser call returns.
     await first.keyboard.up(key);
-    const moving = await ownPlayer(first);
-    expect(Math.hypot(moving.vx, moving.vy)).toBeGreaterThan(50);
+    await first.evaluate(() => {
+      window.addEventListener("keyup", () => {
+        const view = psynet.liveGame.predictedView();
+        const { y, vy } = view.players[view.psynet.you];
+        window.coastRelease = { y, vy };
+      }, { once: true });
+    });
+    await first.keyboard.down("ArrowDown");
+    await expect
+      .poll(async () => (await ownPlayer(first)).vy, {
+        intervals: [20],
+        timeout: STEP_TIMEOUT_MS
+      })
+      .toBeGreaterThan(100);
+    await first.keyboard.up("ArrowDown");
+    const release = await first.evaluate(() => window.coastRelease);
+    expect(release.vy).toBeGreaterThan(50);
     await waitUntilStill(first);
-    const stopped = await ownPlayer(first);
-    expect(Math.abs(stopped.x - moving.x)).toBeGreaterThan(5);
+    expect((await ownPlayer(first)).y - release.y).toBeGreaterThan(5);
+
+    // The other page draws the player where they stopped.
     // The game accepts at most SAVED_MOVEMENT of moves that arrive at once,
     // so the held moves may have counted for less than the page predicted.
     // The page is then put right by the game's views, so its own position is
