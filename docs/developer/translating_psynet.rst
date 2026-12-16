@@ -15,8 +15,12 @@ Package catalogs are refreshed on the release branch with ``psynet translate``,
 which also runs ``psynet.translation.check.check_translations``. Until then, a
 missing PsyNet catalog entry behaves as follows:
 
-- In CI jobs on release branches, and in sandbox deployments such as
-  ``psynet debug ssh``, it raises an error.
+- In CI jobs on release branches, it raises an error.
+- In sandbox deployments such as ``psynet debug ssh``, development builds
+  (``X.Y.Za0`` on ``master``) show the English text and log a warning.
+  Other versions, including betas and release candidates, raise an error.
+  This fallback applies only to PsyNet's own strings. Missing entries in
+  other packages still raise in sandbox.
 - Otherwise, in tests and under ``psynet debug local``, PsyNet shows the
   English source text and logs a warning.
 - In live experiments, PsyNet reports the error and shows the English text.

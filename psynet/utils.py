@@ -940,16 +940,18 @@ def _tolerate_missing_translation(namespace):
     """
     Return whether a missing catalog entry should be downgraded to a warning.
 
-    Package catalogs (e.g. PsyNet's own) are refreshed on the release branch,
-    so feature-branch test runs and local debug sessions must not depend on them.
-    Experiment catalogs are owned by the experiment author, so those keep
-    failing loudly.
+    PsyNet refreshes its own catalog on the release branch. The development
+    version on master (X.Y.Za0) can therefore have newer strings in sandbox.
     """
-    if namespace == "experiment":
+    from .version import psynet_version
+
+    if namespace == "experiment" or is_release_branch():
         return False
-    if is_release_branch():
-        return False
-    return is_test_or_debug_run()
+    return is_test_or_debug_run() or (
+        namespace == "psynet"
+        and psynet_version.endswith("a0")
+        and _deployment_mode() == "sandbox"
+    )
 
 
 def check_translation_is_available(message, context, locale, namespace):
@@ -974,12 +976,9 @@ def check_translation_is_available(message, context, locale, namespace):
             except TranslationNotFoundError as e:
                 get_experiment().report_error(e)
         elif _tolerate_missing_translation(namespace):
-            error_message += (
-                " The untranslated English text will be shown instead. "
-                f"Catalogs for the {namespace} package are refreshed on the release branch "
-                "with `psynet translate`, so tests and local debug sessions do not "
-                "require them to be up to date."
-            )
+            error_message += " The untranslated English text will be shown instead."
+            if namespace == "psynet":
+                error_message += " PsyNet refreshes its catalogs on the release branch."
             logger.warning(error_message)
         else:
             error_message += (
