@@ -102,7 +102,8 @@ exit 1
         """#!/usr/bin/env bash
 set -euo pipefail
 output_dir="${@: -1}"
-mkdir -p "$output_dir/_static"
+mkdir -p "$output_dir/_static" "$output_dir/.doctrees"
+touch "$output_dir/.doctrees/environment.pickle"
 printf "%s\\n" "${DOCS_VERSION:-missing}" > "$output_dir/index.html"
 printf '{"entries": []}\\n' > "$output_dir/_static/version_switcher.json"
 """,
@@ -136,7 +137,7 @@ def read_text(path):
 
 def test_default_branch_rebuilds_only_alpha_docs(tmp_path):
     repo_dir, bin_dir = fake_pages_repo(tmp_path)
-    (repo_dir / "public" / "v13.1.0").mkdir(parents=True)
+    (repo_dir / "public" / "v13.1.0" / ".doctrees").mkdir(parents=True)
     (repo_dir / "public" / "v13.1.0" / "index.html").write_text(
         "old stable\n", encoding="utf-8"
     )
@@ -147,6 +148,7 @@ def test_default_branch_rebuilds_only_alpha_docs(tmp_path):
 
     run_build_pages(repo_dir, bin_dir, CI_COMMIT_BRANCH="master")
 
+    assert not list((repo_dir / "public").rglob(".doctrees"))
     assert read_text(repo_dir / "public" / "alpha" / "index.html") == "13.3.0a0\n"
     assert read_text(repo_dir / "public" / "v13.1.0" / "index.html") == "old stable\n"
     assert (repo_dir / "public" / "rc" / "v13.2.0rc0").exists()
@@ -186,6 +188,7 @@ def test_highest_stable_tag_updates_versioned_docs_root_and_stale_rc_docs(tmp_pa
 
     assert read_text(repo_dir / "public" / "v13.2.0" / "index.html") == "v13.2.0\n"
     assert read_text(repo_dir / "public" / "index.html") == "v13.2.0\n"
+    assert not list((repo_dir / "public").rglob(".doctrees"))
     assert not (repo_dir / "public" / "rc" / "v13.2.0rc1").exists()
     assert (repo_dir / "public" / "rc" / "v13.1.0rc0").exists()
     assert not (repo_dir / "public" / "alpha").exists()
