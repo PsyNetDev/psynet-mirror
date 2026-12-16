@@ -12,6 +12,7 @@ const {
 const STEP_TIMEOUT_MS = 120000;
 
 const SIZE = 640;
+const PLAYER_RADIUS = 12;
 // The game seconds the leaving player's check needs: AWAY_DELAY_MS in
 // live-game.js, the game's COAST_AFTER and time for the views to arrive.
 const SECONDS_TO_LEAVE = 12;
@@ -124,6 +125,19 @@ async function waitUntilStill(page) {
     .toEqual([0, 0]);
 }
 
+// The game may shorten buffered moves. Read the corrected prediction each
+// time until both pages agree on the stopped position.
+async function waitForSharedStop(page, peer, id) {
+  await expect
+    .poll(async () => {
+      const seen = await drawnPlayer(peer, id);
+      const own = await ownPlayer(page);
+      return [seen.x - own.x, seen.y - own.y, own.vx, own.vy];
+    }, { timeout: STEP_TIMEOUT_MS })
+    .toEqual([0, 0, 0, 0]);
+  return ownPlayer(page);
+}
+
 test("players move around shared_canvas_live with prediction and interpolation, collect a coin, coast after leaving, and finish the round", { tag: "@both" }, async ({
   browser
 }) => {
@@ -213,43 +227,36 @@ test("players move around shared_canvas_live with prediction and interpolation, 
     expect(drawn.frames).toBeGreaterThan(2);
     expect(drawn.between, JSON.stringify(drawn)).toBeGreaterThan(0);
 
-    // The horizontal move can reach a wall while we wait for the other
-    // browser. Test coasting with a fresh vertical move from mid-canvas.
-    // Sample at keyup, since the player may already have stopped by the
-    // time a separate browser call returns.
     await first.keyboard.up(key);
-    await first.evaluate(() => {
+    await waitForSharedStop(first, second, start.id);
+
+    // The first player may already be at the wall after interpolation.
+    // The second player still has room to coast toward the center.
+    const coaster = await ownPlayer(second);
+    const coastKey = towardCenter(coaster);
+    const direction = coastKey === "ArrowRight" ? 1 : -1;
+    await second.evaluate(() => {
       window.addEventListener("keyup", () => {
         const view = psynet.liveGame.predictedView();
-        const { y, vy } = view.players[view.psynet.you];
-        window.coastRelease = { y, vy };
+        const { x, vx } = view.players[view.psynet.you];
+        window.coastRelease = { x, vx };
       }, { once: true });
     });
-    await first.keyboard.down("ArrowDown");
+    await second.keyboard.down(coastKey);
     await expect
-      .poll(async () => (await ownPlayer(first)).vy, {
+      .poll(async () => direction * (await ownPlayer(second)).vx, {
         intervals: [20],
         timeout: STEP_TIMEOUT_MS
       })
       .toBeGreaterThan(100);
-    await first.keyboard.up("ArrowDown");
-    const release = await first.evaluate(() => window.coastRelease);
-    expect(release.vy).toBeGreaterThan(50);
-    await waitUntilStill(first);
-    expect((await ownPlayer(first)).y - release.y).toBeGreaterThan(5);
-
-    // The other page draws the player where they stopped.
-    // The game accepts at most SAVED_MOVEMENT of moves that arrive at once,
-    // so the held moves may have counted for less than the page predicted.
-    // The page is then put right by the game's views, so its own position is
-    // read again each time.
-    await expect
-      .poll(async () => {
-        const seen = await drawnPlayer(second, start.id);
-        const own = await ownPlayer(first);
-        return [seen.x - own.x, seen.y - own.y, own.vx, own.vy];
-      }, { timeout: STEP_TIMEOUT_MS })
-      .toEqual([0, 0, 0, 0]);
+    await second.keyboard.up(coastKey);
+    const release = await second.evaluate(() => window.coastRelease);
+    expect(direction * release.vx).toBeGreaterThan(50);
+    const stopped = await waitForSharedStop(second, first, coaster.id);
+    // A pending pre-release move covers at most 250 px/s × 1/30 s.
+    expect(direction * (stopped.x - release.x)).toBeGreaterThan(10);
+    expect(stopped.x).toBeGreaterThan(PLAYER_RADIUS);
+    expect(stopped.x).toBeLessThan(SIZE - PLAYER_RADIUS);
 
     // A move is cut short if it would take the player past the game's clock.
     // Standing still for the game's SAVED_MOVEMENT, 0.5 seconds, and more,
