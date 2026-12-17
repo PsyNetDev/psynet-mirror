@@ -140,6 +140,9 @@ check_already_tested:
 # test that reads a docs page, add it here.
 .docker_test_rules: &docker_test_rules
   rules:
+    - &skip_nightly_mr
+      if: $PLAYWRIGHT_NIGHTLY_MR == "1"
+      when: never
     - <<: *stacked_mr_manual
       changes: &docker_test_changes
         - .gitlab-ci.yml
@@ -254,12 +257,7 @@ changelog_check:
 .test_suite:
   parallel: 12
   stage: test
-  <<: *test_services
-  rules: &standard_test_rules
-    - &skip_nightly_mr
-      if: $PLAYWRIGHT_NIGHTLY_MR == "1"
-      when: never
-    - !reference [.docker_test_rules, rules]
+  <<: [*docker_test_rules, *test_services]
   before_script:
     - . ci/skip-if-already-passed.sh
     - *docker_setup
@@ -377,6 +375,11 @@ compatibility_tests:
 
 playwright_e2e_legacy:
   extends: .playwright_e2e
+  # Keep both Chromium modes even when a schedule flag is also set.
+  rules: &chromium_rules
+    - if: $PLAYWRIGHT_NIGHTLY_MR == "1"
+      when: always
+    - !reference [.docker_test_rules, rules]
   variables:
     PLAYWRIGHT_MODE: legacy
     PLAYWRIGHT_GREP: "@both|@legacy-only"
@@ -384,6 +387,7 @@ playwright_e2e_legacy:
 
 playwright_e2e_default:
   extends: .playwright_e2e
+  rules: *chromium_rules
   variables:
     PLAYWRIGHT_MODE: default
     PLAYWRIGHT_GREP: "@both|@inplace-only"
@@ -392,7 +396,6 @@ playwright_e2e_default:
 # page layout, and browser checks, where engines differ most.
 playwright_e2e_browsers:
   extends: .playwright_e2e
-  rules: *standard_test_rules
   parallel:
     matrix:
       - PLAYWRIGHT_PROJECT: [firefox, webkit]
@@ -437,7 +440,7 @@ merge_test_results:
   image: python:3.14-alpine
   stage: test
   # Must match the jobs it needs, or skipped test jobs break pipeline creation.
-  rules: *standard_test_rules
+  <<: *docker_test_rules
   services: []
   needs:
     - "tests_python_3_14"
