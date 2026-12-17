@@ -1,1 +1,1 @@
-Audit all master commits for missing backports in the patch-release skill.
+The patch-release skill audits every first-parent commit on master since the patch series' base tag for missing backports.

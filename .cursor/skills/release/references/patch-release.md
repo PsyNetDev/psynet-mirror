@@ -3,46 +3,56 @@
 
 Use this path after the release manager has affirmed a **patch** in the
 skill's [Choose the release type](../SKILL.md#choose-the-release-type)
-step. Example: releasing 13.1.1 from the existing `release-13.1` branch.
+step.
+
+The commands use the affirmed series. `release-X.Y` is its branch
+(`release-MAJOR.MINOR`). `vX.Y.0` is that series' base tag, and `X.Y.Z`
+is the patch being cut. Example: releasing `13.1.1` from `release-13.1`
+uses base tag `v13.1.0`, so the audit range is `v13.1.0..origin/master`.
 
 ### 1. Verify starting state
 
 ```bash
-git checkout release-13.1
-git fetch origin master release-13.1
-git pull origin release-13.1
-git log --oneline v13.1.0..HEAD   # confirm which fixes are already included
+git checkout release-X.Y
+git fetch origin master release-X.Y
+git pull origin release-X.Y
+git log --oneline vX.Y.0..HEAD   # confirm which fixes are already included
 ```
 
 ### 2. Audit `master` for missing backports
 
-Before preparing the patch commits, check **every** first-parent merge on
-`origin/master` since the base tag (`v13.1.0..origin/master`) so no eligible
-backport is missed (do not limit the scan to recent commits or only `*.fixed.md`
-fragments — small `documentation`, `removed`, and `changed` fixes are easy to
-overlook):
+Before preparing the patch commits, check **every** first-parent commit on
+`origin/master` since this series' base tag (`vX.Y.0..origin/master`, for
+example `v13.1.0..origin/master`) so no eligible backport is missed. Do not
+limit the scan to recent commits or only `*.fixed.md` fragments — small
+`documentation`, `removed`, and `changed` fixes are easy to overlook:
 
 ```bash
-git log --first-parent --oneline v13.1.0..origin/master
+git log --first-parent --oneline vX.Y.0..origin/master
 ```
 
-For each merge not already present on `release-13.1` (matching by commit
-subject or cherry-pick source SHA):
+For each commit not already on `release-X.Y` (match by commit subject, or
+by the source SHA recorded when it was cherry-picked with `-x`), oldest
+first:
 
 1. Inspect its diff and `changelog.d/` fragments (`git diff --stat <sha>^1..<sha>`).
 2. Check patch eligibility:
    - No breaking changes (`*.breaking.md`) or new features belonging to the next minor/major series.
    - No database schema changes (`Column(`, `__tablename__`) or newer-Dallinger requirements.
-   - No references to files or symbols introduced only on `master` (verify with `git diff <sha>^1..<sha> | git apply --check`).
-   - Note any new translatable strings (`_(`, `_p(`), which require running `psynet translate` in step 3.
-3. Group remaining commits into:
-   - **Cleanly eligible** (`git apply --check` passes, patch-safe)
-   - **Eligible with manual adaptation** (substantively patch-safe, but conflicts with `master`-only hunks/tests)
-   - **Not eligible** (next-series features, breaking changes, or coupled to them)
+   - Note any new translatable strings (`_(`, `_p(`). Those require `psynet translate` in step 3.
+3. See whether it applies on this checkout of `release-X.Y`:
+   `git diff <sha>^1..<sha> | git apply --check`.
+   A clean apply is **cleanly eligible**. A conflict that is still
+   patch-safe (master-only tests or hunks, not a new feature or schema
+   change) is **eligible with manual adaptation**. Next-series features,
+   breaking changes, and commits coupled to them are **not eligible**.
 
-> **Human checkpoint:** present the candidate list to the release manager and
-> confirm which commits to cherry-pick (`git cherry-pick -x <commit>`) before
-> folding the changelog.
+> **Human checkpoint:** present the three groups to the release manager
+> and confirm which commits to cherry-pick before folding the changelog.
+> Cherry-pick each approved commit onto `release-X.Y`, oldest first.
+> A merge commit (the usual first-parent entry) needs
+> `git cherry-pick -x -m 1 <merge>`. An ordinary commit needs
+> `git cherry-pick -x <commit>`.
 
 ### 3. Prepare the release commits
 
@@ -52,7 +62,7 @@ Perform the shared steps, in this order:
    carry their `changelog.d/` fragments with them; fold them into the
    patch release section. Add fragments manually for any fix that is
    missing one.
-2. [Bump the version](shared-steps.md#bump-the-version) (e.g. `13.1.0` → `13.1.1`)
+2. [Bump the version](shared-steps.md#bump-the-version) (e.g. `X.Y.0` → `X.Y.1`)
 3. [Update What's new](shared-steps.md#update-whats-new) only if the patch has something
    experimenter-facing worth calling out
 4. [Update package translations](shared-steps.md#update-package-translations) if this
@@ -64,7 +74,7 @@ Perform the shared steps, in this order:
 > commits look correct before they become visible on `origin`.
 
 ```bash
-git push origin release-13.1
+git push origin release-X.Y
 ```
 
 ### 5. Publish
@@ -89,10 +99,9 @@ branch back:
 
 ```bash
 git checkout master
-git merge release-13.1
+git merge release-X.Y
 git push origin master
 ```
 
-`master` should remain on its current alpha version (e.g. `13.2.0a0`);
-restore it if the merge changed the version files.
-
+`master` should remain on its current alpha version; restore it if the
+merge changed the version files.
