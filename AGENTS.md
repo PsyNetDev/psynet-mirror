@@ -200,6 +200,10 @@ A plain `git push` starts nothing when the head was already pushed with
 `ci.skip`, and a branch pipeline skips the merge-request-only jobs, such
 as `changelog_check`, that merging requires.
 
+For Playwright-only fixes to nightly failures, add `run-nightly-playwright`
+when opening the MR against `master`. If you add it later, start a new MR
+pipeline. Check eligibility and expected jobs in `docs/developer/running_tests.rst`.
+
 Merge requests stacked on another branch (target branch neither `master` nor
 a `release-` branch) run only the fast checks; the pytest, Playwright, `docs`
 and `asv_regression` jobs wait as manual jobs. Start them when a full run is
