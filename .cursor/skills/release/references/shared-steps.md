@@ -6,6 +6,28 @@ them in the order given by the path you are following.
 
 ### Update the CHANGELOG
 
+Before folding fragments, check for missing highlights, even on a patch.
+Compare the release branch with the previous **final** PsyNet tag in the
+upgrade path (not the last RC). For example:
+
+```bash
+git log --oneline v14.0.0..HEAD
+git diff v14.0.0..HEAD -- pyproject.toml ci/dallinger-dev-requirements.txt
+```
+
+For Dallinger and any other direct runtime dependency whose minimum or
+pinned version changed, read the release and migration notes from the old
+version (exclusive) through the new one (inclusive). Check what actually
+applies to PsyNet deployments. A version bump alone can hide both a major
+benefit and a required upgrade. For example, Dallinger 13.2.0 improved RAM
+sharing between web workers and required newer Docker Engine and Compose.
+
+Compare what you found with the fragments and any earlier RC sections.
+Add missing entries before folding. Look specifically for changes in RAM,
+idle CPU, database traffic and disk I/O. Say who benefits, which versions
+are required and whether existing deployments need a redeploy or server
+upgrade. Only quote savings supported by measurements.
+
 Generate the release section from committed changelog fragments:
 
 ```bash
@@ -59,6 +81,8 @@ useful, then point clearly at any upgrade path (docs and/or
 `/upgrade-to-psynet-*` skill). Do not turn them into full technical
 migration manuals.
 
+Include significant performance improvements and deployment requirements
+from the [changelog review](#update-the-changelog), even on a patch.
 Skip this step only for patch-only releases with nothing meaningful to say
 there. A major release always updates What's new. Commit What's new changes
 with the other release-preparation commits or as their own commit on the
@@ -335,6 +359,10 @@ Write the file as follows:
   - **Verify each URL resolves** (e.g. `curl -sI -o /dev/null
     -w '%{http_code}' <url>`) before posting; a 404 in an announcement
     is worse than no link.
+
+Before previewing, cross-check the summary against What's new and the
+[changelog review](#update-the-changelog). Keep major resource savings and
+required upgrades explicit, even when summarizing fixes as a count.
 
 Then preview and post:
 

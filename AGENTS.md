@@ -200,6 +200,10 @@ A plain `git push` starts nothing when the head was already pushed with
 `ci.skip`, and a branch pipeline skips the merge-request-only jobs, such
 as `changelog_check`, that merging requires.
 
+For Playwright-only fixes to nightly failures, add `run-nightly-playwright`
+when opening the MR against `master`. If you add it later, start a new MR
+pipeline. Check eligibility and expected jobs in `docs/developer/running_tests.rst`.
+
 Merge requests stacked on another branch (target branch neither `master` nor
 a `release-` branch) run only the fast checks; the pytest, Playwright, `docs`
 and `asv_regression` jobs wait as manual jobs. Start them when a full run is
@@ -245,6 +249,7 @@ When adding or updating Playwright E2E tests, follow these rules to reduce CI fl
 
 7. **Centralize shared navigation logic in harness helpers**:
    - Reuse `psynetHarness` helpers for gateway-page clearing, next-button waits, and prompt advancement.
+   - Optional prompts such as “Turn on sound” can disappear between `isVisible()` and `click()`. Give the click a short timeout within the remaining deadline, then recheck page readiness if it times out.
    - Add new shared helpers when a robust pattern appears in multiple specs.
 
 8. **When fixing flakes, update both test comments and docs**:
