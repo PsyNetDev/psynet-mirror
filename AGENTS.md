@@ -200,14 +200,9 @@ A plain `git push` starts nothing when the head was already pushed with
 `ci.skip`, and a branch pipeline skips the merge-request-only jobs, such
 as `changelog_check`, that merging requires.
 
-For a nightly Playwright failure fixed only in `tests/playwright/**/*.js`
-plus `changelog.d/*.md` or `AGENTS.md`, apply the `run-nightly-playwright`
-label when creating the MR against `master`. If adding the label later,
-start a new MR pipeline: changing labels does not rerun CI. Verify that
-all 15 `playwright_e2e_nightly` jobs appear alongside the six Chromium
-shards (default and legacy), pre-commit, skill validation and the changelog
-check. Mixed changes (including Python, demo or CI edits) keep normal CI.
-See `docs/developer/running_tests.rst` for the full job selection.
+For Playwright-only fixes to nightly failures, add `run-nightly-playwright`
+when opening the MR against `master`. If you add it later, start a new MR
+pipeline. Check eligibility and expected jobs in `docs/developer/running_tests.rst`.
 
 Merge requests stacked on another branch (target branch neither `master` nor
 a `release-` branch) run only the fast checks; the pytest, Playwright, `docs`
