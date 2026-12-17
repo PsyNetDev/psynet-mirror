@@ -245,6 +245,7 @@ When adding or updating Playwright E2E tests, follow these rules to reduce CI fl
 
 7. **Centralize shared navigation logic in harness helpers**:
    - Reuse `psynetHarness` helpers for gateway-page clearing, next-button waits, and prompt advancement.
+   - Optional prompts such as “Turn on sound” can disappear between `isVisible()` and `click()`. Give the click a short timeout within the remaining deadline, then recheck page readiness if it times out.
    - Add new shared helpers when a robust pattern appears in multiple specs.
 
 8. **When fixing flakes, update both test comments and docs**:
