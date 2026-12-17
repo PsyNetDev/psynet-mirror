@@ -135,13 +135,14 @@ test("a game page open in two tabs moves the participant on once", { tag: "@both
     await expect(second.locator("#main-body")).toContainText("The page after the game.", {
       timeout: STEP_TIMEOUT_MS
     });
+    const afterGame = "The page after the game.";
     for (const tab of [first, otherTab]) {
       await expect
         .poll(
           async () => {
             try {
               const text = await tab.locator("#main-body").innerText();
-              if (text.includes("The page after the game.")) {
+              if (text.includes(afterGame)) {
                 return text;
               }
               await tab.reload();
@@ -154,14 +155,15 @@ test("a game page open in two tabs moves the participant on once", { tag: "@both
                   String(error)
                 )
               ) {
-                return "";
+                // Keep the last interruption visible if polling times out.
+                return { navigationError: String(error) };
               }
               throw error;
             }
           },
           { timeout: STEP_TIMEOUT_MS }
         )
-        .toContain("The page after the game.");
+        .toEqual(expect.stringContaining(afterGame));
     }
     for (const page of [first, otherTab, second]) {
       await assertNoBackendError(page);
