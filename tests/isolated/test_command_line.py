@@ -962,19 +962,41 @@ def test_debug_legacy_starts_four_gunicorn_workers(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("own", ["dallinger_develop", "dallinger_develop_5100"])
-def test_reloader_ignores_only_other_develop_folders(own):
-    """A debug server watches its own development folder but not its neighbours'."""
-    from fnmatch import fnmatch
+def test_develop_folder_defaults_to_a_parent_of_its_own():
+    """The reloader watches the development folder's parent, so keep it out of /tmp."""
+    from dallinger.config import get_config
 
-    from psynet.command_line import _other_develop_folder_patterns
+    from psynet.experiment import Experiment
 
-    patterns = _other_develop_folder_patterns(f"/tmp/{own}")
-    names = {"", "_5100", "_51", "_51000", "_5200"}
-    for name in {f"dallinger_develop{suffix}" for suffix in names} - {own}:
-        assert any(fnmatch(f"/tmp/{name}/app.py", p) for p in patterns), name
-    for path in (f"/tmp/{own}/app.py", "/tmp/review/psynet/psynet/experiment.py"):
-        assert not any(fnmatch(path, p) for p in patterns), path
+    # Registers PsyNet's configuration keys, which config_defaults() checks.
+    config = get_config()
+    if not config.ready:
+        config.load()
+    default = Experiment.config_defaults()["dallinger_develop_directory"]
+    assert default == "/tmp/psynet_develop/dallinger_develop"
+
+
+def test_default_develop_parent_is_shared_like_tmp(tmp_path, monkeypatch):
+    """Any user can create the default development folder; symlinks and closed folders are refused."""
+    import stat
+
+    from psynet.command_line import _ensure_default_develop_parent
+
+    parent = tmp_path / "psynet_develop"
+    for _ in range(2):
+        _ensure_default_develop_parent(str(parent))
+        assert stat.S_IMODE(parent.stat().st_mode) == 0o1777
+
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path)
+    with pytest.raises(click.ClickException, match="symlink"):
+        _ensure_default_develop_parent(str(link))
+    assert stat.S_IMODE(tmp_path.stat().st_mode) != 0o1777
+
+    monkeypatch.setattr(os, "getuid", lambda: parent.stat().st_uid + 1)
+    monkeypatch.setattr(os, "access", lambda *args: False)
+    with pytest.raises(click.ClickException, match="Another user owns"):
+        _ensure_default_develop_parent(str(parent))
 
 
 @pytest.mark.parametrize("isolated", [True, False])
@@ -2584,6 +2606,15 @@ def test_ssh_update_keeps_the_running_identity(tmp_path, monkeypatch):
     Experiment.update_deployment_id()
     assert deployment_info.read("deployment_id") == "exp__launch=1"
     assert deployment_info.read("secret") == "old"
+
+
+def test_reading_a_running_deployment_reports_a_missing_record(monkeypatch):
+    from psynet import command_line
+
+    executor = Mock(run=Mock(return_value="no such service: web\n"))
+    monkeypatch.setattr(command_line, "_ssh_executor", lambda *a, **k: executor)
+    with pytest.raises(ValueError, match="no deployment record"):
+        command_line._read_running_deployment_info("musix", "consonance")
 
 
 @pytest.mark.parametrize(
@@ -6091,6 +6122,43 @@ _SSH_ARGS = ["--app", "test-app", "--server", "lab.example.org"]
 
 
 @pytest.mark.parametrize(
+    "running, args, runs, message",
+    [
+        ({"mode": "sandbox"}, [], True, None),
+        ({"mode": "live"}, [], False, "deployed with `psynet deploy ssh`"),
+        ({"mode": "live"}, ["--allow-live"], True, None),
+        (ValueError("no deployment info"), [], False, "Could not read how test-app"),
+        ({}, [], False, "Could not read how test-app"),
+        ({"mode": None}, [], False, "Could not tell how test-app"),
+    ],
+)
+def test_test_ssh_refuses_a_live_app_unless_allowed(
+    monkeypatch, running, args, runs, message
+):
+    from psynet import command_line
+
+    def read(server, app):
+        if isinstance(running, Exception):
+            raise running
+        return running
+
+    monkeypatch.setattr(command_line, "_read_running_deployment_info", read)
+    monkeypatch.setattr(command_line, "_ssh_executor", Mock())
+    run = Mock()
+    monkeypatch.setattr(command_line, "run_remote_experiment_command", run)
+    docker_ssh = importlib.import_module("dallinger.command_line.docker_ssh")
+    hosts = {"lab.example.org": {"host": "lab"}}
+    monkeypatch.setattr(docker_ssh, "get_configured_hosts", lambda: hosts)
+
+    result = CliRunner().invoke(command_line.test__docker_ssh, [*_SSH_ARGS, *args])
+
+    assert run.called == runs, result.output
+    assert result.exit_code == (0 if runs else 1), result.output
+    if message:
+        assert message in result.output
+
+
+@pytest.mark.parametrize(
     "command, args",
     [
         ("deploy__heroku", ["--app", "test-app"]),
@@ -7895,14 +7963,14 @@ def test_debug_reloader_skips_checkout_tests_demos_and_docs():
 
 
 def test_debug_reports_an_unusable_develop_directory_in_one_line(monkeypatch):
-    from psynet.command_line import _reloader_exclude_patterns
+    from psynet.command_line import run_pre_auto_reload_checks
 
     config = Mock(ready=True)
     config.get.return_value = "/tmp/not-an-identifier"
     monkeypatch.setattr("psynet.command_line.get_config", lambda: config)
 
     with pytest.raises(click.ClickException) as error:
-        _reloader_exclude_patterns()
+        run_pre_auto_reload_checks()
 
     assert "dallinger_develop_directory" in error.value.message
     assert "\n" not in error.value.message

@@ -16,6 +16,7 @@ from markupsafe import Markup
 from sqlalchemy import (
     Boolean,
     Column,
+    DateTime,
     Float,
     ForeignKey,
     Index,
@@ -40,7 +41,12 @@ from sqlalchemy.orm.collections import attribute_mapped_collection
 from psynet import field
 
 from ..asset import Asset, AssetNetwork, AssetNode, AssetTrial
-from ..async_job import WorkerAsyncJob, _deprecated_async_processes, check_priority
+from ..async_job import (
+    WorkerAsyncJob,
+    _deprecated_async_processes,
+    check_cpu_heavy,
+    check_priority,
+)
 from ..data import SQLBase, SQLMixin, SQLMixinDallinger, register_table
 from ..db import forbid_commits
 from ..error import (  # noqa  # Importing the error module is important to ensure sqlalchemy is happy
@@ -68,6 +74,7 @@ from ..timeline import (
     DatabaseCheck,
     Module,
     ModuleState,
+    Page,
     PageMaker,
     ParticipantFailRoutine,
     PreDeployRoutine,
@@ -77,6 +84,7 @@ from ..timeline import (
     join,
     switch,
     while_loop,
+    with_fixed_progress,
 )
 from ..timeline_hold import _reject_countdown
 from ..utils import (
@@ -119,6 +127,23 @@ def _check_no_sync_group_options(trial_maker_id, **options):
         )
 
 
+def _check_hook_cpu_heavy(cls, base, hook, run_attribute=None):
+    """Raise ``TypeError`` if ``cls`` defines the async ``hook`` without ``<hook>_cpu_heavy``.
+
+    ``base`` is the class that defines the empty hook, and ``run_attribute``
+    an optional class attribute that turns the hook off when ``False``.
+    """
+    if run_attribute and getattr(cls, run_attribute) is False:
+        return
+    if getattr(cls, hook) is getattr(base, hook):
+        return
+    check_cpu_heavy(
+        getattr(cls, f"{hook}_cpu_heavy"),
+        f"{base.__name__} class {cls.__name__}, which defines {hook},",
+        name=f"{hook}_cpu_heavy",
+    )
+
+
 def with_trial_maker_namespace(trial_maker_id: str, x: Optional[str] = None):
     if x is None:
         return trial_maker_id
@@ -144,6 +169,14 @@ class AssetParentMixin:
             asset.deposit()
 
         self.assets[local_key] = asset
+
+
+class _AfterTrialPageMaker(PageMaker):
+    """Runs :meth:`TrialMaker.show_after_trial`, whose pages must each give a ``time_estimate``."""
+
+    def impute_time_estimates(self, elts):
+        # The page maker's own estimate is 0, which would silently pay nothing.
+        pass
 
 
 @register_table
@@ -291,6 +324,15 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         overrides :meth:`~psynet.trial.main.Trial.show_feedback` or
         :meth:`~psynet.trial.main.Trial.gives_feedback` with
         ``wait_for_feedback`` set; it is ``"low"`` otherwise.
+
+    async_post_trial_cpu_heavy : bool or None
+        Whether :meth:`~psynet.trial.main.Trial.async_post_trial` computes for
+        long, as an audio analysis does, so that it runs in a CPU worker; see
+        the ``cpu_heavy`` parameter of :class:`~psynet.async_job.WorkerAsyncJob`.
+        A trial class that defines ``async_post_trial`` must set it to
+        ``True`` or ``False``, or creating its trial maker fails. Recording
+        trials such as :class:`~psynet.trial.audio.AudioRecordTrial` set it
+        to ``True``.
 
     accumulate_answers : bool
         Set this class attribute to ``True`` if the trial contains multiple pages and you want
@@ -522,6 +564,11 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     n_repeat_trials = Column(Integer)
     time_taken = Column(Float)
     time_limit_reached = Column(Boolean)
+    # When the participant reached the trial, or None if they never did; the
+    # response timeout of trials prepared in advance counts from here.
+    presented_at = Column(DateTime)
+    # Pages shown in advance are compared by layout key, rendered once per trial.
+    layout_key = Column(String)
     _initial_assets = deferred(Column(PythonDict))
 
     time_credit_before_trial = Column(Float)
@@ -645,14 +692,20 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         return VarStore(self)
 
     @property
+    def _page_key(self):
+        """What the page UUID of the trial's page says it is."""
+        return f"trial{self.id}"
+
+    @property
     def live_game(self):
         """The live game played in this trial, by the
         :class:`~psynet.live_game.PlayLiveGame` that its ``show_trial``
         returned, as the participant's
         :class:`~psynet.live_game.LiveGameRecord`, with their ``answer``.
-        Its ``status`` is ``"not_started"`` if the group started no game in
-        the trial's round, and it's ``None`` for a trial that wasn't played
-        in a group's round.
+        Its ``status`` is
+        :attr:`LiveGameStatus.NOT_STARTED <psynet.live_game.LiveGameStatus.NOT_STARTED>`
+        if the group started no game in the trial's round, and it's ``None``
+        for a trial that wasn't played in a group's round.
         """
         from ..live_game.record import LiveGameRecord
 
@@ -983,6 +1036,12 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         or alternatively a list of such objects,
         that solicits an answer from the participant.
 
+        A trial maker that prepares its trials in advance also calls this
+        method for upcoming trials, before the participant reaches them, to
+        show them without waiting for the server. It must then depend only on
+        the trial and its node, not on other trials' answers or scores, and
+        must not change anything.
+
         Parameters
         ----------
 
@@ -1032,6 +1091,12 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
 
     run_async_post_trial = None
     async_post_trial_priority = None
+    async_post_trial_cpu_heavy = None
+
+    @classmethod
+    def _check_async_post_trial_cpu_heavy(cls):
+        """Raise ``TypeError`` if this class runs its own ``async_post_trial`` without :attr:`async_post_trial_cpu_heavy`."""
+        _check_hook_cpu_heavy(cls, Trial, "async_post_trial", "run_async_post_trial")
 
     @classmethod
     def _get_async_post_trial_priority(cls, trial_maker):
@@ -1347,6 +1412,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         self.queue_async_post_trial()
 
     def queue_async_post_trial(self):
+        self._check_async_post_trial_cpu_heavy()
         self.async_post_trial_requested = True
         WorkerAsyncJob(
             self.call_async_post_trial,
@@ -1355,6 +1421,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             trial=self,
             unique=True,
             priority=self._get_async_post_trial_priority(self.trial_maker),
+            cpu_heavy=self.async_post_trial_cpu_heavy,
         ).enqueue()
 
     def on_finalized(self):
@@ -1516,7 +1583,6 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
                 Module(
                     "game",
                     for_loop(
-                        label="rounds",
                         iterate_over=range(3),
                         logic=lambda i: PickTrial.cue(
                             {"numbers": [1, 2, 3, 4, 5], "round": i}, round=i
@@ -1544,8 +1610,10 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
                 f"{cls.__name__}.cue() takes round= as a non-negative integer, "
                 f"got {round!r}."
             )
+        cls._check_async_post_trial_cpu_heavy()
 
         if isinstance(definition, ChainNode):
+            type(definition)._check_async_on_deploy_cpu_heavy()
             if cls.sync_group_type is not None:
                 raise TypeError(
                     f"{cls.__name__} has a sync_group_type, so cue() puts the "
@@ -1697,6 +1765,29 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     @classmethod
     def trial_logic(cls, trial_maker=None):
         time_estimate = cls._get_trial_time_estimate(trial_maker)
+        after_trial = None
+        if trial_maker is not None:
+
+            def show_after_trial(experiment, participant):
+                trial = participant.current_trial
+                if (
+                    participant.failed
+                    or trial.failed
+                    or trial_maker._left_sync_group(participant)
+                ):
+                    return None
+                return call_function_with_context(
+                    trial_maker.show_after_trial,
+                    experiment=experiment,
+                    participant=participant,
+                    trial=trial,
+                )
+
+            after_trial = _AfterTrialPageMaker(
+                show_after_trial, time_estimate=0, label="show_after_trial"
+            )
+            after_trial._after_trial = True
+            after_trial._between_trials = True
 
         return join(
             CodeBlock(cls._log_time_credit_before_trial),
@@ -1712,6 +1803,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             cls._construct_feedback_logic(trial_maker),
             CodeBlock(cls._log_time_credit_after_trial),
             CodeBlock(cls._log_progress_after_trial),
+            after_trial,
         )
 
     @classmethod
@@ -1753,6 +1845,20 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             check_trial = getattr(barrier, "_check_trial", None)
             if check_trial is not None:
                 check_trial(self)
+        if self.presented_at is None:
+            self.presented_at = datetime.datetime.now()
+        if (
+            len(logic) == 1
+            and isinstance(logic[0], Page)
+            and self.trial_maker is not None
+        ):
+            page = logic[0]
+            if self.id is None:
+                db.session.flush([self])
+            page._page_key = self._page_key
+            page.upcoming_pages, page.upcoming_media = self.trial_maker._upcoming(
+                self, page, experiment, participant
+            )
         return logic
 
     @classmethod
@@ -1840,11 +1946,6 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     def _construct_feedback_logic(cls, trial_maker):
         from ..media_upload import _recording_wait_timeout
 
-        if trial_maker:
-            label = trial_maker.with_namespace("feedback")
-        else:
-            label = f"{cls.__name__}__feedback"
-
         feedback_pages = PageMaker(
             lambda experiment, participant: participant.current_trial.show_feedback(
                 experiment=experiment, participant=participant
@@ -1852,10 +1953,9 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             time_estimate=0,
         )
         # Feedback pages' time limits don't count as running out of time.
-        feedback_pages._trial_feedback = True
+        feedback_pages._after_trial = True
 
         return conditional(
-            label=label,
             condition=lambda experiment, participant: (
                 not participant.current_trial._recording_failed
                 and participant.current_trial.failed_reason != INTERRUPTED_BY_RELEASE
@@ -1875,17 +1975,14 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
                     check_interval=1.0,
                 ),
                 conditional(
-                    label=f"{label}__still_valid",
                     condition=lambda participant: (
                         not participant.current_trial._recording_failed
                     ),
                     logic_if_true=feedback_pages,
                     fix_time_credit=False,
-                    log_chosen_branch=False,
                 ),
             ),
             fix_time_credit=False,
-            log_chosen_branch=False,
         )
 
     @property
@@ -2115,7 +2212,8 @@ class TrialMaker(Module):
 
     check_performance_every_trial
         If ``True``, the participant's performance
-        is evaluated after each trial.
+        is evaluated after each trial, or after the trials chosen by
+        :meth:`~psynet.trial.main.TrialMaker.should_check_performance_after`.
 
     fail_trials_on_premature_exit
         Deprecated. Premature exit no longer fails completed trials.
@@ -2172,8 +2270,9 @@ class TrialMaker(Module):
         How often to check for timeouts, in seconds (default = 30).
         Users are invited to override this.
 
-    response_timeout_sec : float
-        How long until a trial's response times out, in seconds (default = 300)
+    response_timeout_sec : float or None
+        How long until a trial's response times out, in seconds (default = 300),
+        or ``None`` for no limit
         (i.e. how long PsyNet will wait for the participant's response to a trial).
         This is a lower bound on the actual timeout
         time, which depends on when the timeout daemon next runs,
@@ -2191,6 +2290,14 @@ class TrialMaker(Module):
 
     introduction
         An optional event or list of elts to execute prior to beginning the trial loop.
+
+    time_estimate_after_trials : float
+        The total time, in seconds, that each participant is expected to spend
+        on the pages from :meth:`~psynet.trial.main.TrialMaker.show_after_trial`,
+        such as breaks (default = 0). It is added once to the experiment's
+        duration estimate, and the progress bar moves on by it when the
+        trial loop ends. The time credit a participant earns still comes
+        from the pages' own ``time_estimate``.
 
     give_end_feedback_passed : bool
         If ``True``, then participants who pass the final performance check
@@ -2314,6 +2421,8 @@ class TrialMaker(Module):
                 f"Please rename compute_bonus to compute_performance_reward in trial maker '{id_}'."
             )
 
+        if trial_class is not None:
+            trial_class._check_async_post_trial_cpu_heavy()
         self.trial_class = trial_class
         self.id = id_
         self.expected_trials_per_participant = expected_trials_per_participant
@@ -2416,6 +2525,8 @@ class TrialMaker(Module):
 
     time_estimate_per_trial = None
 
+    time_estimate_after_trials = 0
+
     introduction = None
 
     def _sync_group_barrier_kwargs(self):
@@ -2436,13 +2547,10 @@ class TrialMaker(Module):
             self._setup_core,
             self._setup_extra,
             conditional(
-                "not_left_before_any_trial",
                 lambda participant: not self._left_before_any_trial(participant),
                 join(self.introduction, self._trial_loop()),
-                log_chosen_branch=False,
             ),
             conditional(
-                "not_left_before_any_trial_wrapup",
                 lambda participant: not self._left_before_any_trial(participant),
                 join(
                     self._wrapup_core,
@@ -2452,7 +2560,6 @@ class TrialMaker(Module):
                         else None
                     ),
                 ),
-                log_chosen_branch=False,
             ),
         )
 
@@ -2823,22 +2930,56 @@ class TrialMaker(Module):
         ]
 
     def check_old_trials(self):
+        if self.response_timeout_sec is None:
+            return
         time_threshold = datetime.datetime.now() - datetime.timedelta(
             seconds=self.response_timeout_sec
         )
-        trials_to_fail = (
-            self.trial_class.query.filter_by(complete=False, failed=False)
-            .filter(self.trial_class.creation_time < time_threshold)
-            .order_by(self.trial_class.id)
+        # Trials prepared in advance wait unseen until their turn.
+        started = (
+            self.trial_class.presented_at
+            if self.prepare_trials_in_advance
+            else self.trial_class.creation_time
+        )
+        open_trials = self.trial_class.query.filter_by(
+            complete=False, failed=False
+        ).filter(
+            # Custom prepare_trial code can create trials without a trial maker.
+            or_(
+                self.trial_class.trial_maker_id == self.id,
+                self.trial_class.trial_maker_id.is_(None),
+            )
+        )
+
+        def lock(query):
             # A locked trial belongs to an in-flight request that may complete
             # it; the next check retries it if not.
-            .with_for_update(of=self.trial_class, skip_locked=True)
-            .populate_existing()
-            .all()
+            return (
+                query.order_by(self.trial_class.id)
+                .with_for_update(of=self.trial_class, skip_locked=True)
+                .populate_existing()
+                .all()
+            )
+
+        timed_out = lock(open_trials.filter(started < time_threshold))
+        not_presented = []
+        if self.prepare_trials_in_advance and timed_out:
+            # These participants have stopped, and their trials waiting their
+            # turn would otherwise keep counting towards their nodes.
+            participant_ids = {trial.participant_id for trial in timed_out}
+            not_presented = lock(
+                open_trials.filter(
+                    self.trial_class.presented_at.is_(None),
+                    self.trial_class.participant_id.in_(participant_ids),
+                )
+            )
+        logger.info(
+            "Found %i old trial(s) to fail.", len(timed_out) + len(not_presented)
         )
-        logger.info("Found %i old trial(s) to fail.", len(trials_to_fail))
-        for trial in trials_to_fail:
+        for trial in timed_out:
             trial.fail(reason="response_timeout")
+        for trial in not_presented:
+            trial.fail(reason="not_presented")
 
     def init_participant(self, experiment, participant):
         """
@@ -2952,6 +3093,59 @@ class TrialMaker(Module):
             corresponding to the current participant.
         """
 
+    def show_after_trial(self, experiment, participant, trial):
+        """
+        Return pages to show after ``trial``, such as a break, or ``None``.
+
+        The pages run once the trial is finalized and its feedback shown, and
+        before the next trial is prepared, so they don't affect either trial;
+        recordings made on them belong to the participant. They are skipped
+        after a failed trial. PsyNet can't tell yet whether another trial
+        follows, so check ``trial.position`` to avoid a break after the last
+        trial. Give each page a ``time_estimate``, and set
+        :attr:`time_estimate_after_trials` to the total time the pages are
+        expected to take, so that the duration estimate includes them. Like
+        :meth:`~psynet.trial.main.Trial.show_trial`, the method may take any
+        subset of its parameters.
+
+        Parameters
+        ----------
+
+        experiment
+            An instantiation of :class:`psynet.experiment.Experiment`,
+            corresponding to the current experiment.
+
+        participant
+            An instantiation of :class:`psynet.participant.Participant`,
+            corresponding to the current participant.
+
+        trial
+            The :class:`~psynet.trial.main.Trial` that just finished, or one
+            that hasn't been answered yet (see below).
+
+        Returns
+        -------
+
+        Timeline logic, such as a page or a list of pages, or ``None``.
+        A trial maker that prepares its trials in advance also calls this
+        method for the current and upcoming trials before they are answered,
+        to find where the next trials stop being predictable. It must then
+        not change anything, nor rely on ``trial.answer`` or ``trial.score``,
+        which are still ``None``.
+        """
+        return None
+
+    prepare_trials_in_advance = False
+
+    def _upcoming(self, trial, page, experiment, participant):
+        """Return what is known about the pages of the trials after ``trial``.
+
+        Returns the pages of the trials that the browser can show in advance
+        and the URLs of the next trials' files by media type; each is ``None``
+        if unknown.
+        """
+        return None, None
+
     def finalize_trial(self, answer, trial, experiment, participant):
         """
         This function is run after the participant completes the trial.
@@ -2978,6 +3172,54 @@ class TrialMaker(Module):
             corresponding to the current participant.
         """
         participant.module_state.n_completed_trials += 1
+
+    def should_check_performance_after(self, experiment, participant, trial):
+        """
+        Whether to check the participant's performance after ``trial``.
+
+        Only used with ``check_performance_every_trial=True``. Override it to
+        check less often, for example only at the end of each block. With
+        ``prepare_trials_in_advance=True``, the browser can then show the
+        next trial before the server has the answers to the trials that
+        aren't checked. The browser asks before ``trial`` is answered, so
+        decide from what is fixed when the trial is created, such as its
+        ``position``, ``block`` or ``definition``, not from answers or the
+        participant's progress, and don't change anything. Like
+        :meth:`show_after_trial`, the method may take any subset of its
+        parameters.
+
+        Parameters
+        ----------
+
+        experiment
+            An instantiation of :class:`psynet.experiment.Experiment`,
+            corresponding to the current experiment.
+
+        participant
+            An instantiation of :class:`psynet.participant.Participant`,
+            corresponding to the current participant.
+
+        trial
+            The trial that the participant has just finished, or, with
+            ``prepare_trials_in_advance=True``, one that hasn't been answered
+            yet.
+
+        Returns
+        -------
+
+        bool
+            ``True`` by default.
+        """
+        return True
+
+    def _checks_performance_after(self, experiment, participant, trial):
+        """Whether the participant's performance is checked after ``trial``."""
+        return self.check_performance_every_trial and call_function_with_context(
+            self.should_check_performance_after,
+            experiment=experiment,
+            participant=participant,
+            trial=trial,
+        )
 
     def performance_check(self, experiment, participant, participant_trials):
         """
@@ -3058,7 +3300,11 @@ class TrialMaker(Module):
         assert type in ["trial", "end"]
 
         def eval_checks(experiment, participant):
-            participant_trials = self.get_participant_trials(participant)
+            if type == "trial" and not self._checks_performance_after(
+                experiment, participant, participant.current_trial
+            ):
+                return True
+            participant_trials = self._trials_to_check(participant)
             results = self.performance_check(
                 experiment=experiment,
                 participant=participant,
@@ -3076,14 +3322,12 @@ class TrialMaker(Module):
             return results["passed"]
 
         logic = switch(
-            "performance_check",
             function=eval_checks,
             branches={
                 True: [] if type == "trial" else self._get_end_feedback_passed_logic(),
                 False: self.check_fail_logic(),
             },
             fix_time_credit=False,
-            log_chosen_branch=False,
         )
 
         if type == "end" and self.end_performance_check_waits:
@@ -3128,6 +3372,10 @@ class TrialMaker(Module):
             .all()
         )
         return [record[0] for record in records]
+
+    def _trials_to_check(self, participant):
+        """The participant's trials that :meth:`performance_check` receives."""
+        return self.get_participant_trials(participant)
 
     def get_participant_trials(self, participant):
         """
@@ -3243,7 +3491,6 @@ class TrialMaker(Module):
             CodeBlock(lambda participant: participant.select_module(self.id)),
             self._wait_for_trial(),
             conditional(
-                "is_trial_available",
                 # A release can end the wait for a trial while the status is "wait".
                 condition=lambda participant: participant.trial_status == "available",
                 logic_if_true=self.trial_class.trial_logic(trial_maker=self),
@@ -3251,7 +3498,6 @@ class TrialMaker(Module):
                     lambda: logger.debug("No trial found, skipping")
                 ),
                 fix_time_credit=False,
-                log_chosen_branch=False,
             ),
         )
 
@@ -3259,7 +3505,6 @@ class TrialMaker(Module):
         return join(
             self._wait_for_trial(),
             while_loop(
-                self.with_namespace("trial_loop"),
                 condition=lambda participant: participant.trial_status != "exit",
                 logic=join(
                     self.trial_class.trial_logic(trial_maker=self),
@@ -3272,7 +3517,11 @@ class TrialMaker(Module):
                 ),
                 expected_repetitions=self.expected_trials_per_participant,
                 fix_time_credit=False,
+                label=self.with_namespace("trial_loop"),
             ),
+            # The show_after_trial pages don't move the progress bar, as
+            # PsyNet can't tell how often they appear.
+            with_fixed_progress([], self.time_estimate_after_trials),
         )
 
     def _wait_for_trial(self):
@@ -3291,7 +3540,6 @@ class TrialMaker(Module):
         return join(
             try_to_prepare_trial(),
             while_loop(
-                "Waiting for trial",
                 lambda participant: participant.trial_status == "wait",
                 logic=join(
                     # Keep an explicit page wait so each iteration reruns
@@ -3308,6 +3556,7 @@ class TrialMaker(Module):
                     participant.id
                 ),
                 fix_time_credit=False,
+                label="Waiting for trial",
             ),
         )
 
@@ -3486,7 +3735,8 @@ class NetworkTrialMaker(TrialMaker):
 
     check_performance_every_trial
         If ``True``, the participant's performance
-        is evaluated after each trial.
+        is evaluated after each trial, or after the trials chosen by
+        :meth:`~psynet.trial.main.TrialMaker.should_check_performance_after`.
 
     fail_trials_on_premature_exit
         See :class:`~psynet.trial.main.TrialMaker`.
@@ -3588,8 +3838,9 @@ class NetworkTrialMaker(TrialMaker):
         How often to check for trials that have timed out, in seconds (default = 30).
         Users are invited to override this.
 
-    response_timeout_sec : float
-        How long until a trial's response times out, in seconds (default = 300)
+    response_timeout_sec : float or None
+        How long until a trial's response times out, in seconds (default = 300),
+        or ``None`` for no limit
         (i.e. how long PsyNet will wait for the participant's response to a trial).
         This is a lower bound on the actual timeout
         time, which depends on when the timeout daemon next runs,
@@ -3702,6 +3953,8 @@ class NetworkTrialMaker(TrialMaker):
             sync_group_newcomer_max_wait=sync_group_newcomer_max_wait,
             n_participants_completion=n_participants_completion,
         )
+        if network_class is not None:
+            network_class._check_async_post_grow_network_cpu_heavy()
         self.network_class = network_class
         self.wait_for_networks = wait_for_networks
 
@@ -4027,6 +4280,7 @@ class NetworkTrialMaker(TrialMaker):
             self.queue_async_post_grow_network(network)
 
     def queue_async_post_grow_network(self, network):
+        network._check_async_post_grow_network_cpu_heavy()
         WorkerAsyncJob(
             network.call_async_post_grow_network,
             label="post_grow_network",
@@ -4034,6 +4288,7 @@ class NetworkTrialMaker(TrialMaker):
             network=network,
             # Participants may wait for the network's next node.
             priority="high",
+            cpu_heavy=network.async_post_grow_network_cpu_heavy,
         ).enqueue()
 
     @property
@@ -4218,6 +4473,13 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
     run_async_post_grow_network : bool
         Set this to ``True`` if you want the :meth:`~psynet.trial.main.TrialNetwork.async_post_grow_network`
         method to run after the network is grown.
+
+    async_post_grow_network_cpu_heavy : bool or None
+        Whether :meth:`~psynet.trial.main.TrialNetwork.async_post_grow_network`
+        computes for long; see the ``cpu_heavy`` parameter of
+        :class:`~psynet.async_job.WorkerAsyncJob`. A network class that
+        defines ``async_post_grow_network`` must set it to ``True`` or
+        ``False``, or creating its trial maker fails.
     """
 
     def __repr__(self):
@@ -4375,6 +4637,17 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
         self.async_post_grow_network_failed = False
 
     run_async_post_grow_network = None
+    async_post_grow_network_cpu_heavy = None
+
+    @classmethod
+    def _check_async_post_grow_network_cpu_heavy(cls):
+        """Raise ``TypeError`` if this class defines ``async_post_grow_network`` without :attr:`async_post_grow_network_cpu_heavy`."""
+        _check_hook_cpu_heavy(
+            cls,
+            TrialNetwork,
+            "async_post_grow_network",
+            "run_async_post_grow_network",
+        )
 
     def async_post_grow_network(self):
         """
@@ -4542,6 +4815,7 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
         self.on_deploy_complete = True
 
     def queue_async_on_deploy(self):
+        self._check_async_on_deploy_cpu_heavy()
         WorkerAsyncJob(
             function=self.call_async_on_deploy,
             node=self,
@@ -4549,6 +4823,7 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
             unique=True,
             # Participants may wait for this node to be deployed.
             priority="high",
+            cpu_heavy=self.async_on_deploy_cpu_heavy,
         ).enqueue()
         self.async_on_deploy_requested = True
 
@@ -4560,6 +4835,18 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
             db.session.commit()
             raise
         self.async_on_deploy_complete = True
+
+    #: Whether :meth:`async_on_deploy` computes for long, such as when it
+    #: synthesizes media; see the ``cpu_heavy`` parameter of
+    #: :class:`~psynet.async_job.WorkerAsyncJob`. A node class that defines
+    #: ``async_on_deploy`` must set it to ``True`` or ``False``, or creating
+    #: its trial maker fails.
+    async_on_deploy_cpu_heavy = None
+
+    @classmethod
+    def _check_async_on_deploy_cpu_heavy(cls):
+        """Raise ``TypeError`` if this class defines ``async_on_deploy`` without :attr:`async_on_deploy_cpu_heavy`."""
+        _check_hook_cpu_heavy(cls, TrialNode, "async_on_deploy")
 
     def async_on_deploy(self):
         """

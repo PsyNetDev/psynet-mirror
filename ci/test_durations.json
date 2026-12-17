@@ -265,7 +265,6 @@
  "tests/isolated/test_public_api_compatibility.py": 5.0,
  "tests/isolated/test_public_tunnel_skill.py": 10.1,
  "tests/isolated/test_pytest_bot.py": 4.7,
- "tests/isolated/test_random.py": 4.2,
  "tests/isolated/test_recode_wav.py": 5.1,
  "tests/isolated/test_recruiters.py": 5.2,
  "tests/isolated/test_redis_var_store.py": 28.3,

@@ -139,14 +139,98 @@ still repeat any work the function does. If that work is expensive, do it once
 in a code block, store the result in ``participant.var``, and have the page
 maker only read it.
 
+.. _showing_the_next_page_without_waiting:
+
+Showing the next page without waiting
+-------------------------------------
+
+Because a page outside a page maker shows every participant the same thing,
+PsyNet can render the next page in advance. When a page comes straight after
+the current one, the browser receives it with the current page. Once the
+participant clicks Next, the browser shows it at once and sends the answer to
+the server in the background. This needs ``inplace_timeline_transitions``,
+which is on by default.
+
+The browser waits for the server as usual when:
+
+* anything other than a page comes next, such as a code block, a condition, a
+  loop, a page maker, or the start or end of a module;
+* the server may turn down the current page's answer, as it does for pages
+  with a ``validate`` function and, by default, for
+  :class:`~psynet.modular_page.RadioButtonControl`,
+  :class:`~psynet.modular_page.CheckboxControl`,
+  :class:`~psynet.modular_page.DropdownControl` and
+  :class:`~psynet.modular_page.NumberControl`, which ask for a missing answer;
+* the current page overrides ``on_complete``, which may change what comes
+  next, as :class:`~psynet.page.WaitPage` does;
+* either page has a ``time_limit``, background recording, a ``session_id`` or
+  a full page reload;
+* the next page isn't built from components that allow it, such as an
+  :class:`~psynet.page.InfoPage`, a :class:`~psynet.page.JSPage` or a
+  :class:`~psynet.modular_page.ModularPage` whose prompt and control set
+  ``can_swap_in_advance = True`` (see
+  :ref:`the trial maker guide <prepared_trials_swapped_in>` for the built-in
+  ones);
+* the next page is a chat page, or one of its prompts or controls adds
+  ``page_config`` that depends on the participant;
+* the next page overrides ``consume`` or uses ``delegated_render``;
+* the answer includes a recording or another file to upload.
+
+PsyNet logs, once for each page, why the browser waits for it. These
+messages are at DEBUG level, so see :ref:`detailed_log_messages` to show
+them.
+
+If a page shows something that the previous answer changes, for example from
+``participant.var`` in a custom template, pass ``render_in_advance=False``:
+
+.. code-block:: python
+
+    Page(..., render_in_advance=False)
+
+While an answer is still being sent, the browser asks the participant before
+the page reloads or closes.
+
+.. _going_back_to_the_previous_page:
+
+Going back to the previous page
+-------------------------------
+
+For the same reason, a participant can go back to the page before the
+current one, for example to reread instructions. Such pages show a Back
+button just left of Next, which stays where it was. The browser already has
+the earlier page, so it appears at once. Going back returns the time
+credit and progress to what they were before the earlier page was answered. Like any page, the earlier page
+stores a new response, without an answer, each time the participant reaches
+it, so its responses appear once for each visit. The `back_button demo
+<https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/back_button>`__
+shows a run of instruction pages with Back buttons.
+
+A page shows a Back button only when it and the page before it both have a
+Next button, so that the participant can move on again, and are both :class:`~psynet.modular_page.ModularPage` pages
+directly next to each other in the timeline, which the browser could show
+without waiting for the server as described above. The earlier page must
+collect no answer, like :class:`~psynet.page.InfoPage`, so going back never
+changes an answer. It must also not override ``on_complete``, and the pages
+must not be inside a module that collects its answers or among the pages a
+barrier shows while participants wait. So questions, trial
+pages, and the first page after a code block, a condition or the start of a
+module, can't be gone back to. Pages whose controls answer on click, such
+as :class:`~psynet.modular_page.PushButtonControl`, have no Back button.
+
+A page that the next page can go back to shows Back disabled, so it doesn't
+appear from nowhere on the next page. Other pages have none.
+
+To hide the Back button on a page, pass ``show_back_button=False``:
+
+.. code-block:: python
+
+    InfoPage("Please read this page carefully.", time_estimate=5, show_back_button=False)
+
 Branching and repetition
 ------------------------
 
-Each construct takes a label. Give each one a distinct, descriptive label;
-nested loops must use different labels.
-
-:func:`~psynet.timeline.switch` takes a label, a function returning a key,
-and a dictionary mapping keys to logic. Here the key is the answer to the
+:func:`~psynet.timeline.switch` takes a function returning a key and a
+dictionary mapping keys to logic. Here the key is the answer to the
 preceding page:
 
 .. literalinclude:: ../../demos/features/timeline/experiment.py
@@ -154,17 +238,22 @@ preceding page:
    :end-before: while_loop(
    :dedent: 8
 
-:func:`~psynet.timeline.while_loop` takes a label, a ``condition`` and
+:func:`~psynet.timeline.while_loop` takes a ``condition`` and
 ``logic``, plus ``expected_repetitions`` for time estimation. By default
 (``fix_time_credit=True``), every participant gets time credit for
 ``expected_repetitions`` iterations, however many they actually do.
 ``max_loop_time`` limits the time in the loop in seconds; participants who
 reach it while the condition still holds are sent to the unsuccessful end
-unless ``fail_on_timeout=False``. ``extend_while`` is checked at the start of
-each pass through the loop; whenever it returns ``True``, the
-``max_loop_time`` clock restarts from zero, for example while a
+unless ``fail_on_timeout=False``. These participants get the failure tag
+``while_loop:<label>``. Without ``label=...`` the label is the condition's
+function name, or for a lambda its file and line (for example
+``lambda@experiment.py:42``), which changes when lines above the loop are
+edited; pass ``label=`` if an analysis reads the tag. ``extend_while`` is
+checked at the start of each pass through the loop; whenever it returns
+``True``, the ``max_loop_time`` clock restarts from zero, for example while a
 participant's recording is still uploading.
-:func:`~psynet.timeline.conditional` takes a label, a ``condition``, and
+
+:func:`~psynet.timeline.conditional` takes a ``condition``,
 ``logic_if_true`` and ``logic_if_false``. This loop repeats until the random
 score is above 5, with feedback that depends on the score:
 
@@ -173,7 +262,7 @@ score is above 5, with feedback that depends on the score:
    :end-before: ModularPage(
    :dedent: 8
 
-:func:`~psynet.timeline.for_loop` takes keyword arguments only: ``label``,
+:func:`~psynet.timeline.for_loop` takes keyword arguments only:
 ``iterate_over``, a function returning the list for this participant, and
 ``logic``, a function from one item to timeline logic. It needs
 ``time_estimate_per_iteration`` when ``logic`` is a function, and
@@ -201,13 +290,12 @@ follow with a ``conditional``:
 
     join(
         for_loop(
-            label="rounds",
             iterate_over=lambda: range(5),
             logic=lambda n: join(choice_page(n), outcome_page(n)),
             time_estimate_per_iteration=20,
             stop_if=left_pair,
         ),
-        conditional("explain", left_pair, InfoPage("Your partner left.")),
+        conditional(left_pair, InfoPage("Your partner left.")),
     )
 
 Organizing a long timeline
@@ -252,7 +340,6 @@ conditional:
 .. code-block:: python
 
     conditional(
-        "screening_result",
         condition=lambda participant: participant.var.passed_screening,
         logic_if_true=main_task,
         logic_if_false=UnsuccessfulEndPage(failure_tags=["screening"]),
@@ -265,8 +352,10 @@ See :class:`~psynet.end.SuccessfulEndLogic` and
 :class:`~psynet.end.UnsuccessfulEndLogic`.
 
 When PsyNet ends a multiplayer session itself (a participant waited too long
-at a barrier, was too slow to reach the next one, or their group became too
-small), the unsuccessful end page says why, for example "We waited too long
+at a barrier, was too slow to reach the next one, their group became too
+small, or they didn't open or left a live game whose
+:class:`~psynet.live_game.PlayLiveGame` step has ``absent_action="fail"``),
+the unsuccessful end page says why, for example "We waited too long
 for other participants, so we ended your session." Other endings, such as
 failing a prescreen, get no such line. To explain your own reasons, pass a
 function of the participant that returns a line, or ``None`` to keep
@@ -299,6 +388,8 @@ in 3 s." and counts down:
 
 The rejected-consent page has no Finish button, so
 :class:`~psynet.end.RejectedConsentLogic` does not take ``time_limit``.
+
+.. _time_limits:
 
 Time limits
 -----------
@@ -334,7 +425,9 @@ the page's content, for example
 Answers given because of the time limit skip validation, and their
 :attr:`~psynet.timeline.Response.time_limit_reached` is ``True``. A later page
 maker or code block can check the previous page with
-``participant.response.time_limit_reached``.
+``participant.response.time_limit_reached``. To cover this in bot tests, give
+the page's bots the response ``BotResponse(time_limit_reached=True)`` (see
+:doc:`/test/backend`).
 
 In a group experiment, a time limit covers only its page. A following
 :class:`~psynet.sync.GroupBarrier` with ``late_after`` counts the late limit

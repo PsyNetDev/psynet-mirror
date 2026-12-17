@@ -74,6 +74,7 @@ class RecordTrial:
     analysis = claim_var("analysis")
 
     run_async_post_trial = True
+    async_post_trial_cpu_heavy = True
 
     @property
     def recording(self):
@@ -150,7 +151,8 @@ class RecordTrial:
                     "no_plot_generated" in self.analysis
                     and self.analysis["no_plot_generated"]
                 ):
-                    self.upload_plot(temp_plot.name, async_=True)
+                    # A CPU worker can exit before a nested upload thread finishes.
+                    self.upload_plot(temp_plot.name, async_=False)
                 else:
                     os.remove(temp_plot.name)
                 try:
@@ -223,6 +225,7 @@ class MediaImitationChainNode(ImitationChainNode):
     """
 
     media_extension = None
+    async_on_deploy_cpu_heavy = True
 
     def synthesize_target(self, output_file):
         """

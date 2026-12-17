@@ -168,8 +168,12 @@ General
 
 ``dallinger_develop_directory`` *str* |dlgr-icon|
     The directory on your computer to be used to hold files and symlinks
-    when running ``dallinger develop``. Defaults to ``~/dallinger_develop``
-    (a folder named ``dallinger_develop`` inside your home directory).
+    when running ``psynet debug local``. PsyNet experiments default to
+    ``/tmp/psynet_develop/dallinger_develop``, and each ``--isolated`` server
+    uses ``dallinger_develop`` inside a new private folder
+    ``/tmp/psynet_develop_<port>_<random>``. Keep it inside a folder
+    that holds nothing else, because the auto-reloader watches every Python
+    file under its parent folder.
 
 ``dashboard_password`` *str* |dlgr-icon| |sensitive-icon|
     An optional password for accessing the Dallinger Dashboard interface. If not
@@ -205,14 +209,14 @@ General
         This feature may be revised in the future.
 
 ``legacy_js_var_globals`` *str* |psynet-icon|
-    Controls deprecated access to page ``js_vars`` through matching ``window``
+    Controls deprecated access to the page's ``page_config`` through matching ``window``
     properties. ``warn`` preserves access and reports each key once in the
     browser console, ``error`` raises an informative ``ReferenceError``, and
     ``off`` installs no compatibility properties. Accessors are never
     installed for names that already exist on ``window`` (for example
     ``name``, ``status``, ``event``, ``history``); those page values remain
-    available on ``psynet.var``, and page construction warns for common
-    collisions. New code should read ``psynet.var`` directly. Default:
+    available on ``psynet.pageConfig``, and page construction warns for common
+    collisions. New code should read ``psynet.pageConfig`` directly. Default:
     ``warn``.
 
 ``logfile`` *str* |dlgr-icon|
@@ -983,10 +987,16 @@ Web server
 
 ``worker_greenlets_per_process`` *int* |dlgr-icon|
     Number of jobs each worker process runs at once. Jobs only overlap
-    while they wait on I/O; CPU-bound jobs run one at a time per process,
-    so set this to ``1`` for CPU-heavy async jobs and raise
-    ``worker_processes`` (or ``num_dynos_worker`` on Heroku) instead.
-    Default: ``20``.
+    while they wait on I/O, so a CPU-heavy job stalls the other jobs in its
+    process; such jobs run in CPU workers instead (see
+    ``cpu_processes_per_worker``). Default: ``20``.
+
+``cpu_processes_per_worker`` *int* |dlgr-icon|
+    Number of CPU workers that each worker process starts beside it. They
+    run the async jobs declared CPU-heavy, such as recording analyses, one at
+    a time (see :ref:`async_job_cpu_heavy`). With ``0``, those jobs run in
+    the worker processes with the others.
+    Default in PsyNet: ``1``.
 
 Dallinger still accepts ``worker_multiplier`` and ``docker_worker_cpu_shares``
 but deprecates them: set ``web_processes`` to a number instead of

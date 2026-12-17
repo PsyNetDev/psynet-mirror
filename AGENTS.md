@@ -184,6 +184,22 @@ GET https://gitlab.com/api/v4/projects/<project_id>/jobs/<job_id>/trace
 
 This is the preferred approach for agents when verifying CI status or logs.
 
+CI minutes are limited. A merge request targeting `master` runs the full
+pipeline on every push, so push work in progress with
+`git push -o ci.skip`, which starts no pipeline, and rely on local tests
+until the branch is ready. Opening the merge request still starts one, so
+cancel it (`POST .../pipelines/<pipeline_id>/cancel`) unless you want that
+run. Once before asking for review or merging, start a merge request
+pipeline:
+
+```http
+POST https://gitlab.com/api/v4/projects/PsyNetDev%2FPsyNet/merge_requests/<iid>/pipelines
+```
+
+A plain `git push` starts nothing when the head was already pushed with
+`ci.skip`, and a branch pipeline skips the merge-request-only jobs, such
+as `changelog_check`, that merging requires.
+
 Merge requests stacked on another branch (target branch neither `master` nor
 a `release-` branch) run only the fast checks; the pytest, Playwright, `docs`
 and `asv_regression` jobs wait as manual jobs. Start them when a full run is
@@ -229,6 +245,7 @@ When adding or updating Playwright E2E tests, follow these rules to reduce CI fl
 
 7. **Centralize shared navigation logic in harness helpers**:
    - Reuse `psynetHarness` helpers for gateway-page clearing, next-button waits, and prompt advancement.
+   - Optional prompts such as “Turn on sound” can disappear between `isVisible()` and `click()`. Give the click a short timeout within the remaining deadline, then recheck page readiness if it times out.
    - Add new shared helpers when a robust pattern appears in multiple specs.
 
 8. **When fixing flakes, update both test comments and docs**:

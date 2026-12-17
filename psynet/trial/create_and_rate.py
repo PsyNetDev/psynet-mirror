@@ -459,6 +459,7 @@ class CreateAndRateTrialMakerMixin(object):
         self.assert_is_positive_integer(n_creators)
         self.assert_is_positive_integer(n_raters)
         self.assert_correct_inheritance_elements()
+        rater_class._check_async_post_trial_cpu_heavy()
 
         if self.include_previous_iteration:
             error_msg = (

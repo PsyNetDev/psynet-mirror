@@ -21,19 +21,22 @@ psynet test local
 ```
 
 When the bots finish, the log shows one row per place the job runs, async
-job label and priority, for jobs that finished:
+job label, priority and `cpu_heavy` setting, for jobs that finished:
 
 ```text
-Async job CPU time (CPU-heavy: mean CPU >= 50% of mean wall time):
-  Runs in  Label           Priority  Count  Mean CPU (s)  Max CPU (s)  Mean wall (s)  CPU-heavy
-  worker   AsyncCodeBlock  high          2         0.027        0.052          0.085         no
+Async job CPU time (Measured CPU-heavy: mean CPU >= 50% of mean wall time):
+  Runs in  Label           Priority  Count  Mean CPU (s)  Max CPU (s)  Mean wall (s)  cpu_heavy  Measured CPU-heavy
+  worker   AsyncCodeBlock  high          2         0.027        0.052          0.085  False      no
 ```
 
 `Runs in` is `worker` for `WorkerAsyncJob` jobs, which run in worker
 processes, and `web` for `LocalAsyncJob` jobs, such as asset deposits. These
 run in a thread of the process that enqueued them, which is usually the web
 process; one enqueued from a worker job runs in that worker. Local jobs skip
-the worker queues, so their priority is `-`.
+the worker queues, so their priority and `cpu_heavy` are `-`. The last two
+columns put each worker job's `cpu_heavy` setting next to the measurement; a
+row that ends with `<- Warning` or `<- Note` contradicts its setting, and the
+matching message follows the table.
 
 If the log says `No async jobs finished.` and the experiment doesn't use async
 jobs, it puts no load on the workers; go straight to the performance test. If
@@ -46,26 +49,42 @@ For per-job values, export the data (`psynet export local`) and read the
 ## Interpret the numbers
 
 A **CPU-heavy** job, such as audio analysis or model fitting, keeps a CPU core
-busy while it runs. A worker process uses one core, so CPU-heavy `worker`
-jobs queue behind each other unless there are more worker processes. Set the
-number of worker processes with `worker_processes` in `config.txt`, and for
-CPU-heavy jobs set `worker_greenlets_per_process = 1`; on an SSH deployment
-each worker process is a separate worker container. Before a performance
-test, make a first estimate of `worker_processes`, aiming for workers 70%
-busy. The performance test summary uses the same formula when the workers
-were busy the whole time:
+busy while it runs, and would stall the other jobs of a worker process, which
+runs up to `worker_greenlets_per_process` jobs at once. Every job declares
+whether it is CPU-heavy (`cpu_heavy=` on `WorkerAsyncJob` and `AsyncCodeBlock`,
+`async_post_trial_cpu_heavy` on a trial class that defines `async_post_trial`,
+and likewise `async_post_grow_network_cpu_heavy` and `async_on_deploy_cpu_heavy`;
+recording trials declare `True`), and CPU-heavy jobs run in CPU workers. Each
+worker process starts `cpu_processes_per_worker` of them (default 1), which run
+one job at a time, so CPU-heavy jobs queue behind each other unless there are
+more worker processes. Set the number of worker processes with
+`worker_processes` in `config.txt`; on an SSH deployment each worker process is
+a separate worker container, with its CPU workers. If the log warns that a job
+declared `cpu_heavy=False` looks CPU-heavy, check what the job does and fix the
+declaration. Before a performance
+test, make a first estimate of `worker_processes`, aiming for the CPU workers
+70% busy. The performance test summary uses the same formula when the CPU
+workers were busy the whole time:
 
 ```text
-worker seconds per participant = sum of (Count × Mean wall) over worker rows / number of bots
-worker_processes               = participants at once × worker seconds per participant / (session seconds × 0.7)
+CPU-worker seconds per participant = sum of (Count × Mean wall) over worker rows with cpu_heavy True / number of bots
+worker_processes                   = participants at once × CPU-worker seconds per participant / (session seconds × 0.7 × cpu_processes_per_worker)
 ```
 
-For example, 2 bots that ran 6 `analyse_audio` worker jobs averaging 1.5
-seconds need 4.5 worker seconds per participant. With 100 participants at
-once in a 10-minute session, 100 × 4.5 / (600 × 0.7) = 1.1, so start with
-`worker_processes = 2`, on a server with a core for each worker plus two for
-the web server and database. Use Mean wall rather than Mean CPU: a worker
-running one job at a time is busy for the job's whole run time.
+Count only the worker rows whose `cpu_heavy` column says `True`: CPU workers
+run one of them at a time, so each is busy for the job's whole run time, which is why the
+formula uses Mean wall rather than Mean CPU. The other worker jobs mostly wait
+and share a worker process's greenlets; the performance test sizes them
+separately and recommends whichever needs more processes, which is rarely
+them. With `cpu_processes_per_worker = 0`, CPU-heavy jobs share the worker
+processes instead, so sum over all worker rows and drop that factor.
+
+For example, 2 bots that ran 6 `analyse_audio` jobs declared CPU-heavy,
+averaging 1.5 seconds, need 4.5 CPU-worker seconds per participant. With 100
+participants at once in a 10-minute session and one CPU worker per process,
+100 × 4.5 / (600 × 0.7) = 1.1, so start with `worker_processes = 2`, on a
+server with a core for each CPU worker, plus two for the web server and
+database; the worker processes mostly wait.
 
 Do not count `web` rows toward `worker_processes`: more workers do not help
 them. A CPU-heavy `web` row competes with page requests in the web process,
@@ -76,11 +95,12 @@ An **I/O-bound** job, such as an API call or an upload, mostly waits, so more
 cores do not help it.
 
 **Priority** says whether a participant waits for a worker job (`high`) or
-not (`low`); workers start `high` jobs first. A long CPU-heavy `low` job, such
-as analysing every main tapping trial, still occupies a worker until it
-finishes, so size the workers so that `high` jobs, such as calibration or
-feedback analyses, find a free one at peak. If a label has the wrong
-priority, override it as described in `reference/api/async_job`.
+not (`low`); worker processes and CPU workers both start `high` jobs first.
+Neither interrupts a running job, so a burst of long `low` analyses, such as
+analysing every main tapping trial, can still keep every CPU worker busy when a
+`high` one, such as a calibration or feedback analysis, arrives. Size the CPU
+workers (through `worker_processes`) so that one is usually free at peak. If a label has the wrong priority, override it as described in
+`reference/api/async_job`.
 
 While a job waits on I/O, its process runs other work, and `cpu_time` counts
 that too: other jobs in a worker, and page requests in the web process. With a

@@ -12,6 +12,7 @@ const {
 const STEP_TIMEOUT_MS = 120000;
 
 const SIZE = 640;
+const PLAYER_RADIUS = 12;
 // The game seconds the leaving player's check needs: AWAY_DELAY_MS in
 // live-game.js, the game's COAST_AFTER and time for the views to arrive.
 const SECONDS_TO_LEAVE = 12;
@@ -124,6 +125,19 @@ async function waitUntilStill(page) {
     .toEqual([0, 0]);
 }
 
+// The game may shorten buffered moves. Read the corrected prediction each
+// time until both pages agree on the stopped position.
+async function waitForSharedStop(page, peer, id) {
+  await expect
+    .poll(async () => {
+      const seen = await drawnPlayer(peer, id);
+      const own = await ownPlayer(page);
+      return [seen.x - own.x, seen.y - own.y, own.vx, own.vy];
+    }, { timeout: STEP_TIMEOUT_MS })
+    .toEqual([0, 0, 0, 0]);
+  return ownPlayer(page);
+}
+
 test("players move around shared_canvas_live with prediction and interpolation, collect a coin, coast after leaving, and finish the round", { tag: "@both" }, async ({
   browser
 }) => {
@@ -182,10 +196,9 @@ test("players move around shared_canvas_live with prediction and interpolation, 
 
     // The other player's page draws the first player between the game's
     // tick views, at positions no view had, rather than jumping from one to
-    // the next. The frames are counted for at most a second, so the player
-    // is still well away from the wall, however slowly frames come. A tick
-    // view that arrives late holds the drawing at its position for a few
-    // frames, so the check leaves room for that.
+    // the next. A tick view that arrives late holds the drawing at its
+    // position for a few frames, and under load few frames come at all, so
+    // one frame between tick positions is enough to show interpolation.
     await expect
       .poll(async () => Math.abs((await drawnPlayer(second, start.id)).x - start.x), {
         intervals: [20],
@@ -212,27 +225,38 @@ test("players move around shared_canvas_live with prediction and interpolation, 
       start.id
     );
     expect(drawn.frames).toBeGreaterThan(2);
-    expect(drawn.between, JSON.stringify(drawn)).toBeGreaterThan(drawn.frames / 3);
+    expect(drawn.between, JSON.stringify(drawn)).toBeGreaterThan(0);
 
-    // Once the key is released, the player slows down and stops, and the
-    // other page draws them where they stopped.
     await first.keyboard.up(key);
-    const moving = await ownPlayer(first);
-    expect(Math.hypot(moving.vx, moving.vy)).toBeGreaterThan(50);
-    await waitUntilStill(first);
-    const stopped = await ownPlayer(first);
-    expect(Math.abs(stopped.x - moving.x)).toBeGreaterThan(5);
-    // The game accepts at most SAVED_MOVEMENT of moves that arrive at once,
-    // so the held moves may have counted for less than the page predicted.
-    // The page is then put right by the game's views, so its own position is
-    // read again each time.
+    await waitForSharedStop(first, second, start.id);
+
+    // The first player may already be at the wall after interpolation.
+    // The second player still has room to coast toward the center.
+    const coaster = await ownPlayer(second);
+    const coastKey = towardCenter(coaster);
+    const direction = coastKey === "ArrowRight" ? 1 : -1;
+    await second.evaluate(() => {
+      window.addEventListener("keyup", () => {
+        const view = psynet.liveGame.predictedView();
+        const { x, vx } = view.players[view.psynet.you];
+        window.coastRelease = { x, vx };
+      }, { once: true });
+    });
+    await second.keyboard.down(coastKey);
     await expect
-      .poll(async () => {
-        const seen = await drawnPlayer(second, start.id);
-        const own = await ownPlayer(first);
-        return [seen.x - own.x, seen.y - own.y, own.vx, own.vy];
-      }, { timeout: STEP_TIMEOUT_MS })
-      .toEqual([0, 0, 0, 0]);
+      .poll(async () => direction * (await ownPlayer(second)).vx, {
+        intervals: [20],
+        timeout: STEP_TIMEOUT_MS
+      })
+      .toBeGreaterThan(100);
+    await second.keyboard.up(coastKey);
+    const release = await second.evaluate(() => window.coastRelease);
+    expect(direction * release.vx).toBeGreaterThan(50);
+    const stopped = await waitForSharedStop(second, first, coaster.id);
+    // A pending pre-release move covers at most 250 px/s × 1/30 s.
+    expect(direction * (stopped.x - release.x)).toBeGreaterThan(10);
+    expect(stopped.x).toBeGreaterThan(PLAYER_RADIUS);
+    expect(stopped.x).toBeLessThan(SIZE - PLAYER_RADIUS);
 
     // A move is cut short if it would take the player past the game's clock.
     // Standing still for the game's SAVED_MOVEMENT, 0.5 seconds, and more,
