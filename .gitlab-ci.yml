@@ -140,8 +140,6 @@ check_already_tested:
 # test that reads a docs page, add it here.
 .docker_test_rules: &docker_test_rules
   rules:
-    - if: $PLAYWRIGHT_NIGHTLY_MR == "1"
-      when: never
     - <<: *stacked_mr_manual
       changes: &docker_test_changes
         - .gitlab-ci.yml
@@ -256,7 +254,12 @@ changelog_check:
 .test_suite:
   parallel: 12
   stage: test
-  <<: [*docker_test_rules, *test_services]
+  <<: *test_services
+  rules: &standard_test_rules
+    - &skip_nightly_mr
+      if: $PLAYWRIGHT_NIGHTLY_MR == "1"
+      when: never
+    - !reference [.docker_test_rules, rules]
   before_script:
     - . ci/skip-if-already-passed.sh
     - *docker_setup
@@ -374,11 +377,6 @@ compatibility_tests:
 
 playwright_e2e_legacy:
   extends: .playwright_e2e
-  # The nightly matrix covers neither desktop Chromium nor legacy mode.
-  rules: &chromium_rules
-    - if: $PLAYWRIGHT_NIGHTLY_MR == "1"
-      when: always
-    - !reference [.docker_test_rules, rules]
   variables:
     PLAYWRIGHT_MODE: legacy
     PLAYWRIGHT_GREP: "@both|@legacy-only"
@@ -386,7 +384,6 @@ playwright_e2e_legacy:
 
 playwright_e2e_default:
   extends: .playwright_e2e
-  rules: *chromium_rules
   variables:
     PLAYWRIGHT_MODE: default
     PLAYWRIGHT_GREP: "@both|@inplace-only"
@@ -395,6 +392,7 @@ playwright_e2e_default:
 # page layout, and browser checks, where engines differ most.
 playwright_e2e_browsers:
   extends: .playwright_e2e
+  rules: *standard_test_rules
   parallel:
     matrix:
       - PLAYWRIGHT_PROJECT: [firefox, webkit]
@@ -439,7 +437,7 @@ merge_test_results:
   image: python:3.14-alpine
   stage: test
   # Must match the jobs it needs, or skipped test jobs break pipeline creation.
-  <<: *docker_test_rules
+  rules: *standard_test_rules
   services: []
   needs:
     - "tests_python_3_14"
@@ -676,8 +674,7 @@ benchmark_load_sweep:
 docs:
   extends: .docs_ci
   rules:
-    - if: $PLAYWRIGHT_NIGHTLY_MR == "1"
-      when: never
+    - *skip_nightly_mr
     - *stacked_mr_manual
     - !reference [.default_rules, rules]
   script:
