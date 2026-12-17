@@ -204,10 +204,10 @@ For a nightly Playwright failure fixed only in `tests/playwright/**/*.js`
 plus `changelog.d/*.md` or `AGENTS.md`, apply the `run-nightly-playwright`
 label when creating the MR against `master`. If adding the label later,
 start a new MR pipeline: changing labels does not rerun CI. Verify that
-all 15 `playwright_e2e_nightly` jobs appear alongside pre-commit, skill
-validation and the changelog check. This replaces the usual pytest,
-Chromium, browser smoke and docs jobs. Keep normal CI for Chromium-only
-or legacy-mode fixes, which the nightly matrix does not cover. Mixed
+all 15 `playwright_e2e_nightly` jobs appear alongside the six Chromium
+shards (default and legacy), pre-commit, skill validation and the changelog
+check. The nightly matrix replaces the Firefox and WebKit smoke tests;
+pytest and docs are skipped. Mixed
 changes (including Python, demo or CI edits) keep normal CI automatically.
 
 Merge requests stacked on another branch (target branch neither `master` nor

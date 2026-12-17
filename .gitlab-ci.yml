@@ -374,6 +374,11 @@ compatibility_tests:
 
 playwright_e2e_legacy:
   extends: .playwright_e2e
+  # The nightly matrix covers neither desktop Chromium nor legacy mode.
+  rules: &chromium_rules
+    - if: $PLAYWRIGHT_NIGHTLY_MR == "1"
+      when: always
+    - !reference [.docker_test_rules, rules]
   variables:
     PLAYWRIGHT_MODE: legacy
     PLAYWRIGHT_GREP: "@both|@legacy-only"
@@ -381,6 +386,7 @@ playwright_e2e_legacy:
 
 playwright_e2e_default:
   extends: .playwright_e2e
+  rules: *chromium_rules
   variables:
     PLAYWRIGHT_MODE: default
     PLAYWRIGHT_GREP: "@both|@inplace-only"
