@@ -206,9 +206,8 @@ label when creating the MR against `master`. If adding the label later,
 start a new MR pipeline: changing labels does not rerun CI. Verify that
 all 15 `playwright_e2e_nightly` jobs appear alongside the six Chromium
 shards (default and legacy), pre-commit, skill validation and the changelog
-check. The nightly matrix replaces the Firefox and WebKit smoke tests;
-pytest and docs are skipped. Mixed
-changes (including Python, demo or CI edits) keep normal CI automatically.
+check. Mixed changes (including Python, demo or CI edits) keep normal CI.
+See `docs/developer/running_tests.rst` for the full job selection.
 
 Merge requests stacked on another branch (target branch neither `master` nor
 a `release-` branch) run only the fast checks; the pytest, Playwright, `docs`
