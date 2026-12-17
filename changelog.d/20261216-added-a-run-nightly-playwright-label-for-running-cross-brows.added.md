@@ -1,1 +1,1 @@
-Added a run-nightly-playwright label for running cross-browser tests on Playwright-only merge requests.
+Added the `run-nightly-playwright` label to run nightly browser tests alongside Chromium on Playwright-only merge requests.

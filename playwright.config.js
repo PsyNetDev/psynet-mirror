@@ -58,8 +58,9 @@ const config = {
   //     playwright_e2e_legacy uses --grep '@both|@legacy-only'
   // Each CI job runs in three shards whose spec files come from
   // `psynet dev ci playwright-files` (balanced by recorded duration).
-  // Eligible run-nightly-playwright MRs keep both Chromium modes and use
-  // the nightly matrix instead of the Firefox and WebKit smoke tests.
+  // Standard MR browser jobs run both Chromium modes plus smoke tests on
+  // Firefox and WebKit. Eligible run-nightly-playwright MRs keep Chromium
+  // and replace the smoke tests with the nightly desktop and mobile matrix.
   // Pass --project to choose: without it, every spec runs on every project.
   testDir: "tests/playwright",
   workers: 1,
