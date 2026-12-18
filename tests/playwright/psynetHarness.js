@@ -886,10 +886,16 @@ async function withExperiment(page, context, experimentDir, runTest) {
     experimentPage = await beginExperiment(page, context, runUrl);
     return await runTest(experimentPage);
   } finally {
-    if (experimentPage && !experimentPage.isClosed()) {
-      await experimentPage.goto("about:blank").catch(() => {});
-    }
-    if (!usingExistingBackend) {
+    try {
+      if (experimentPage && !experimentPage.isClosed()) {
+        // A canceled navigation can hang in Firefox or leave the participant
+        // page open. Close it without running beforeunload before server shutdown.
+        await experimentPage.goto("about:blank", { timeout: 5000 }).catch(() => {});
+        if (!experimentPage.isClosed() && experimentPage.url() !== "about:blank") {
+          await experimentPage.close();
+        }
+      }
+    } finally {
       await stopExperiment(proc);
     }
   }
