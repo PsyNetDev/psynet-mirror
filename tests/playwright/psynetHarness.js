@@ -3,7 +3,7 @@ const fs = require("fs");
 const net = require("net");
 const path = require("path");
 const readline = require("readline");
-const { expect } = require("@playwright/test");
+const { errors, expect } = require("@playwright/test");
 
 const URL_IN_TEXT_RE = /https?:\/\/[^\s"'<>]+/g;
 
@@ -620,11 +620,17 @@ async function waitForNextEnabled(page, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     await assertNoBackendError(page);
-    // Pages that use audio ask to turn on sound when the browser blocks it;
-    // click as a participant would.
+    // Audio can resume on its own between isVisible() and click(). Recheck
+    // the page instead of waiting for a dismissed prompt to reappear.
     const soundButton = page.locator("#resume-button");
     if (await soundButton.isVisible().catch(() => false)) {
-      await soundButton.click().catch(() => {});
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      try {
+        await soundButton.click({ timeout: Math.min(1000, remaining) });
+      } catch (error) {
+        if (!(error instanceof errors.TimeoutError)) throw error;
+      }
       continue;
     }
     const isEnabled = await page
@@ -880,10 +886,16 @@ async function withExperiment(page, context, experimentDir, runTest) {
     experimentPage = await beginExperiment(page, context, runUrl);
     return await runTest(experimentPage);
   } finally {
-    if (experimentPage && !experimentPage.isClosed()) {
-      await experimentPage.goto("about:blank").catch(() => {});
-    }
-    if (!usingExistingBackend) {
+    try {
+      if (experimentPage && !experimentPage.isClosed()) {
+        // A canceled navigation can hang in Firefox or leave the participant
+        // page open. Close it without running beforeunload before server shutdown.
+        await experimentPage.goto("about:blank", { timeout: 5000 }).catch(() => {});
+        if (!experimentPage.isClosed() && experimentPage.url() !== "about:blank") {
+          await experimentPage.close();
+        }
+      }
+    } finally {
       await stopExperiment(proc);
     }
   }

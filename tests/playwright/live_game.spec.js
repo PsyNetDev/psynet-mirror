@@ -135,16 +135,35 @@ test("a game page open in two tabs moves the participant on once", { tag: "@both
     await expect(second.locator("#main-body")).toContainText("The page after the game.", {
       timeout: STEP_TIMEOUT_MS
     });
+    const afterGame = "The page after the game.";
     for (const tab of [first, otherTab]) {
       await expect
         .poll(
           async () => {
-            await tab.reload();
-            return tab.locator("#main-body").innerText();
+            try {
+              const text = await tab.locator("#main-body").innerText();
+              if (text.includes(afterGame)) {
+                return text;
+              }
+              await tab.reload();
+              return await tab.locator("#main-body").innerText();
+            } catch (error) {
+              // In legacy mode, the winning tab reloads on its own while we
+              // poll, which can abort our reload or destroy the context.
+              if (
+                /ERR_ABORTED|NS_BINDING_ABORTED|Execution context was destroyed|frame was detached|Navigation interrupted|Frame load interrupted/i.test(
+                  String(error)
+                )
+              ) {
+                // Keep the last interruption visible if polling times out.
+                return { navigationError: String(error) };
+              }
+              throw error;
+            }
           },
           { timeout: STEP_TIMEOUT_MS }
         )
-        .toContain("The page after the game.");
+        .toEqual(expect.stringContaining(afterGame));
     }
     for (const page of [first, otherTab, second]) {
       await assertNoBackendError(page);

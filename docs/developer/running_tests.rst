@@ -291,12 +291,31 @@ spec file needs no CI changes.
 
 Two more jobs cover the other browser projects, in the default mode:
 
-* ``playwright_e2e_browsers`` runs on every merge request, on Firefox and
-  WebKit, but only for the spec files listed in its ``PLAYWRIGHT_FILES``.
+* ``playwright_e2e_browsers`` normally runs on Firefox and WebKit for
+  the spec files listed in its ``PLAYWRIGHT_FILES``.
   Add a spec there when it covers behaviour that differs between browsers.
-* ``playwright_e2e_nightly`` runs every spec on ``firefox``, ``webkit``,
-  ``iphone``, ``android`` and ``ipad``, in three shards each. It runs only in
-  pipelines started by a schedule that sets ``NIGHTLY_E2E=1``.
+* ``playwright_e2e_nightly`` runs the full default-mode suite on ``firefox``,
+  ``webkit``, ``iphone``, ``android`` and ``ipad``, in three shards each.
+  The nightly schedule selects it with ``NIGHTLY_E2E=1``.
+
+Testing a nightly failure before merging
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For a fix such as a change to ``tests/playwright/psynetHarness.js``, add
+the ``run-nightly-playwright`` label when opening the merge request against
+``master``. If you add the label later, start a new merge request pipeline.
+The label applies only when at least one JavaScript file under
+``tests/playwright/`` changes and the only other edits are ``AGENTS.md``
+or ``changelog.d/*.md``. Otherwise normal CI applies.
+
+Look for 15 nightly jobs **instead of** the two Firefox and WebKit smoke
+jobs. Both Chromium modes and the three lightweight checks still run.
+Pytest, the combined test report and the docs build are skipped. The same
+selection applies on the merge train, which can reuse passing results for
+an identical tree.
+
+Browser-specific failures and mode tags
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 When a spec fails on one browser because of a known bug, mark it with
 ``test.fail(browserName === "...", "...")`` and link the issue, so the job
@@ -305,7 +324,7 @@ expects the test to fail every time, and a timeout does not count as a
 failure: when the bug makes the spec hang or fail only sometimes, use
 ``test.skip`` with the same condition and note instead.
 
-Both jobs also run ``node tests/playwright/check-mode-tags.js``, which fails if
+Playwright jobs run ``node tests/playwright/check-mode-tags.js``, which fails if
 any test is missing one of those tags. When adding a new lifecycle fixture,
 prefer ``@inplace-only`` unless the assertions adapt to both modes (as demos
 and ``managed_page_javascript`` do with ``@both``).

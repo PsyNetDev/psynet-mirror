@@ -1,5 +1,28 @@
+const path = require("node:path");
 const { test, expect } = require("./fixtures");
-const { isDestroyedExecutionContext } = require("./psynetHarness");
+const {
+  completeInitialGateway,
+  isDestroyedExecutionContext,
+  waitForNextEnabled,
+  withExperiment
+} = require("./psynetHarness");
+
+test("Next becomes available when the sound prompt closes before the click", { tag: "@both" }, async ({ page }) => {
+  test.setTimeout(30000);
+  await page.setContent(`
+    <button id="resume-button">Turn on sound</button>
+    <button id="next-button" disabled>Next</button>
+  `);
+  // Close the prompt during the click's actionability checks, after isVisible().
+  await page.addLocatorHandler(page.locator("#resume-button"), async () => {
+    await page.evaluate(() => {
+      document.querySelector("#resume-button").hidden = true;
+      document.querySelector("#next-button").disabled = false;
+    });
+  });
+  await waitForNextEnabled(page, 15000);
+  await expect(page.locator("#next-button")).toBeEnabled();
+});
 
 test("destroyed execution context matches Playwright navigation errors", { tag: "@both" }, () => {
   // Legacy hold resume reloads mid-wait. Playwright may say the context was
@@ -24,4 +47,30 @@ test("destroyed execution context matches Playwright navigation errors", { tag: 
       new Error("expect(locator('#psynet-timeline-hold-indicator')).toHaveCount(0)\nReceived: 1")
     )
   ).toBe(false);
+});
+
+test("experiment cleanup detaches a page that blocks navigation", { tag: "@both" }, async ({
+  page,
+  context
+}) => {
+  const dir = path.resolve("demos/features/back_button");
+  const participant = await withExperiment(page, context, dir, async (tab) => {
+    await completeInitialGateway(tab);
+    // The browser only prompts on beforeunload after user interaction.
+    await tab.locator("#main-body").getByText("Welcome!").click();
+    await tab.evaluate(() => {
+      window.addEventListener("beforeunload", (event) => {
+        event.preventDefault();
+        event.returnValue = true;
+      });
+    });
+    // Cancel the cleanup navigation. Firefox may leave goto pending until its timeout.
+    tab.once("dialog", (dialog) => dialog.dismiss());
+    return tab;
+  });
+
+  expect(
+    participant.isClosed() || participant.url() === "about:blank",
+    "The participant page is still on the experiment after cleanup"
+  ).toBe(true);
 });
