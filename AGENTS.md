@@ -354,10 +354,18 @@ Do not add workflow-state labels or milestones:
 GitLab's work item status, assignees, linked merge requests and `Draft:`
 cover that. `obsolete` is only for closed issues.
 
-Keep human review before merging. [#1234](https://gitlab.com/PsyNetDev/PsyNet/-/issues/1234)
-proposes allowing authors with merge access to merge routine changes after
-CI and `/branch-review` pass, with maintainers then spot-checking merged
-changes and adding `reviewed`. This exception is pending team approval.
+## Merge approval and post-merge review
+
+For routine changes, authors with merge access approve and merge their own
+MR after checking the diff, addressing `/branch-review` findings and waiting
+for CI to pass. Maintainers spot-check merged MRs in the triage app and add
+`reviewed` after that check, not at self-approval.
+
+For exceptional changes, get another person's approval **before** merging.
+Examples include changes that could affect participant payments, expose
+private data or cause irreversible data loss. If unsure, ask for review.
+Authors without merge access ask a maintainer to merge. This policy does
+not authorize an agent to approve or merge on the user's behalf.
 
 ## CLI development
 

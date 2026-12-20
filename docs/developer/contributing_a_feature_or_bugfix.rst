@@ -10,7 +10,7 @@ Contributing a feature/bugfix
 
 PsyNet's ``master`` branch is the default branch. Each change is made on its
 own feature or bugfix branch, created from ``master`` and merged back through
-a merge request once it has been reviewed. Releases are cut from ``master``
+a merge request. Releases are cut from ``master``
 onto ``release-MAJOR.MINOR`` branches (see :doc:`making_a_release`).
 
 Step 1: Creating an issue
@@ -328,27 +328,25 @@ The more regularly you do this, the less divergence can occur, and the easier it
 Step 10: Code review
 ++++++++++++++++++++
 
-The contribution is now ready for *code review* [#]_. Code review is a process whereby other members of the PsyNet developer team examine your proposed changes and give you feedback. Sometimes they might detect a bug or unforeseen limitation of your contribution; other times they might instead make suggestions about how to make your code more elegant, readable, or maintainable.
+**For most changes, approve your own merge request.** If you have merge
+access, you do not need to wait for a second person to review a routine
+change. Maintainers review these changes after merging.
 
-It's tempting to assume that code review is only useful when the reviewer has significantly more experience than the code author. This is not the case. An important goal in software design is to write code that looks maximally simple and transparent, and hence understandable by novices. If a novice finds a code segment impossible to understand, this is useful feedback in itself, because it suggests that the code might benefit from refactoring into something more understandable.
+First, read the diff in GitLab's **Changes** tab. Run the automatic review
+described in :doc:`branch_review`, address its findings and record the
+outcome in the merge request description.
 
-Nonetheless, it is true that code review plays a critical role in protecting the integrity and quality of the codebase. In this sense it is important to ensure that every PsyNet contribution does at some point get reviewed by one of the core PsyNet developers, which currently number just two: Frank Höger and Peter Harrison. An important goal of the coming months is to try and increase this number of core PsyNet developers, either through the appointment of additional employees, or through the training of advanced PsyNet users such as yourself.
+**Exceptional changes need another person's approval before merging.**
+For example, ask for independent review if a mistake could change how much
+participants are paid, expose private data or cause irreversible data loss.
+If you're unsure, ask for review [#]_. Otherwise, for a routine change,
+go straight to :ref:`merging-a-contribution`.
 
-How do we ensure that every contribution passes through the core PsyNet developers without creating adverse load on Frank and Peter? My proposal is that contributions from non-core PsyNet developers should undergo an initial round of code review from another non-core PsyNet developer. The reviewer will provide some suggested revisions, with the idea that these should be enacted directly by the original submitter. Once the reviewer is satisfied with the enacted revisions, the contribution is then allocated to one of the core PsyNet developers for a final review. This review may introduce further required revisions that need to be addressed by the original submitter. Once the final reviewer is satisfied, they give final approval to the contribution, and merge it into PsyNet's master branch, so that the contribution will be made available in PsyNet's next official release.
+Requesting an independent review
+--------------------------------
 
-Let's now talk about the specifics of the process. If we navigate to the corresponding merge request in GitLab/GitHub, we should see evidence of our recent activity. In particular, if we navigate to the 'Changes' tab, we should see a diff representation of the changes that we have introduced. At this point take a few minutes to read through this diff representation line-by-line to verify the correctness of the changes. It's surprising how many mistakes this process can catch, even if it feels unnecessary.
-
-If you use Cursor, also run the automatic code review described in :doc:`branch_review` before asking for a human review. It merges the latest target branch into yours, reviews the diff, and updates the merge request title and description. Record in the Automatic code review section of the description whether it was run.
-
-.. note::
-    `Issue #1234 <https://gitlab.com/PsyNetDev/PsyNet/-/issues/1234>`__
-    proposes **post-merge review** for routine changes by authors with merge
-    access after CI and ``/branch-review`` pass. Maintainers would spot-check
-    merged changes in the `PsyNet Triage app <https://psynetdev.gitlab.io/triage/>`__
-    and mark them ``reviewed``. Until the team approves this exception,
-    follow the pre-merge review process below.
-
-The next task is to pass your merge request to the first reviewer listed in your merge request's Description. If you yourself are a non-core PsyNet developer, then your first reviewer will generally also be a non-core PsyNet developer.
+Assign a reviewer familiar with the affected area in GitLab. Explain what
+could go wrong and what you would like them to check.
 
 .. figure:: ../_static/images/developer/workflow/gitlab_reviewer.gif
   :width: 300
@@ -409,10 +407,21 @@ If the reviewer is satisfied with the response, they should click the 'Resolve t
 If the reviewer is not satisfied with the response, they are welcome to discuss it further with the contributor to achieve a consensus. If this proves impossible, then they are encouraged to raise the issue to a core PsyNet developer (tagging the developer in that conversation should be sufficient).
 Eventually the conversation between the contributor and the first reviewer will come to an end, usually with all conversations resolved. If there is a second reviewer listed on the reviewer list, this is the point when the merge request should be passed onto that second reviewer. This is achieved similarly to how the first reviewer was selected, but this time we begin by deselecting the first reviewer and only then selecting the second reviewer. This second reviewer will then be sent an email notification and the review process will repeat with this new reviewer.
 
+.. _merging-a-contribution:
+
 Step 11: Merging
 ++++++++++++++++
 
-The final reviewer has the job of signing off on the merge request. If the merge request is still marked as a draft, the contributor first clicks 'Mark as ready' to remove the 'Draft:' prefix. The final reviewer then clicks 'Approve' in the GitLab interface, followed by 'Merge', or 'Set to auto-merge' if the automated tests are still running.
+Mark the merge request as ready and wait for CI to pass. For a routine
+change, click **Approve** on your own merge request, then **Merge**.
+For an exceptional change, wait for the independent reviewer's approval
+before clicking **Merge**. If you don't have merge access, ask a maintainer
+to merge the change for you.
+
+For **post-merge review**, maintainers spot-check merged changes in the
+`PsyNet Triage app <https://psynetdev.gitlab.io/triage/>`__ and add the
+``reviewed`` label after checking them. Self-approval does not count as
+post-merge review.
 
 Congratulations! Your merge request has been successfully processed. It should become available in PsyNet once the next public release is created by the PsyNet core developers.
 
