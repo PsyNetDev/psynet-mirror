@@ -23,7 +23,13 @@ The process begins with identifying a particular *issue* that deserves to be fix
   :align: center
 
 |br|
-When opening a new issue on GitLab, pick the **Bug** or **Feature** template from the description template dropdown; each template prompts for the key context and pre-applies ``type::bug`` or ``type::feature``. New issues are auto-triaged weekly with scoped labels (``type::*``, ``priority::*``, ``area::*``, and optional ``recruiter::*``), a GitLab weight, and cross-cutting flags (``needs-discussion``, ``dallinger``, ``security``, ``breaking``, ``performance``, ``release``). Apply ``needs-discussion`` whenever human input is needed; maintainers review flagged items and adjust priorities via the `PsyNet Triage app <https://psynetdev.gitlab.io/triage/>`__ and the GitLab `Triage & Priority board <https://gitlab.com/PsyNetDev/PsyNet/-/boards/11840617>`__.
+The **Default** issue template asks you to describe the **Problem** and share
+an **Idea** if you have one. It leaves the issue type unset. For a bug report
+or feature request, you can choose **Bug** or **Feature** from the description
+template dropdown. These templates ask for more detail and apply ``type::bug``
+or ``type::feature``, respectively.
+
+New issues are auto-triaged weekly with scoped labels (``type::*``, ``priority::*``, ``area::*``, and optional ``recruiter::*``), a GitLab weight, and cross-cutting flags (``needs-discussion``, ``dallinger``, ``security``, ``breaking``, ``performance``, ``release``). Apply ``needs-discussion`` whenever human input is needed; maintainers review flagged items and adjust priorities via the `PsyNet Triage app <https://psynetdev.gitlab.io/triage/>`__ and the GitLab `Triage & Priority board <https://gitlab.com/PsyNetDev/PsyNet/-/boards/11840617>`__.
 
 Let's suppose that we want to address issue #288, 'Add Node.participant and Network.participant attributes'.
 We click on the issue for more detail:
