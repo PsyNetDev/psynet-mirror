@@ -26,10 +26,16 @@ The process begins with identifying a particular *issue* that deserves to be fix
 The **Default** issue template asks you to describe the **Problem** and share
 an **Idea** if you have one. It leaves the issue type unset. For a bug report
 or feature request, you can choose **Bug** or **Feature** from the description
-template dropdown. These templates ask for more detail and apply ``type::bug``
-or ``type::feature``, respectively.
+template dropdown. These templates ask for more detail and use GitLab quick
+actions to apply ``type::bug`` or ``type::feature`` if you can assign labels.
 
-New issues are auto-triaged weekly with scoped labels (``type::*``, ``priority::*``, ``area::*``, and optional ``recruiter::*``), a GitLab weight, and cross-cutting flags (``needs-discussion``, ``dallinger``, ``security``, ``breaking``, ``performance``, ``release``). Apply ``needs-discussion`` whenever human input is needed; maintainers review flagged items and adjust priorities via the `PsyNet Triage app <https://psynetdev.gitlab.io/triage/>`__ and the GitLab `Triage & Priority board <https://gitlab.com/PsyNetDev/PsyNet/-/boards/11840617>`__.
+Weekly auto-triage assigns labels and a GitLab weight to new, open,
+non-confidential issues. Labels include ``type::*``, ``priority::*``,
+``area::*``, an optional ``recruiter::*`` and flags such as ``performance``
+or ``breaking``. Use ``needs-discussion`` when the team needs to make a
+decision. Maintainers review flagged items and adjust priorities via the
+`PsyNet Triage app <https://psynetdev.gitlab.io/triage/>`__ and the GitLab
+`Triage & Priority board <https://gitlab.com/PsyNetDev/PsyNet/-/boards/11840617>`__.
 
 Let's suppose that we want to address issue #288, 'Add Node.participant and Network.participant attributes'.
 We click on the issue for more detail:
@@ -334,7 +340,13 @@ Let's now talk about the specifics of the process. If we navigate to the corresp
 
 If you use Cursor, also run the automatic code review described in :doc:`branch_review` before asking for a human review. It merges the latest target branch into yours, reviews the diff, and updates the merge request title and description. Record in the Automatic code review section of the description whether it was run.
 
-For routine changes where CI and automated checks are green, authors with merge access may merge and rely on **post-merge review**: maintainers spot-check merged merge requests in the `PsyNet Triage app <https://psynetdev.gitlab.io/triage/>`__ and mark them ``reviewed``. High-risk changes (and contributions without merge access) still use pre-merge review as described below.
+.. note::
+    `Issue #1234 <https://gitlab.com/PsyNetDev/PsyNet/-/issues/1234>`__
+    proposes **post-merge review** for routine changes by authors with merge
+    access after CI and ``/branch-review`` pass. Maintainers would spot-check
+    merged changes in the `PsyNet Triage app <https://psynetdev.gitlab.io/triage/>`__
+    and mark them ``reviewed``. Until the team approves this exception,
+    follow the pre-merge review process below.
 
 The next task is to pass your merge request to the first reviewer listed in your merge request's Description. If you yourself are a non-core PsyNet developer, then your first reviewer will generally also be a non-core PsyNet developer.
 

@@ -316,7 +316,7 @@ below, for example `--label "type::bug,area::deploy"`.
 ## GitLab issue triage
 
 Issues and merge requests use scoped labels. A weekly Cursor Automation
-labels newly opened issues and publishes a report to the
+labels new, open, non-confidential issues and publishes a report to the
 [PsyNet Triage app](https://psynetdev.gitlab.io/triage/); maintainers adjust
 priorities there and on the
 [Triage & Priority board](https://gitlab.com/PsyNetDev/PsyNet/-/boards/11840617).
@@ -341,22 +341,23 @@ urgent.
   framework's area. Pytest, Playwright, bots, `performance-test` and CI are
   `area::testing-ci`; `psynet/dev/`, pre-commit, packaging and release
   automation are `area::dev-tooling`; `psynet/export/` and `psynet/audit/`
-  are `area::export`. Docs issues that span the whole project may omit the
-  area.
+  are `area::export`.
 - Optionally one of `recruiter::prolific`, `recruiter::lucid` (Cint) or
   `recruiter::lab-recruiter`, for issues specific to that recruiter.
 - Flags as they apply: `needs-discussion` (needs a human or team decision),
   `dallinger` (needs work in `Dallinger/Dallinger`), `security`, `breaking`
   (targets the next major release and needs a `breaking` changelog fragment),
-  `performance`, `release` (release merge
-  requests and release tasks).
+  `performance`, `release` (release merge requests and release tasks).
 
-On merge requests, labels are optional; use the same `type::*`, `area::*` and
-flags. Routine changes may merge once CI and `/branch-review` are green;
-maintainers then spot-check them and add `reviewed`. High-risk changes still
-get a review before merging. Do not add workflow-state labels or milestones:
+On merge requests, use the same `type::*`, `area::*` and flags where relevant.
+Do not add workflow-state labels or milestones:
 GitLab's work item status, assignees, linked merge requests and `Draft:`
 cover that. `obsolete` is only for closed issues.
+
+Keep human review before merging. [#1234](https://gitlab.com/PsyNetDev/PsyNet/-/issues/1234)
+proposes allowing authors with merge access to merge routine changes after
+CI and `/branch-review` pass, with maintainers then spot-checking merged
+changes and adding `reviewed`. This exception is pending team approval.
 
 ## CLI development
 

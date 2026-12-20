@@ -1,1 +1,1 @@
-Added GitLab Default, Bug and Feature issue templates, documented the GitLab label taxonomy, weekly auto-triage and post-merge review in AGENTS.md and the contributor guide, and updated the release skill to use the lowercase release label.
+Added GitLab Default, Bug and Feature issue templates, documented the label taxonomy, weekly auto-triage and proposed post-merge review process, and updated the release skill to use the lowercase `release` label.
