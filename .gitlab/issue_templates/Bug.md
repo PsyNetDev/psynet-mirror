@@ -14,4 +14,7 @@
 ## Logs or screenshots
 <!-- Paste relevant traceback, console output, or screenshot. -->
 
+## Idea
+<!-- Optional: Do you have a possible fix or workaround? -->
+
 /label ~"type::bug"
