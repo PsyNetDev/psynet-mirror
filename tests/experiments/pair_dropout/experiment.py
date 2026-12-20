@@ -46,14 +46,12 @@ class Exp(psynet.experiment.Experiment):
             late_action="leave_group",
         ),
         conditional(
-            "round_2",
             _in_pair,
             InfoPage("Round 2 with your partner.", time_estimate=5),
             InfoPage("Round 2 on your own.", time_estimate=5),
         ),
         GroupBarrier(id_="round_2", group_type="pair"),
         conditional(
-            "thanks",
             _in_pair,
             InfoPage("Thanks for playing together.", time_estimate=5),
         ),

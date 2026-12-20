@@ -121,6 +121,19 @@ def test_separate_hold_visits_do_not_recredit_earlier_waiting():
     assert p.total_wait_page_time == pytest.approx(2)
 
 
+def test_catch_up_hold_shows_its_message_once_the_wait_lasts():
+    from dallinger.models import timenow
+
+    def catch_up_hold(seconds_ago):
+        return TimelineHoldRecord(
+            silent=True, started_at=timenow() - timedelta(seconds=seconds_ago)
+        )
+
+    assert catch_up_hold(0).is_silent()
+    assert not catch_up_hold(5).is_silent()
+    assert not TimelineHoldRecord(silent=False, started_at=timenow()).is_silent()
+
+
 def test_while_loop_timeout_uses_exact_elapsed_time():
     start = datetime(2026, 1, 1)
     key = _while_loop_state_key("wait_while", "loop_start_time")
@@ -254,6 +267,7 @@ def test_async_code_block_passes_waiting_message_to_hold():
         wait=True,
         expected_wait=1,
         waiting_message="Working…",
+        cpu_heavy=False,
     )
     hold = next(
         elt for elt in block.resolve() if getattr(elt, "is_timeline_hold", False)
@@ -273,6 +287,7 @@ def test_async_code_block_calls_on_timeout_unless_its_function_finished(
         wait=True,
         expected_wait=1,
         on_timeout=lambda participant: timed_out.append(participant),
+        cpu_heavy=False,
     )
     hold = next(
         elt for elt in block.resolve() if getattr(elt, "is_timeline_hold", False)

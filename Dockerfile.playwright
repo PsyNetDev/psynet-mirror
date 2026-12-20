@@ -15,7 +15,7 @@ ARG PYTHON_VERSION=3.14
 ENV UV_HTTP_RETRIES=8
 ENV HEADLESS=TRUE
 
-COPY ci/apt-get-update.sh /usr/local/bin/apt-get-update
+COPY ci/apt-get-install.sh /usr/local/bin/apt-get-install
 RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-ci-network
 # The Playwright image fetches Ubuntu packages from Azure's mirror, which CI
 # runners cannot reach; use Ubuntu's own archive instead.
@@ -25,7 +25,7 @@ RUN sed -i 's|http://azure.archive.ubuntu.com/ubuntu/|http://archive.ubuntu.com/
 # recording helper (record-participant-video skill) muxes audio and video
 # with ffmpeg and ffprobe. PulseAudio gives the browsers an audio output (see
 # ci/playwright-entrypoint.sh).
-RUN apt-get-update && timeout --kill-after=10 900 apt-get install -y --no-install-recommends \
+RUN apt-get-install --no-install-recommends \
         build-essential curl ffmpeg fonts-liberation gettext git jq libpq-dev pulseaudio redis-server rsync unzip wget && \
     rm -rf /var/lib/apt/lists/*
 COPY ci/playwright-entrypoint.sh /usr/local/bin/playwright-entrypoint
