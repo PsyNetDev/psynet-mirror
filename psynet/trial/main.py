@@ -2835,11 +2835,22 @@ class TrialMaker(Module):
                 return 0
             expected = getattr(self, "expected_trials_per_participant", None)
             if (
-                isinstance(expected, (int, float))
-                and not isinstance(expected, bool)
-                and isfinite(expected)
-                and expected > 0
+                not isinstance(expected, (int, float))
+                or isinstance(expected, bool)
+                or not isfinite(expected)
             ):
+                return None
+            # ``n_trials_still_required`` counts primary (non-repeat) trials,
+            # while ``expected_trials_per_participant`` includes repeat trials.
+            n_repeat = getattr(self, "n_repeat_trials", 0)
+            if (
+                isinstance(n_repeat, (int, float))
+                and not isinstance(n_repeat, bool)
+                and isfinite(n_repeat)
+                and n_repeat > 0
+            ):
+                expected = expected - n_repeat
+            if isfinite(expected) and expected > 0:
                 return ceil(remaining_trials / expected)
             return None
         return None

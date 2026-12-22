@@ -54,9 +54,10 @@ import hmac
 import json
 import re
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from math import ceil
+from math import ceil, isfinite
 from urllib.parse import urlsplit
 
 import dallinger.recruiters
@@ -385,6 +386,16 @@ def _zero_recruitment_response() -> dict:
         "items": [],
         "message": "No new participants required; recruitment was not opened.",
     }
+
+
+def _is_redeploying_from_archive() -> bool:
+    """Return whether this deployment is redeploying from an exported archive."""
+    from . import deployment_info
+
+    try:
+        return bool(deployment_info.read("redeploying_from_archive"))
+    except (FileNotFoundError, KeyError):
+        return False
 
 
 class PsyNetRecruiterMixin:
@@ -917,7 +928,10 @@ class PsyNetRecruiterMixin:
 
         experiment = get_experiment()
         if experiment.need_more_participants:
-            experiment.recruit()
+            logger.info(
+                "Deferred recruitment: participants are now needed; recruiting."
+            )
+            self.recruit(n=1)
 
     def _refresh_ad_url_from_launch_base_url(self) -> None:
         """Rebuild ``self.ad_url`` from the launch-time ``base_url`` stored in Redis.
@@ -1720,6 +1734,69 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
         # exit_code_type determines approval vs. screen-out payment.
         return self.submit_assignment()
 
+    @contextmanager
+    def _cap_prolific_recruitment_config_for_archive(self, n: int):
+        """Cap explicit ``total_available_places`` to ``n`` on archive redeploys."""
+        if not _is_redeploying_from_archive() or n <= 0:
+            yield
+            return
+
+        config = getattr(self, "config", None)
+        if config is None:
+            yield
+            return
+
+        raw = config.get("prolific_recruitment_config", None)
+        if not raw:
+            yield
+            return
+
+        try:
+            parsed = json.loads(raw) if isinstance(raw, str) else dict(raw)
+        except (TypeError, ValueError):
+            yield
+            return
+
+        if not isinstance(parsed, dict):
+            yield
+            return
+
+        explicit_places = parsed.get("total_available_places")
+        if (
+            not isinstance(explicit_places, (int, float))
+            or isinstance(explicit_places, bool)
+            or not isfinite(explicit_places)
+            or explicit_places <= n
+        ):
+            yield
+            return
+
+        capped_raw = json.dumps({**parsed, "total_available_places": n})
+        logger.warning(
+            "Redeploying from archive: capping explicit "
+            "prolific_recruitment_config['total_available_places'] from %s to %i.",
+            explicit_places,
+            n,
+        )
+
+        if hasattr(config, "override"):
+            with config.override(
+                {"prolific_recruitment_config": capped_raw}, strict=True
+            ):
+                yield
+        elif hasattr(config, "set"):
+            config.set("prolific_recruitment_config", capped_raw)
+            try:
+                yield
+            finally:
+                config.set("prolific_recruitment_config", raw)
+        else:
+            config["prolific_recruitment_config"] = capped_raw
+            try:
+                yield
+            finally:
+                config["prolific_recruitment_config"] = raw
+
     def open_recruitment(self, n: int = 1) -> dict:
         """Create the Prolific study, adding guidance when creation fails
         while screen-out payment is enabled.
@@ -1737,7 +1814,8 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
             self._set_recruitment_deferred(True)
             return _zero_recruitment_response()
         try:
-            response = super().open_recruitment(n=n)
+            with self._cap_prolific_recruitment_config_for_archive(n):
+                response = super().open_recruitment(n=n)
         except ProlificServiceException:
             if self.pays_unsuccessful_participants_via_screen_out:
                 logger.error(
@@ -3223,6 +3301,47 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
         """
         return self.store.get(self.get_survey_storage_key("survey_sid"))
 
+    @contextmanager
+    def _cap_lucid_recruitment_config_for_archive(self, n: int):
+        """Cap explicit ``survey['Quota']`` to ``n`` on archive redeploys."""
+        if not _is_redeploying_from_archive() or n <= 0:
+            yield
+            return
+
+        service = getattr(self, "lucidservice", None)
+        recruitment_config = getattr(service, "recruitment_config", None)
+        if not isinstance(recruitment_config, dict):
+            yield
+            return
+
+        survey_config = recruitment_config.get("survey")
+        if not isinstance(survey_config, dict):
+            yield
+            return
+
+        explicit_quota = survey_config.get("Quota")
+        if (
+            not isinstance(explicit_quota, (int, float))
+            or isinstance(explicit_quota, bool)
+            or not isfinite(explicit_quota)
+            or explicit_quota <= n
+        ):
+            yield
+            return
+
+        logger.warning(
+            "Redeploying from archive: capping explicit "
+            "lucid_recruitment_config['survey']['Quota'] from %s to %i.",
+            explicit_quota,
+            n,
+        )
+        capped_survey = {**survey_config, "Quota": n}
+        service.recruitment_config = {**recruitment_config, "survey": capped_survey}
+        try:
+            yield
+        finally:
+            service.recruitment_config = recruitment_config
+
     def open_recruitment(self, n=1):
         """Open a connection to Lucid and create a survey."""
         from .experiment import get_experiment
@@ -3255,9 +3374,10 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
             ),
         }
 
-        survey_info = self.lucidservice.create_survey(
-            self.config.get("publish_experiment"), **create_survey_request_params
-        )
+        with self._cap_lucid_recruitment_config_for_archive(n):
+            survey_info = self.lucidservice.create_survey(
+                self.config.get("publish_experiment"), **create_survey_request_params
+            )
         self._record_current_survey_number(survey_info["SurveyNumber"])
         self._record_survey_sid(survey_info["SurveySID"])
 

@@ -3984,18 +3984,26 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         if not self.recruitment_criteria:
             return configured
 
+        has_effective_criterion = False
         max_needed = 0
         for criterion in self.recruitment_criteria:
             owner = getattr(criterion.function, "__self__", None)
             if self._is_standard_trial_maker_criterion(owner, criterion.function):
+                if owner.recruit_mode is None:
+                    continue
+                has_effective_criterion = True
                 needed = owner.n_participants_still_needed(count_working=False)
                 if needed is None:
                     return configured
                 max_needed = max(max_needed, needed)
             else:
+                has_effective_criterion = True
                 res = call_function(criterion.function, experiment=self)
                 if res:
                     return configured
+
+        if not has_effective_criterion:
+            return configured
 
         if max_needed == 0 and need_more_overridden:
             return configured

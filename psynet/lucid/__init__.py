@@ -133,7 +133,7 @@ class LucidService(object):
         }
 
         # Apply survey configuration from 'lucid_recruitment_config.json' file.
-        survey_data = self.recruitment_config["survey"]
+        survey_data = dict(self.recruitment_config["survey"])
         survey_status_code = "01"
         if deployment_info.read("mode") == "live" and publish_experiment:
             survey_status_code = "03"
