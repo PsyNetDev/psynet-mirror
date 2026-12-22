@@ -3,6 +3,7 @@ const { test, expect } = require("./fixtures");
 const {
   completeInitialGateway,
   isDestroyedExecutionContext,
+  silenceTimelineHoldSafetyPollState,
   waitForNextEnabled,
   withExperiment
 } = require("./psynetHarness");
@@ -73,4 +74,43 @@ test("experiment cleanup detaches a page that blocks navigation", { tag: "@both"
     participant.isClosed() || participant.url() === "about:blank",
     "The participant page is still on the experiment after cleanup"
   ).toBe(true);
+});
+
+test("silenceTimelineHoldSafetyPollState reads wake_token atomically with silencing", { tag: "@both" }, async ({
+  page
+}) => {
+  test.setTimeout(30000);
+  await page.setContent(`<div id="psynet-timeline-hold-indicator"></div>`);
+  expect(await silenceTimelineHoldSafetyPollState(page)).toEqual({
+    state: "waiting",
+    wakeToken: null
+  });
+
+  await page.evaluate(() => {
+    window.psynet = {
+      timelineHold: {
+        safetyTimer: setTimeout(() => {}, 60000),
+        hold: { wake_token: "tok-123", safety_poll_ms: 2000 }
+      },
+      scheduleTimelineHoldCheck() {}
+    };
+  });
+  expect(await silenceTimelineHoldSafetyPollState(page)).toEqual({
+    state: "silenced",
+    wakeToken: "tok-123"
+  });
+  const timerState = await page.evaluate(() => ({
+    safetyTimer: window.psynet.timelineHold.safetyTimer,
+    safetyPollMs: window.psynet.timelineHold.hold.safety_poll_ms
+  }));
+  expect(timerState).toEqual({ safetyTimer: null, safetyPollMs: 60000 });
+
+  await page.evaluate(() => {
+    window.psynet.timelineHold = null;
+    document.getElementById("psynet-timeline-hold-indicator").remove();
+  });
+  expect(await silenceTimelineHoldSafetyPollState(page)).toEqual({
+    state: "cleared",
+    wakeToken: null
+  });
 });

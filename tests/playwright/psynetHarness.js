@@ -1503,28 +1503,39 @@ async function wrapTimelineHoldResumeProbe(page) {
   });
 }
 
-async function silenceTimelineHoldSafetyPoll(page) {
+async function silenceTimelineHoldSafetyPollState(page) {
   return evaluateOnLivePage(page, () => {
     const controller = window.psynet && window.psynet.timelineHold;
-    if (!controller) {
-      return false;
-    }
-    clearTimeout(controller.safetyTimer);
-    controller.safetyTimer = null;
-    if (controller.hold) {
-      controller.hold.safety_poll_ms = 60000;
-    }
-    // Keep deferred wake retries. A later beginTimelineHold would otherwise
-    // schedule a fresh 2s poll while a concurrent last arriver is still in
-    // serialized POST /participant (often >2s).
-    psynet.scheduleTimelineHoldCheck = function (target) {
-      if (target && target.resumeRequested) {
-        target.resumeRequested = false;
-        setTimeout(() => psynet.resumeTimelineHold("queued hold wake"), 0);
+    if (controller) {
+      clearTimeout(controller.safetyTimer);
+      controller.safetyTimer = null;
+      if (controller.hold) {
+        controller.hold.safety_poll_ms = 60000;
       }
-    };
-    return true;
+      // Keep deferred wake retries. A later beginTimelineHold would otherwise
+      // schedule a fresh 2s poll while a concurrent last arriver is still in
+      // serialized POST /participant (often >2s).
+      psynet.scheduleTimelineHoldCheck = function (target) {
+        if (target && target.resumeRequested) {
+          target.resumeRequested = false;
+          setTimeout(() => psynet.resumeTimelineHold("queued hold wake"), 0);
+        }
+      };
+      return {
+        state: "silenced",
+        wakeToken: controller.hold?.wake_token || null
+      };
+    }
+    if (!document.getElementById("psynet-timeline-hold-indicator")) {
+      return { state: "cleared", wakeToken: null };
+    }
+    return { state: "waiting", wakeToken: null };
   });
+}
+
+async function silenceTimelineHoldSafetyPoll(page) {
+  const result = await silenceTimelineHoldSafetyPollState(page);
+  return result.state === "silenced";
 }
 
 function resumeReasonsSince(probe, startedAtMs) {
@@ -1820,6 +1831,7 @@ module.exports = {
   readTimelineHoldReleaseProbe,
   waitForHeldParticipantToResume,
   silenceTimelineHoldSafetyPoll,
+  silenceTimelineHoldSafetyPollState,
   wrapTimelineHoldResumeProbe,
   evaluateOnLivePage,
   isDestroyedExecutionContext,

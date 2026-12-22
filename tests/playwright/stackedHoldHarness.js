@@ -6,7 +6,7 @@ const {
   installTimelineHoldReleaseProbe,
   installTimelineHoldReleaseProbeOnContext,
   readTimelineHoldReleaseProbe,
-  silenceTimelineHoldSafetyPoll,
+  silenceTimelineHoldSafetyPollState,
   wrapTimelineHoldResumeProbe,
   startExperiment,
   startParticipantRequestTracker,
@@ -445,22 +445,18 @@ async function startHoldExperiment(browser, experimentDir, labels, options = {})
 async function silenceVisibleHoldSafetyPoll(page, timeout = 5000) {
   // Server-rendered hold HTML can paint the indicator before
   // ``psynet.timelineHold`` attaches. A last arriver can also clear the
-  // overlay during that gap. Wait for the controller, or treat a gone
-  // indicator as an already-cleared hold.
+  // overlay during that gap. Silence the poll and read ``wake_token`` in one
+  // evaluate so a hold clearing between calls cannot leave a null token.
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     try {
-      if (
-        (await page.locator("#psynet-timeline-hold-indicator").count()) === 0
-      ) {
-        return "cleared";
-      }
-      if (await silenceTimelineHoldSafetyPoll(page)) {
-        return "silenced";
+      const result = await silenceTimelineHoldSafetyPollState(page);
+      if (result.state === "cleared" || result.state === "silenced") {
+        return result;
       }
     } catch (error) {
       if (isDestroyedExecutionContext(error)) {
-        return "cleared";
+        return { state: "cleared", wakeToken: null };
       }
       throw error;
     }
@@ -476,7 +472,7 @@ async function silenceVisibleHoldSafetyPoll(page, timeout = 5000) {
       )
       .catch(() => {});
   }
-  return "missing";
+  return { state: "missing", wakeToken: null };
 }
 
 async function armVisibleHold(
@@ -506,17 +502,18 @@ async function armVisibleHold(
       wrapped,
       `${session.label} hold-resume probe was not attached`
     ).toBe(true);
-    const silenceState = await silenceVisibleHoldSafetyPoll(session.page);
-    if (silenceState === "cleared") {
+    const silenceResult = await silenceVisibleHoldSafetyPoll(session.page);
+    if (silenceResult.state === "cleared") {
       return false;
     }
     expect(
-      silenceState,
+      silenceResult.state,
       `${session.label} hold safety poll was not running`
     ).toBe("silenced");
-    session.waitingWakeToken = await session.page.evaluate(
-      () => psynet.timelineHold?.hold?.wake_token || null
-    );
+    if (!silenceResult.wakeToken) {
+      return false;
+    }
+    session.waitingWakeToken = silenceResult.wakeToken;
     session.resumeSinceMs = Date.now();
   } catch (error) {
     if (!isDestroyedExecutionContext(error)) {
