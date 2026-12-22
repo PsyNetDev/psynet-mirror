@@ -257,6 +257,8 @@ When adding or updating Playwright E2E tests, follow these rules to reduce CI fl
 8. **When fixing flakes, update both test comments and docs**:
    - Keep per-test section comments aligned with what is actually asserted.
    - Document new anti-flakiness patterns in dev docs/AGENTS when they become standard practice.
+   - Test forced server teardown with detached subprocesses on ephemeral ports,
+     covering both a parent that exits on SIGINT and one that must be killed.
 
 9. **Prefer deterministic step-by-step flows when the timeline is fixed**:
    - If experiment steps are known in advance, encode the exact sequence of expected prompts/actions.
