@@ -1682,6 +1682,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         if not deployment_info.read("redeploying_from_archive"):
             self.on_first_launch()
         self.on_every_launch()
+        if deployment_info.read("redeploying_from_archive"):
+            self._adjust_initial_recruitment_size_for_archive()
 
         if self._websocket_message_handlers:
             from dallinger.experiment_server import sockets
@@ -3933,6 +3935,79 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             if res:
                 need_more = True
         return need_more
+
+    def _archive_initial_recruitment_size(self) -> int:
+        """Compute the initial recruitment batch size when redeploying from an archive.
+
+        Sizes the first batch from the restored database and the experiment's
+        recruitment criteria, capped at the configured ``initial_recruitment_size``.
+        Returns ``0`` if the experiment already needs no more participants, and
+        falls back to the configured ``initial_recruitment_size`` when the
+        remaining participant count cannot be inferred from the criteria.
+        """
+        from .trial.main import TrialMaker
+
+        configured = self.initial_recruitment_size
+        if configured <= 0:
+            return 0
+
+        if self.amount_spent() >= self.var.soft_max_experiment_payment:
+            self.ensure_soft_max_experiment_payment_email_sent()
+            return 0
+
+        need_more_overridden = (
+            type(self).need_more_participants is not Experiment.need_more_participants
+        )
+        if not self.recruitment_criteria:
+            if need_more_overridden and not self.need_more_participants:
+                return 0
+            return configured
+
+        if not self.need_more_participants:
+            return 0
+
+        max_needed = 0
+        for criterion in self.recruitment_criteria:
+            owner = getattr(criterion.function, "__self__", None)
+            if (
+                isinstance(owner, TrialMaker)
+                and getattr(criterion.function, "__name__", None)
+                == "selected_recruit_criterion"
+            ):
+                needed = owner.n_participants_still_needed()
+                if needed is None:
+                    return configured
+                max_needed = max(max_needed, needed)
+            else:
+                res = call_function(criterion.function, experiment=self)
+                if res:
+                    return configured
+
+        return min(configured, max_needed)
+
+    def _adjust_initial_recruitment_size_for_archive(self) -> None:
+        """Adjust ``initial_recruitment_size`` on this launch after an archive restore."""
+        configured = self.initial_recruitment_size
+        adjusted = self._archive_initial_recruitment_size()
+        self.initial_recruitment_size = adjusted
+        if adjusted == 0 and configured > 0:
+            logger.info(
+                "Redeploying from archive: experiment needs no more participants; "
+                "skipping initial recruitment (configured initial_recruitment_size=%i).",
+                configured,
+            )
+        elif adjusted < configured:
+            logger.info(
+                "Redeploying from archive: reducing initial_recruitment_size from %i to %i "
+                "based on restored database state.",
+                configured,
+                adjusted,
+            )
+        else:
+            logger.info(
+                "Redeploying from archive: keeping initial_recruitment_size=%i.",
+                configured,
+            )
 
     def ensure_hard_max_experiment_payment_email_sent(self):
         if not self.var.hard_max_experiment_payment_email_sent:

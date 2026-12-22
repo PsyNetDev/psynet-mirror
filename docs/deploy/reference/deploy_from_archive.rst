@@ -36,3 +36,31 @@ redeploying does not create new assets.
 .. code:: bash
 
     psynet debug local --archive export.zip
+
+Recruitment
+-----------
+
+Export archives contain only the database tables; they do not carry Redis
+recruiter state such as a previous Prolific study ID or Lucid survey number.
+As a result, redeploying from an archive cannot resume an existing study or
+survey on an external recruitment platform. If more participants are still
+needed, the redeployed experiment opens a **new** study or survey, so pause or
+close any previous study or survey before redeploying to avoid recruiting into
+both at once.
+
+When launching an archive redeploy, PsyNet sizes the initial recruitment batch
+from the restored database and the experiment's recruitment criteria (such as
+:meth:`~psynet.trial.main.TrialMaker.n_participants_criterion` and
+:meth:`~psynet.trial.main.TrialMaker.n_trials_criterion`), capped at
+``initial_recruitment_size``:
+
+- If the restored experiment already needs no more participants (or has reached
+  ``soft_max_experiment_payment``), PsyNet skips opening recruitment instead of
+  creating a new study or survey.
+- If fewer than ``initial_recruitment_size`` participants are still needed,
+  only that remaining number of places is requested.
+- If the experiment has no PsyNet recruitment criteria, or uses a custom
+  :class:`~psynet.timeline.RecruitmentCriterion` whose remaining participant
+  count cannot be inferred, PsyNet falls back to ``initial_recruitment_size``.
+  Lower ``initial_recruitment_size`` in ``config.txt`` before redeploying if
+  you want a smaller first batch in that case.

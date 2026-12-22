@@ -1662,6 +1662,15 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
         PsyNet, so a workspace lacking the gate would fail here with an
         otherwise cryptic Prolific error.
         """
+        if n <= 0:
+            logger.info(
+                "Skipping Prolific recruitment: no new participants required (n=%i).",
+                n,
+            )
+            return {
+                "items": [],
+                "message": "No new participants required; recruitment was not opened.",
+            }
         try:
             return super().open_recruitment(n=n)
         except ProlificServiceException:
@@ -1675,6 +1684,17 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                     PROLIFIC_SCREEN_OUT_ACTION,
                 )
             raise
+
+    def recruit(self, n: int = 1):
+        """Recruit ``n`` new participants, opening a study if none is running yet."""
+        if n <= 0:
+            return []
+        if not self.config.get("auto_recruit"):
+            logger.debug("auto_recruit is False: recruitment suppressed")
+            return
+        if not self.is_in_progress:
+            return self.open_recruitment(n=n)["items"]
+        return super().recruit(n=n)
 
     def approve_hit(self, assignment_id: str):
         """COMPLETE an ACTIVE/TIMED-OUT row, or Approve one already AWAITING REVIEW."""
@@ -2163,6 +2183,8 @@ class ProlificRecruiter(
 ):
     def open_recruitment(self, n: int = 1) -> dict:
         response = super().open_recruitment(n)
+        if not self.current_study_id:
+            return response
 
         from .experiment import get_experiment
 
@@ -2181,6 +2203,8 @@ class ProlificRecruiter(
 
     def run_checks(self):
         super().run_checks()
+        if hasattr(self, "store") and not self.current_study_id:
+            return
         logger.info("Polling Prolific API to check for unread messages")
         unread_messages = self.prolificservice.get_unread_messages()
         relevant_messages = []
@@ -2239,6 +2263,8 @@ class DevProlificRecruiter(
     def open_recruitment(self, n: int = 1) -> dict:
         """Open a simulated Prolific study, saying that nothing was created."""
         response = super().open_recruitment(n=n)
+        if n <= 0:
+            return response
         response["message"] = (
             "Prolific study simulated in debug mode; nothing was created on Prolific"
         )
@@ -2785,6 +2811,13 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
 
     def recruit(self, n=1):
         """Reopen entry if ``close_recruitment`` paused it; Lucid sends the entrants."""
+        if n <= 0:
+            return []
+        if not self.in_progress:
+            if not self.config.get("auto_recruit"):
+                logger.debug("auto_recruit is False: recruitment suppressed")
+                return []
+            return self.open_recruitment(n=n)["items"]
         self._resume_entry()
         return []
 
@@ -2887,9 +2920,11 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
 
     def run_checks(self):
         self._recheck_paused_entry()
+        survey_number = self.current_survey_number()
+        if survey_number is None:
+            return
         logger.info("Polling Lucid API to count entry_df")
 
-        survey_number = self.current_survey_number()
         submissions = self.lucidservice.get_submissions(survey_number)
         if submissions is None or len(submissions) == 0:
             return
@@ -3079,6 +3114,15 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
         """Open a connection to Lucid and create a survey."""
         from .experiment import get_experiment
         from .utils import get_config
+
+        if n <= 0:
+            self.lucidservice.log(
+                f"Skipping Lucid recruitment: no new participants required (n={n})."
+            )
+            return {
+                "items": [],
+                "message": "No new participants required; recruitment was not opened.",
+            }
 
         self.lucidservice.log(f"Opening initial recruitment for {n} participants.")
         if self.in_progress:
@@ -3734,6 +3778,8 @@ class DevLucidRecruiter(DevRecruiter, BaseLucidRecruiter):
     def open_recruitment(self, n=1):
         """Open a simulated Lucid survey, saying that nothing was created."""
         response = super().open_recruitment(n=n)
+        if n <= 0:
+            return response
         response["message"] = "Lucid survey simulated; nothing was created on Lucid"
         return response
 

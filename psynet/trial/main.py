@@ -3,7 +3,7 @@ import datetime
 import random
 from dataclasses import dataclass
 from functools import partial
-from math import isnan
+from math import ceil, isnan
 from typing import Any, Callable, List, Literal, Optional, Sequence, Union
 
 import dallinger.experiment
@@ -2807,6 +2807,33 @@ class TrialMaker(Module):
         "n_participants": n_participants_criterion,
         "n_trials": n_trials_criterion,
     }
+
+    def n_participants_still_needed(self) -> Optional[int]:
+        """Estimate how many additional participants this trial maker still needs.
+
+        Returns an integer ``>= 0`` when the trial maker's ``recruit_mode``
+        allows sizing the remaining need (``None``, ``"n_participants"``, or
+        ``"n_trials"`` with a positive ``expected_trials_per_participant``),
+        or ``None`` when the remaining participant count cannot be determined.
+        """
+        if self.recruit_mode is None:
+            return 0
+        if self.recruit_mode == "n_participants":
+            remaining = self.target_n_participants - (
+                self.n_complete_participants + self.n_working_participants
+            )
+            return max(0, remaining)
+        if self.recruit_mode == "n_trials":
+            remaining_trials = max(
+                0, self.n_trials_still_required - self.n_trials_pending
+            )
+            if remaining_trials == 0:
+                return 0
+            expected = getattr(self, "expected_trials_per_participant", None)
+            if isinstance(expected, (int, float)) and expected > 0:
+                return ceil(remaining_trials / expected)
+            return None
+        return None
 
     give_end_feedback_passed = False
 

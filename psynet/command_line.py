@@ -2160,6 +2160,18 @@ def _check_ssh_update(server, app, mode, confirm=True):
 ##########
 
 
+def _warn_archive_redeploy_recruitment() -> None:
+    """Explain how recruitment behaves when redeploying from an archive."""
+    click.echo(
+        "Note: Redeploying from an archive does not restore Redis recruiter "
+        "state (such as a previous Prolific study ID or Lucid survey number). "
+        "On launch, PsyNet sizes the initial recruitment batch from the "
+        "experiment's remaining need (capped at initial_recruitment_size) and "
+        "skips opening recruitment if no more participants are needed. If more "
+        "participants are still needed, a new study or survey will be opened."
+    )
+
+
 def _pre_launch(
     ctx,
     *,
@@ -2218,6 +2230,9 @@ def _pre_launch(
         server=server,
         app=app,
     )
+
+    if archive is not None:
+        _warn_archive_redeploy_recruitment()
 
     if ssh:
         server_info = CONFIGURED_HOSTS[server]
