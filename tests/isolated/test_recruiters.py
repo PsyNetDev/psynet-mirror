@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import MagicMock, PropertyMock, call, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 import dallinger.db
 import dallinger.experiment
@@ -2456,14 +2456,11 @@ def test_lucid_uses_cached_submissions_only_shortly_after_a_rate_limit():
         api_request.assert_called_once()
 
 
-def test_lucid_get_submissions_use_cache_false():
+def test_lucid_get_submissions_passes_timeout():
     service = object.__new__(LucidService)
     service.headers = {"Authorization": "token"}
-    fresh_cached = MagicMock()
-    fresh_cached.get.return_value = [{"respondent_id": "rid-1", "client_status": 1}]
-    fresh_cached.timestamp = datetime.now() - timedelta(minutes=2)
     experiment = MagicMock()
-    experiment.get_last_n_from_class.return_value = [fresh_cached]
+    experiment.get_last_n_from_class.return_value = []
     redis_conn = MagicMock()
     redis_conn.get.return_value = None
     live_sessions = [{"respondent_id": "rid-1", "client_status": 10}]
@@ -2478,34 +2475,12 @@ def test_lucid_get_submissions_use_cache_false():
         patch("psynet.experiment.get_experiment", return_value=experiment),
         patch("psynet.lucid.requests.request", return_value=ok_response) as api_request,
     ):
-        session.query.return_value.filter.return_value.order_by.return_value.all.return_value = [
-            fresh_cached
-        ]
-
-        # Bypasses the <5 min freshness cache and passes EXIT_REQUEST_TIMEOUT
-        assert service.get_submissions(1, use_cache=False) == live_sessions
+        session.query.return_value.filter.return_value.order_by.return_value.all.return_value = []
+        assert service.get_submissions(1) == live_sessions
         api_request.assert_called_once()
         assert (
             api_request.call_args.kwargs["timeout"] == LucidService.EXIT_REQUEST_TIMEOUT
         )
-
-        # Respects the short cooldown when a snapshot was fetched seconds ago
-        api_request.reset_mock()
-        fresh_cached.timestamp = datetime.now() - timedelta(seconds=1)
-        assert (
-            service.get_submissions(1, use_cache=False) == fresh_cached.get.return_value
-        )
-        api_request.assert_not_called()
-
-        # Still respects an active 429 rate-limit backoff window
-        fresh_cached.timestamp = datetime.now() - timedelta(minutes=2)
-        redis_conn.get.return_value = (
-            (datetime.now() - timedelta(minutes=1)).isoformat().encode()
-        )
-        assert (
-            service.get_submissions(1, use_cache=False) == fresh_cached.get.return_value
-        )
-        api_request.assert_not_called()
 
 
 def _make_lucid_service_for_complete():
@@ -2544,11 +2519,18 @@ def test_lucid_complete_respondent_403_marks_completed():
     get_submissions.assert_not_called()
 
 
-def test_lucid_complete_respondent_retries_transient_404():
+@pytest.mark.parametrize(
+    "retry_response",
+    [
+        SimpleNamespace(ok=True, status_code=200, reason="OK"),
+        SimpleNamespace(ok=False, status_code=403, reason="Forbidden"),
+    ],
+    ids=["404-then-200", "404-then-403"],
+)
+def test_lucid_complete_respondent_retries_transient_404(retry_response):
     service = _make_lucid_service_for_complete()
     lucid_rid = _make_lucid_rid()
     response_404 = SimpleNamespace(ok=False, status_code=404, reason="Not Found")
-    response_200 = SimpleNamespace(ok=True, status_code=200, reason="OK")
 
     with (
         patch("psynet.lucid.get_lucid_rid", return_value=lucid_rid),
@@ -2556,7 +2538,7 @@ def test_lucid_complete_respondent_retries_transient_404():
         patch.object(
             service,
             "send_complete_request",
-            side_effect=[response_404, response_200],
+            side_effect=[response_404, retry_response],
         ) as send,
         patch.object(service, "get_submissions") as get_submissions,
     ):
@@ -2568,62 +2550,32 @@ def test_lucid_complete_respondent_retries_transient_404():
     get_submissions.assert_not_called()
 
 
-def test_lucid_complete_respondent_404_reconciles_when_lucid_reports_complete():
+def test_lucid_complete_respondent_404_then_500_logs_warning(caplog):
     service = _make_lucid_service_for_complete()
     lucid_rid = _make_lucid_rid()
     response_404 = SimpleNamespace(ok=False, status_code=404, reason="Not Found")
-    experiment = MagicMock()
-    experiment.recruiter.current_survey_number.return_value = 98765
+    response_500 = SimpleNamespace(
+        ok=False, status_code=500, reason="Internal Server Error"
+    )
 
     with (
+        caplog.at_level("WARNING"),
         patch("psynet.lucid.get_lucid_rid", return_value=lucid_rid),
         patch("psynet.lucid._commit_external_call_state") as commit,
-        patch("psynet.experiment.get_experiment", return_value=experiment),
-        patch.object(
-            service, "send_complete_request", return_value=response_404
-        ) as send,
         patch.object(
             service,
-            "get_submissions",
-            side_effect=[
-                [{"respondent_id": "rid-1", "client_status": 1}],
-                [{"respondent_id": "rid-1", "client_status": 10}],
-            ],
-        ) as get_submissions,
+            "send_complete_request",
+            side_effect=[response_404, response_500],
+        ) as send,
+        patch.object(service, "get_submissions") as get_submissions,
     ):
         service.complete_respondent("rid-1")
 
-    assert lucid_rid.completed_at is not None
-    assert lucid_rid.lucid_status_code == 10
-    commit.assert_called_once_with()
+    assert lucid_rid.completed_at is None
+    commit.assert_not_called()
     assert send.call_count == 2
-    assert get_submissions.call_args_list == [
-        call(98765, use_cache=True),
-        call(98765, use_cache=False),
-    ]
-
-
-def test_lucid_complete_respondent_404_reconciles_from_cached_submissions():
-    service = _make_lucid_service_for_complete()
-    lucid_rid = _make_lucid_rid()
-    response_404 = SimpleNamespace(ok=False, status_code=404, reason="Not Found")
-
-    with (
-        patch("psynet.lucid.get_lucid_rid", return_value=lucid_rid),
-        patch("psynet.lucid._commit_external_call_state") as commit,
-        patch.object(service, "send_complete_request", return_value=response_404),
-        patch.object(
-            service,
-            "get_submissions",
-            return_value=[{"respondent_id": "rid-1", "client_status": 10}],
-        ) as get_submissions,
-    ):
-        service.complete_respondent("rid-1", survey_number=98765)
-
-    assert lucid_rid.completed_at is not None
-    assert lucid_rid.lucid_status_code == 10
-    commit.assert_called_once_with()
-    get_submissions.assert_called_once_with(98765, use_cache=True)
+    get_submissions.assert_not_called()
+    assert "500 Internal Server Error" in caplog.text
 
 
 def test_lucid_complete_respondent_404_reconciles_from_local_status_code_10():
@@ -2634,53 +2586,61 @@ def test_lucid_complete_respondent_404_reconciles_from_local_status_code_10():
     with (
         patch("psynet.lucid.get_lucid_rid", return_value=lucid_rid),
         patch("psynet.lucid._commit_external_call_state") as commit,
-        patch.object(service, "send_complete_request", return_value=response_404),
+        patch.object(
+            service, "send_complete_request", return_value=response_404
+        ) as send,
         patch.object(service, "get_submissions") as get_submissions,
     ):
-        service.complete_respondent("rid-1", survey_number=98765)
+        service.complete_respondent("rid-1")
 
     assert lucid_rid.completed_at is not None
     assert lucid_rid.lucid_status_code == 10
     commit.assert_called_once_with()
+    assert send.call_count == 2
     get_submissions.assert_not_called()
 
 
 @pytest.mark.parametrize(
-    "submissions_side_effect",
-    [
-        [{"respondent_id": "rid-1", "client_status": 1}],
-        [{"respondent_id": "rid-1", "client_status": 20}],
-        [],
-        RuntimeError("Lucid API unavailable"),
-    ],
-    ids=["in-survey", "terminated", "not-found", "lookup-error"],
+    "local_status_code",
+    [None, 1, 20],
+    ids=["unknown", "in-survey", "terminated"],
 )
-def test_lucid_complete_respondent_404_does_not_mark_completed_without_client_code_10(
-    submissions_side_effect, caplog
+def test_lucid_complete_respondent_404_without_local_status_10_warns(
+    local_status_code, caplog
 ):
     service = _make_lucid_service_for_complete()
-    lucid_rid = _make_lucid_rid()
-    response_404 = SimpleNamespace(ok=False, status_code=404, reason="Not Found")
-    get_submissions_kwargs = (
-        {"side_effect": submissions_side_effect}
-        if isinstance(submissions_side_effect, Exception)
-        else {"return_value": submissions_side_effect}
+    lucid_rid = _make_lucid_rid(lucid_status_code=local_status_code)
+    response_404 = SimpleNamespace(
+        ok=False,
+        status_code=404,
+        reason="Not Found",
+        url="https://supplier.example/complete",
+        history=[
+            SimpleNamespace(
+                status_code=302,
+                url="https://samplicio.us/s/ClientCallBack.aspx?RIS=10&RID=rid-1",
+            )
+        ],
     )
 
     with (
         caplog.at_level("WARNING"),
         patch("psynet.lucid.get_lucid_rid", return_value=lucid_rid),
         patch("psynet.lucid._commit_external_call_state") as commit,
-        patch.object(service, "send_complete_request", return_value=response_404),
-        patch.object(service, "get_submissions", **get_submissions_kwargs),
+        patch.object(
+            service, "send_complete_request", return_value=response_404
+        ) as send,
+        patch.object(service, "get_submissions") as get_submissions,
     ):
-        service.complete_respondent("rid-1", survey_number=98765)
+        service.complete_respondent("rid-1")
 
     assert lucid_rid.completed_at is None
     commit.assert_not_called()
+    assert send.call_count == 2
+    get_submissions.assert_not_called()
     assert "404 Not Found" in caplog.text
-    if isinstance(submissions_side_effect, Exception):
-        assert "Lucid API unavailable" in caplog.text
+    assert "https://supplier.example/complete" in caplog.text
+    assert "run_checks" in caplog.text
 
 
 def test_lucid_run_checks_reconciles_completed_at_for_client_code_10():

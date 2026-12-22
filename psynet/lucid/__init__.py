@@ -65,11 +65,8 @@ class LucidService(object):
     EXIT_REQUEST_TIMEOUT = (10, 30)
     #: Lucid client response code for a completed respondent (RIS=10).
     COMPLETE_CLIENT_STATUS = 10
-    #: Retries and delay in seconds for transient 404 responses on completion.
-    COMPLETE_404_MAX_RETRIES = 1
+    #: Delay in seconds before retrying a transient 404 response on completion.
     COMPLETE_404_RETRY_DELAY_S = 1.0
-    #: Minimum interval in seconds between uncached /sessions refreshes.
-    MIN_UNCACHED_REFRESH_INTERVAL_S = 5.0
 
     def __init__(
         self,
@@ -339,75 +336,13 @@ class LucidService(object):
         )
         return self._request("get", redirect_url, timeout=self.EXIT_REQUEST_TIMEOUT)
 
-    def _resolve_survey_number(self, survey_number=None):
-        """Return ``survey_number`` or look it up from the active experiment's recruiter."""
-        if survey_number is not None:
-            return survey_number
-        from psynet.experiment import get_experiment
-
-        exp = get_experiment()
-        recruiter = getattr(exp, "recruiter", None)
-        if recruiter is None or not hasattr(recruiter, "current_survey_number"):
-            return None
-        return recruiter.current_survey_number()
-
     @staticmethod
-    def _find_client_status_in_submissions(submissions, rid):
-        if not submissions:
-            return None
-        for entry in submissions:
-            if entry.get("respondent_id") == rid:
-                return entry.get("client_status")
-        return None
-
-    @staticmethod
-    def _mark_completed(lucid_rid, client_status=None):
+    def _mark_completed(lucid_rid):
         """Record local completion on ``lucid_rid`` and commit immediately."""
         lucid_rid.completed_at = datetime.now()
-        if client_status is not None:
-            lucid_rid.lucid_status_code = client_status
         _commit_external_call_state()
 
-    def _get_respondent_client_status(self, rid, survey_number=None):
-        """Look up a respondent's recorded ``client_status`` from Lucid.
-
-        Checks cached submissions first to avoid unnecessary API calls when
-        Lucid already reported completion, and falls back to an uncached
-        refresh if needed. Returns the client status code if found, or ``None``
-        if the survey number is unavailable, the respondent is not present, or
-        the lookup fails.
-        """
-        try:
-            survey_number = self._resolve_survey_number(survey_number)
-            if survey_number is None:
-                logger.warning(
-                    "LUCID RECRUITER: Cannot reconcile completion for RID '%s': "
-                    "current survey number is unavailable.",
-                    rid,
-                )
-                return None
-
-            cached_submissions = self.get_submissions(survey_number, use_cache=True)
-            if cached_submissions is None:
-                return None
-            cached_status = self._find_client_status_in_submissions(
-                cached_submissions, rid
-            )
-            if cached_status == self.COMPLETE_CLIENT_STATUS:
-                return cached_status
-
-            submissions = self.get_submissions(survey_number, use_cache=False)
-            return self._find_client_status_in_submissions(submissions, rid)
-        except Exception as err:
-            logger.warning(
-                "LUCID RECRUITER: Failed to look up Lucid status for RID '%s' "
-                "during completion reconciliation: %s",
-                rid,
-                err,
-            )
-            return None
-
-    def complete_respondent(self, rid, survey_number=None):
+    def complete_respondent(self, rid):
         _check_external_call_allowed()
         lucid_rid = get_lucid_rid(rid)
 
@@ -419,17 +354,13 @@ class LucidService(object):
 
         response = self.send_complete_request(rid)
         if response.status_code == 404:
-            for attempt in range(self.COMPLETE_404_MAX_RETRIES):
-                self.log(
-                    f"Completion returned status code 404 for RID '{rid}' "
-                    f"(attempt {attempt + 1}/{self.COMPLETE_404_MAX_RETRIES + 1}). "
-                    "Retrying completion request."
-                )
-                if self.COMPLETE_404_RETRY_DELAY_S > 0:
-                    time.sleep(self.COMPLETE_404_RETRY_DELAY_S)
-                response = self.send_complete_request(rid)
-                if response.status_code != 404:
-                    break
+            self.log(
+                f"Completion returned status code 404 for RID '{rid}'. "
+                "Retrying completion request once."
+            )
+            if self.COMPLETE_404_RETRY_DELAY_S > 0:
+                time.sleep(self.COMPLETE_404_RETRY_DELAY_S)
+            response = self.send_complete_request(rid)
 
         if response.ok:
             self._mark_completed(lucid_rid)
@@ -441,34 +372,45 @@ class LucidService(object):
                 "Marking as completed locally."
             )
             self._mark_completed(lucid_rid)
-        elif response.status_code == 404:
-            client_status = (
-                lucid_rid.lucid_status_code
-                if lucid_rid.lucid_status_code == self.COMPLETE_CLIENT_STATUS
-                else self._get_respondent_client_status(
-                    rid, survey_number=survey_number
-                )
-            )
-            if client_status == self.COMPLETE_CLIENT_STATUS:
-                self.log(
-                    f"Completion returned status code 404 for RID '{rid}', "
-                    f"but Lucid already reports client status {client_status} (Complete). "
-                    "Marking as completed locally."
-                )
-                self._mark_completed(lucid_rid, client_status=client_status)
-            else:
-                logger.warning(
-                    "LUCID RECRUITER: Error completing respondent (RID '%s'): "
-                    "%s %s (Lucid client status: %s).",
-                    rid,
-                    response.status_code,
-                    response.reason,
-                    client_status,
-                )
-        else:
+        elif (
+            response.status_code == 404
+            and lucid_rid.lucid_status_code == self.COMPLETE_CLIENT_STATUS
+        ):
             self.log(
-                f"Error completing respondent (RID '{rid}'): "
-                f"{response.status_code} {response.reason}"
+                f"Completion returned status code 404 for RID '{rid}', "
+                f"but Lucid already reports client status {self.COMPLETE_CLIENT_STATUS} (Complete). "
+                "Marking as completed locally."
+            )
+            self._mark_completed(lucid_rid)
+        elif response.status_code == 404:
+            final_url = getattr(response, "url", None)
+            history = getattr(response, "history", None) or []
+            redirect_info = ""
+            if final_url:
+                redirect_info = f" (url={final_url}"
+                if history:
+                    chain = " -> ".join(
+                        f"{getattr(r, 'status_code', '?')} {getattr(r, 'url', '?')}"
+                        for r in history
+                    )
+                    redirect_info += f", redirects=[{chain}]"
+                redirect_info += ")"
+            logger.warning(
+                "LUCID RECRUITER: Error completing respondent (RID '%s'): "
+                "%s %s%s. run_checks will reconcile completed_at once Lucid "
+                "reports client status %s.",
+                rid,
+                response.status_code,
+                response.reason,
+                redirect_info,
+                self.COMPLETE_CLIENT_STATUS,
+            )
+        else:
+            logger.warning(
+                "LUCID RECRUITER: Error completing respondent (RID '%s'): %s %s",
+                rid,
+                response.status_code,
+                response.reason,
             )
 
     def set_termination_details(self, rid, reason=None, details=None):
@@ -543,16 +485,7 @@ class LucidService(object):
         now = datetime.now()
         return (now - timedelta(days=days_lookback)).strftime(timestamp_format)
 
-    def get_submissions(self, survey_number, days_lookback=90, use_cache=True):
-        """Fetch respondent sessions for ``survey_number`` from Lucid.
-
-        When ``use_cache=True`` (the default), returns the most recent
-        ``LucidSubmissions`` snapshot if it is less than 5 minutes old.
-        When ``use_cache=False``, bypasses the 5-minute freshness cache to
-        fetch fresh data, while still returning cached submissions if an active
-        ``429`` rate-limit backoff window is in effect or if a snapshot was
-        already fetched within ``MIN_UNCACHED_REFRESH_INTERVAL_S`` seconds.
-        """
+    def get_submissions(self, survey_number, days_lookback=90):
         assert days_lookback <= 90
         _check_external_call_allowed()
         from datetime import datetime, timedelta
@@ -563,33 +496,21 @@ class LucidService(object):
 
         # Check if there are submissions in the last 5 minutes
         n_minutes = 5
-        if use_cache:
-            n_minutes_ago = datetime.now() - timedelta(minutes=n_minutes)
-            recent_submissions = (
-                session.query(LucidSubmissions)
-                .filter(LucidSubmissions.timestamp >= n_minutes_ago)
-                .order_by(LucidSubmissions.timestamp.desc())
-                .all()
-            )
+        n_minutes_ago = datetime.now() - timedelta(minutes=n_minutes)
+        recent_submissions = (
+            session.query(LucidSubmissions)
+            .filter(LucidSubmissions.timestamp >= n_minutes_ago)
+            .order_by(LucidSubmissions.timestamp.desc())
+            .all()
+        )
 
-            if recent_submissions:
-                last_submission = recent_submissions[0]
-                return last_submission.get()
+        if recent_submissions:
+            last_submission = recent_submissions[0]
+            return last_submission.get()
 
         # Perform API call if no recent submissions
         exp = get_experiment()
         cached_submissions = exp.get_last_n_from_class(LucidSubmissions, limit=1)
-
-        if (
-            not use_cache
-            and len(cached_submissions) > 0
-            and isinstance(cached_submissions[0].timestamp, datetime)
-            and (datetime.now() - cached_submissions[0].timestamp).total_seconds()
-            < self.MIN_UNCACHED_REFRESH_INTERVAL_S
-        ):
-            self.log("Using recently fetched submissions")
-            return cached_submissions[0].get()
-
         last_rate_limit = redis_conn.get(self.RATE_LIMIT_KEY)
         if len(cached_submissions) > 0 and last_rate_limit is not None:
             last_rate_limit = datetime.fromisoformat(last_rate_limit.decode("utf-8"))
@@ -1056,7 +977,7 @@ class DevLucidService(LucidService):
         qualifications = self.recruitment_config.get("qualifications") or []
         self.log(f"Add {len(qualifications)} qualifications to survey {survey_number}.")
 
-    def get_submissions(self, survey_number, days_lookback=90, use_cache=True):
+    def get_submissions(self, survey_number, days_lookback=90):
         """Return no sessions, as nobody enters a simulated survey through Lucid."""
         _check_external_call_allowed()
         return []
