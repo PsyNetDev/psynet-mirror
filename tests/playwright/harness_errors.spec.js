@@ -1,8 +1,11 @@
+const { spawn } = require("node:child_process");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const {
   completeInitialGateway,
   isDestroyedExecutionContext,
+  isPortInUse,
+  stopProcess,
   waitForNextEnabled,
   withExperiment
 } = require("./psynetHarness");
@@ -73,4 +76,79 @@ test("experiment cleanup detaches a page that blocks navigation", { tag: "@both"
     participant.isClosed() || participant.url() === "about:blank",
     "The participant page is still on the experiment after cleanup"
   ).toBe(true);
+});
+
+test("stopProcess terminates detached grandchildren that outlive SIGINT", { tag: "@both" }, async () => {
+  test.setTimeout(30000);
+  const grandchildScript = `
+    const net = require("node:net");
+    process.on("SIGINT", () => {});
+    const server = net.createServer();
+    server.listen(0, "127.0.0.1", () => {
+      process.stdout.write(JSON.stringify({ pid: process.pid, port: server.address().port }) + "\\n");
+    });
+  `;
+  const parentScript = `
+    const { spawn } = require("node:child_process");
+    process.on("SIGINT", () => {});
+    const child = spawn(process.execPath, ["-e", process.argv[1]], {
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+    child.stdout.on("data", (chunk) => process.stdout.write(chunk));
+    setInterval(() => {}, 1000);
+  `;
+  const proc = spawn(process.execPath, ["-e", parentScript, grandchildScript], {
+    detached: true,
+    stdio: ["ignore", "pipe", "ignore"]
+  });
+
+  let grandchildPid = null;
+  try {
+    const info = await new Promise((resolve, reject) => {
+      let buffer = "";
+      const timer = setTimeout(
+        () => reject(new Error("Timed out waiting for detached grandchild to listen")),
+        10000
+      );
+      proc.stdout.on("data", (chunk) => {
+        buffer += chunk.toString();
+        const newline = buffer.indexOf("\n");
+        if (newline >= 0) {
+          clearTimeout(timer);
+          resolve(JSON.parse(buffer.slice(0, newline)));
+        }
+      });
+      proc.once("exit", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Parent exited early with code ${code}`));
+      });
+    });
+    grandchildPid = info.pid;
+    expect(await isPortInUse(info.port)).toBe(true);
+
+    await stopProcess(proc, { graceMs: 300, port: info.port, portWaitMs: 3000 });
+
+    expect(await isPortInUse(info.port)).toBe(false);
+    let grandchildAlive = true;
+    try {
+      process.kill(grandchildPid, 0);
+    } catch (error) {
+      grandchildAlive = error.code !== "ESRCH";
+    }
+    expect(grandchildAlive).toBe(false);
+  } finally {
+    if (grandchildPid) {
+      try {
+        process.kill(-grandchildPid, "SIGKILL");
+      } catch {
+        // Already stopped.
+      }
+    }
+    try {
+      process.kill(-proc.pid, "SIGKILL");
+    } catch {
+      // Already stopped.
+    }
+  }
 });

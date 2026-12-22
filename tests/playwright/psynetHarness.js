@@ -1,4 +1,4 @@
-const { spawn } = require("child_process");
+const { execFileSync, spawn } = require("child_process");
 const fs = require("fs");
 const net = require("net");
 const path = require("path");
@@ -122,6 +122,104 @@ function killProcessTree(proc, signal) {
   } catch (error) {
     if (!error || error.code !== "ESRCH") {
       throw error;
+    }
+  }
+}
+
+function listDescendantProcessTargets(rootPid) {
+  const pids = new Set();
+  const pgids = new Set();
+  if (!rootPid) {
+    return { pids, pgids };
+  }
+  let output;
+  try {
+    output = execFileSync("ps", ["-eo", "pid=,ppid=,pgid="], {
+      encoding: "utf8",
+      timeout: 3000
+    });
+  } catch (error) {
+    console.warn(`Could not list descendant processes for PID ${rootPid}:`, error);
+    return { pids, pgids };
+  }
+
+  const childrenByPpid = new Map();
+  let selfPgid = null;
+  for (const line of output.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 3) {
+      continue;
+    }
+    const pid = Number.parseInt(parts[0], 10);
+    const ppid = Number.parseInt(parts[1], 10);
+    const pgid = Number.parseInt(parts[2], 10);
+    if (!Number.isFinite(pid) || !Number.isFinite(ppid) || !Number.isFinite(pgid)) {
+      continue;
+    }
+    if (pid === process.pid) {
+      selfPgid = pgid;
+    }
+    let children = childrenByPpid.get(ppid);
+    if (!children) {
+      children = [];
+      childrenByPpid.set(ppid, children);
+    }
+    children.push({ pid, pgid });
+  }
+
+  const queue = [rootPid];
+  const visited = new Set([rootPid]);
+  while (queue.length > 0) {
+    const current = queue.shift();
+    for (const child of childrenByPpid.get(current) || []) {
+      if (visited.has(child.pid)) {
+        continue;
+      }
+      visited.add(child.pid);
+      queue.push(child.pid);
+      if (child.pid > 1 && child.pid !== process.pid) {
+        pids.add(child.pid);
+      }
+      if (
+        child.pgid > 1 &&
+        child.pgid !== selfPgid &&
+        child.pgid !== rootPid
+      ) {
+        pgids.add(child.pgid);
+      }
+    }
+  }
+  return { pids, pgids };
+}
+
+function mergeProcessTargets(target, extra) {
+  for (const pid of extra.pids) {
+    target.pids.add(pid);
+  }
+  for (const pgid of extra.pgids) {
+    target.pgids.add(pgid);
+  }
+  return target;
+}
+
+function signalProcessTargets(proc, targets, signal) {
+  killProcessTree(proc, signal);
+  for (const pgid of targets.pgids) {
+    try {
+      process.kill(-pgid, signal);
+    } catch (error) {
+      if (!error || (error.code !== "ESRCH" && error.code !== "EPERM")) {
+        throw error;
+      }
+    }
+  }
+  for (const pid of targets.pids) {
+    try {
+      process.kill(pid, signal);
+    } catch (error) {
+      if (!error || (error.code !== "ESRCH" && error.code !== "EPERM")) {
+        throw error;
+      }
     }
   }
 }
@@ -314,7 +412,13 @@ function stopExperiment(proc) {
   return stopPromises.get(proc);
 }
 
-async function stopProcess(proc) {
+async function stopProcess(proc, options = {}) {
+  const {
+    graceMs = 15000,
+    killWaitMs = 3000,
+    port = DEBUG_PORT,
+    portWaitMs = 10000
+  } = options;
   const waitForExit = (timeoutMs) =>
     new Promise((resolve) => {
       if (proc.exitCode !== null || proc.signalCode !== null) {
@@ -340,22 +444,28 @@ async function stopProcess(proc) {
       proc.once("exit", onExit);
     });
 
+  // Snapshot descendants (including setsid/honcho process groups) before
+  // signaling so a forced SIGKILL cannot orphan web/worker children.
+  const targets = listDescendantProcessTargets(proc.pid);
+
   let exited = proc.exitCode !== null || proc.signalCode !== null;
   if (!exited) {
     killProcessTree(proc, "SIGINT");
-    exited = await waitForExit(3000);
+    exited = await waitForExit(graceMs);
   }
 
   if (!exited) {
-    killProcessTree(proc, "SIGKILL");
-    await waitForExit(3000);
+    mergeProcessTargets(targets, listDescendantProcessTargets(proc.pid));
+    signalProcessTargets(proc, targets, "SIGKILL");
+    await waitForExit(killWaitMs);
   }
 
   // Detached child processes can outlive the parent; ensure the port is actually free.
-  await waitForPortToBeFree(DEBUG_PORT, 10000);
-  if (await isPortInUse(DEBUG_PORT)) {
-    killProcessTree(proc, "SIGKILL");
-    await waitForPortToBeFree(DEBUG_PORT, 10000);
+  await waitForPortToBeFree(port, portWaitMs);
+  if (await isPortInUse(port)) {
+    mergeProcessTargets(targets, listDescendantProcessTargets(proc.pid));
+    signalProcessTargets(proc, targets, "SIGKILL");
+    await waitForPortToBeFree(port, portWaitMs);
   }
 }
 
@@ -1838,7 +1948,9 @@ module.exports = {
   startParticipantsTogether,
   startResponseSubmitTracker,
   stopExperiment,
+  stopProcess,
   stopRunningExperiments,
+  isPortInUse,
   waitForResponseSubmitIncrement,
   waitForMainBodyContains,
   waitForPromptContains,
