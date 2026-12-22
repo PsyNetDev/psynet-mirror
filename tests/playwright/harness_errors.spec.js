@@ -76,7 +76,7 @@ test("experiment cleanup detaches a page that blocks navigation", { tag: "@both"
   ).toBe(true);
 });
 
-test("silenceTimelineHoldSafetyPollState reads wake_token atomically with silencing", { tag: "@both" }, async ({
+test("silenceTimelineHoldSafetyPollState returns a wake token for a silenced hold", { tag: "@both" }, async ({
   page
 }) => {
   test.setTimeout(30000);

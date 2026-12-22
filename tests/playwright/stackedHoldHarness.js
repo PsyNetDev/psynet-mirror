@@ -510,9 +510,10 @@ async function armVisibleHold(
       silenceResult.state,
       `${session.label} hold safety poll was not running`
     ).toBe("silenced");
-    if (!silenceResult.wakeToken) {
-      return false;
-    }
+    expect(
+      silenceResult.wakeToken,
+      `${session.label} live hold is missing a wake token`
+    ).toBeTruthy();
     session.waitingWakeToken = silenceResult.wakeToken;
     session.resumeSinceMs = Date.now();
   } catch (error) {
