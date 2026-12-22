@@ -2456,6 +2456,375 @@ def test_lucid_uses_cached_submissions_only_shortly_after_a_rate_limit():
         api_request.assert_called_once()
 
 
+def test_lucid_get_submissions_passes_timeout():
+    service = object.__new__(LucidService)
+    service.headers = {"Authorization": "token"}
+    experiment = MagicMock()
+    experiment.get_last_n_from_class.return_value = []
+    redis_conn = MagicMock()
+    redis_conn.get.return_value = None
+    live_sessions = [{"respondent_id": "rid-1", "client_status": 10}]
+    ok_response = MagicMock(ok=True, status_code=200)
+    ok_response.json.return_value = {"sessions": live_sessions}
+
+    with (
+        patch("psynet.lucid.session") as session,
+        patch("psynet.lucid.db.session.add"),
+        patch("psynet.lucid._commit_external_call_state"),
+        patch("dallinger.db.redis_conn", redis_conn),
+        patch("psynet.experiment.get_experiment", return_value=experiment),
+        patch("psynet.lucid.requests.request", return_value=ok_response) as api_request,
+    ):
+        session.query.return_value.filter.return_value.order_by.return_value.all.return_value = []
+        assert service.get_submissions(1) == live_sessions
+        api_request.assert_called_once()
+        assert (
+            api_request.call_args.kwargs["timeout"] == LucidService.EXIT_REQUEST_TIMEOUT
+        )
+
+
+def _make_lucid_service_for_complete():
+    service = object.__new__(LucidService)
+    service.COMPLETE_404_RETRY_DELAY_S = 0
+    return service
+
+
+def _make_lucid_rid(rid="rid-1", lucid_status_code=None):
+    return SimpleNamespace(
+        rid=rid,
+        completed_at=None,
+        terminated_at=None,
+        lucid_status_code=lucid_status_code,
+    )
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["completed_at", "terminated_at"],
+    ids=["already-completed", "already-terminated"],
+)
+def test_lucid_complete_respondent_skips_terminal_rid(field):
+    service = _make_lucid_service_for_complete()
+    lucid_rid = _make_lucid_rid()
+    setattr(lucid_rid, field, datetime.now())
+
+    with (
+        patch("psynet.lucid.get_lucid_rid", return_value=lucid_rid),
+        patch("psynet.lucid._commit_external_call_state") as commit,
+        patch.object(service, "send_complete_request") as send,
+    ):
+        service.complete_respondent("rid-1")
+
+    send.assert_not_called()
+    commit.assert_not_called()
+
+
+def test_lucid_complete_respondent_403_marks_completed():
+    service = _make_lucid_service_for_complete()
+    lucid_rid = _make_lucid_rid()
+    response_403 = SimpleNamespace(ok=False, status_code=403, reason="Forbidden")
+
+    with (
+        patch("psynet.lucid.get_lucid_rid", return_value=lucid_rid),
+        patch("psynet.lucid._commit_external_call_state") as commit,
+        patch.object(
+            service, "send_complete_request", return_value=response_403
+        ) as send,
+        patch.object(service, "get_submissions") as get_submissions,
+    ):
+        service.complete_respondent("rid-1")
+
+    assert lucid_rid.completed_at is not None
+    commit.assert_called_once_with()
+    send.assert_called_once_with("rid-1")
+    get_submissions.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "retry_response",
+    [
+        SimpleNamespace(ok=True, status_code=200, reason="OK"),
+        SimpleNamespace(ok=False, status_code=403, reason="Forbidden"),
+    ],
+    ids=["404-then-200", "404-then-403"],
+)
+def test_lucid_complete_respondent_retries_transient_404(retry_response):
+    service = _make_lucid_service_for_complete()
+    lucid_rid = _make_lucid_rid()
+    response_404 = SimpleNamespace(ok=False, status_code=404, reason="Not Found")
+
+    with (
+        patch("psynet.lucid.get_lucid_rid", return_value=lucid_rid),
+        patch("psynet.lucid._commit_external_call_state") as commit,
+        patch.object(
+            service,
+            "send_complete_request",
+            side_effect=[response_404, retry_response],
+        ) as send,
+        patch.object(service, "get_submissions") as get_submissions,
+    ):
+        service.complete_respondent("rid-1")
+
+    assert lucid_rid.completed_at is not None
+    commit.assert_called_once_with()
+    assert send.call_count == 2
+    get_submissions.assert_not_called()
+
+
+def test_lucid_complete_respondent_404_then_500_logs_warning(caplog):
+    service = _make_lucid_service_for_complete()
+    lucid_rid = _make_lucid_rid()
+    response_404 = SimpleNamespace(ok=False, status_code=404, reason="Not Found")
+    response_500 = SimpleNamespace(
+        ok=False, status_code=500, reason="Internal Server Error"
+    )
+
+    with (
+        caplog.at_level("WARNING"),
+        patch("psynet.lucid.get_lucid_rid", return_value=lucid_rid),
+        patch("psynet.lucid._commit_external_call_state") as commit,
+        patch.object(
+            service,
+            "send_complete_request",
+            side_effect=[response_404, response_500],
+        ) as send,
+        patch.object(service, "get_submissions") as get_submissions,
+    ):
+        service.complete_respondent("rid-1")
+
+    assert lucid_rid.completed_at is None
+    commit.assert_not_called()
+    assert send.call_count == 2
+    get_submissions.assert_not_called()
+    assert "500 Internal Server Error" in caplog.text
+
+
+def test_lucid_complete_respondent_404_reconciles_from_local_status_code_10():
+    service = _make_lucid_service_for_complete()
+    lucid_rid = _make_lucid_rid(lucid_status_code=10)
+    response_404 = SimpleNamespace(ok=False, status_code=404, reason="Not Found")
+
+    with (
+        patch("psynet.lucid.get_lucid_rid", return_value=lucid_rid),
+        patch("psynet.lucid._commit_external_call_state") as commit,
+        patch.object(
+            service, "send_complete_request", return_value=response_404
+        ) as send,
+        patch.object(service, "get_submissions") as get_submissions,
+    ):
+        service.complete_respondent("rid-1")
+
+    assert lucid_rid.completed_at is not None
+    assert lucid_rid.lucid_status_code == 10
+    commit.assert_called_once_with()
+    assert send.call_count == 2
+    get_submissions.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "local_status_code",
+    [None, 1, 20],
+    ids=["unknown", "in-survey", "terminated"],
+)
+def test_lucid_complete_respondent_404_without_local_status_10_warns(
+    local_status_code, caplog
+):
+    service = _make_lucid_service_for_complete()
+    lucid_rid = _make_lucid_rid(lucid_status_code=local_status_code)
+    response_404 = SimpleNamespace(
+        ok=False,
+        status_code=404,
+        reason="Not Found",
+        url="https://supplier.example/complete/secret-path?token=supplier-secret#frag",
+        history=[
+            SimpleNamespace(
+                status_code=302,
+                url="https://samplicio.us/s/ClientCallBack.aspx?RIS=10&RID=rid-1&hash=signed-hash-secret",
+            )
+        ],
+    )
+
+    with (
+        caplog.at_level("WARNING"),
+        patch("psynet.lucid.get_lucid_rid", return_value=lucid_rid),
+        patch("psynet.lucid._commit_external_call_state") as commit,
+        patch.object(
+            service, "send_complete_request", return_value=response_404
+        ) as send,
+        patch.object(service, "get_submissions") as get_submissions,
+    ):
+        service.complete_respondent("rid-1")
+
+    assert lucid_rid.completed_at is None
+    commit.assert_not_called()
+    assert send.call_count == 2
+    get_submissions.assert_not_called()
+    assert "404 Not Found" in caplog.text
+    assert "302 https://samplicio.us -> 404 https://supplier.example" in caplog.text
+    assert "run_checks" in caplog.text
+    for leaked in (
+        "ClientCallBack.aspx",
+        "RIS=10",
+        "signed-hash-secret",
+        "secret-path",
+        "supplier-secret",
+        "#frag",
+    ):
+        assert leaked not in caplog.text
+
+
+def test_lucid_run_checks_reconciles_completed_at_for_client_code_10():
+    recruiter = _lucid_recruiter_with_live_survey()
+    completed_entrant = SimpleNamespace(
+        rid="rid-complete",
+        completed_at=None,
+        terminated_at=None,
+        lucid_status=None,
+        lucid_status_code=1,
+        lucid_fulcrum_status=3,
+        lucid_market_place_code="In Client Survey",
+        lucid_last_date=None,
+    )
+    in_survey_entrant = SimpleNamespace(
+        rid="rid-working",
+        completed_at=None,
+        terminated_at=None,
+        lucid_status=None,
+        lucid_status_code=1,
+        lucid_fulcrum_status=3,
+        lucid_market_place_code="In Client Survey",
+        lucid_last_date=None,
+    )
+    recruiter.lucidservice.get_submissions.return_value = [
+        {
+            "respondent_id": "rid-complete",
+            "client_status": 10,
+            "fulcrum_status": 3,
+            "last_date": "2026-12-21T12:00:00Z",
+        },
+        {
+            "respondent_id": "rid-working",
+            "client_status": 1,
+            "fulcrum_status": 3,
+            "last_date": "2026-12-21T12:00:00Z",
+        },
+    ]
+    fake_status = SimpleNamespace(
+        payment_per_hour=10.0,
+        currency="USD",
+        drop_off_rate=0.0,
+        conversion_rate=0.5,
+        incidence_rate=0.5,
+        study_status="live",
+        study_cost=1.0,
+    )
+
+    with (
+        patch.object(recruiter, "get_status", return_value=fake_status),
+        patch("psynet.recruiters.LucidRID") as lucid_rid_cls,
+        patch("psynet.recruiters.LucidStatus"),
+        patch("psynet.recruiters.db.session.add"),
+    ):
+        lucid_rid_cls.query.all.return_value = [completed_entrant, in_survey_entrant]
+        lucid_rid_cls.query.filter_by.return_value.all.return_value = []
+        recruiter.run_checks()
+
+    assert completed_entrant.completed_at is not None
+    assert in_survey_entrant.completed_at is None
+
+
+def test_lucid_run_checks_completed_at_terminal_guards_and_new_entrants():
+    recruiter = _lucid_recruiter_with_live_survey()
+    existing_completed_at = datetime(2026, 1, 1, 12, 0, 0)
+    terminated_entrant = SimpleNamespace(
+        rid="rid-terminated",
+        completed_at=None,
+        terminated_at=datetime(2026, 1, 1, 11, 0, 0),
+        lucid_status=None,
+        lucid_status_code=20,
+        lucid_fulcrum_status=3,
+        lucid_market_place_code="In Client Survey",
+        lucid_last_date=None,
+    )
+    already_completed_entrant = SimpleNamespace(
+        rid="rid-already-complete",
+        completed_at=existing_completed_at,
+        terminated_at=None,
+        lucid_status=None,
+        lucid_status_code=10,
+        lucid_fulcrum_status=3,
+        lucid_market_place_code="In Client Survey",
+        lucid_last_date=None,
+    )
+    recruiter.lucidservice.get_submissions.return_value = [
+        {
+            "respondent_id": "rid-terminated",
+            "client_status": 10,
+            "fulcrum_status": 3,
+            "entry_date": "2026-12-21T11:00:00Z",
+            "last_date": "2026-12-21T12:00:00Z",
+            "panelist_id": "p-1",
+            "supplier_id": 1,
+        },
+        {
+            "respondent_id": "rid-already-complete",
+            "client_status": 10,
+            "fulcrum_status": 3,
+            "entry_date": "2026-12-21T11:00:00Z",
+            "last_date": "2026-12-21T12:00:00Z",
+            "panelist_id": "p-2",
+            "supplier_id": 1,
+        },
+        {
+            "respondent_id": "rid-new-complete",
+            "client_status": 10,
+            "fulcrum_status": 3,
+            "entry_date": "2026-12-21T11:00:00Z",
+            "last_date": "2026-12-21T12:00:00Z",
+            "panelist_id": "p-3",
+            "supplier_id": 1,
+        },
+        {
+            "respondent_id": "rid-new-working",
+            "client_status": 1,
+            "fulcrum_status": 3,
+            "entry_date": "2026-12-21T11:00:00Z",
+            "last_date": "2026-12-21T12:00:00Z",
+            "panelist_id": "p-4",
+            "supplier_id": 1,
+        },
+    ]
+    fake_status = SimpleNamespace(
+        payment_per_hour=10.0,
+        currency="USD",
+        drop_off_rate=0.0,
+        conversion_rate=0.5,
+        incidence_rate=0.5,
+        study_status="live",
+        study_cost=1.0,
+    )
+
+    with (
+        patch.object(recruiter, "get_status", return_value=fake_status),
+        patch("psynet.recruiters.LucidRID") as lucid_rid_cls,
+        patch("psynet.recruiters.LucidStatus"),
+        patch("psynet.recruiters.db.session.add"),
+    ):
+        lucid_rid_cls.query.all.return_value = [
+            terminated_entrant,
+            already_completed_entrant,
+        ]
+        lucid_rid_cls.query.filter_by.return_value.all.return_value = []
+        recruiter.run_checks()
+
+    assert terminated_entrant.completed_at is None
+    assert already_completed_entrant.completed_at == existing_completed_at
+
+    created_by_rid = {c.kwargs["rid"]: c.kwargs for c in lucid_rid_cls.call_args_list}
+    assert created_by_rid["rid-new-complete"]["completed_at"] is not None
+    assert created_by_rid["rid-new-working"]["completed_at"] is None
+
+
 def _lucid_submit_url(ris, rid):
     return f"https://lucid.test/callback?RIS={ris}&RID={rid}"
 
