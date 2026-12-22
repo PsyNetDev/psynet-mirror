@@ -113,114 +113,96 @@ async function waitForPortToBeFree(port, timeoutMs = 15000) {
   return !(await isPortInUse(port));
 }
 
-function killProcessTree(proc, signal) {
-  if (!proc || !proc.pid) {
-    return;
-  }
+function signalProcess(target, signal) {
   try {
-    process.kill(-proc.pid, signal);
+    process.kill(target, signal);
   } catch (error) {
-    if (!error || error.code !== "ESRCH") {
+    // macOS can report EPERM for a group containing only zombies.
+    if (error.code !== "ESRCH" && error.code !== "EPERM") {
       throw error;
     }
   }
 }
 
-function listDescendantProcessTargets(rootPid) {
-  const pids = new Set();
-  const pgids = new Set();
-  if (!rootPid) {
-    return { pids, pgids };
-  }
+function readProcessTable() {
   let output;
   try {
-    output = execFileSync("ps", ["-eo", "pid=,ppid=,pgid="], {
+    output = execFileSync("ps", ["-eo", "pid=,ppid=,pgid=,lstart="], {
       encoding: "utf8",
       timeout: 3000
     });
   } catch (error) {
-    console.warn(`Could not list descendant processes for PID ${rootPid}:`, error);
-    return { pids, pgids };
+    console.warn("Could not read the process table for Playwright server teardown:", error);
+    return null;
+  }
+
+  const processes = new Map();
+  for (const line of output.split(/\r?\n/)) {
+    const [pidText, ppidText, pgidText, ...started] = line.trim().split(/\s+/);
+    const [pid, ppid, pgid] = [pidText, ppidText, pgidText].map(Number);
+    if (
+      Number.isInteger(pid) &&
+      Number.isInteger(ppid) &&
+      Number.isInteger(pgid) &&
+      started.length
+    ) {
+      processes.set(pid, { pid, ppid, pgid, started: started.join(" ") });
+    }
+  }
+  return processes;
+}
+
+function rememberProcessTree(rootPid, processes, targets) {
+  const root = processes?.get(rootPid);
+  // The debug server is spawned as a process-group leader. Do not follow a
+  // reused root PID into another process tree.
+  if (
+    !root ||
+    root.pgid !== rootPid ||
+    (targets.has(rootPid) && targets.get(rootPid) !== root.started)
+  ) {
+    return;
   }
 
   const childrenByPpid = new Map();
-  let selfPgid = null;
-  for (const line of output.split(/\r?\n/)) {
-    const parts = line.trim().split(/\s+/);
-    if (parts.length < 3) {
+  for (const entry of processes.values()) {
+    if (!childrenByPpid.has(entry.ppid)) {
+      childrenByPpid.set(entry.ppid, []);
+    }
+    childrenByPpid.get(entry.ppid).push(entry);
+  }
+
+  const pending = [root];
+  const visited = new Set();
+  while (pending.length) {
+    const { pid, started } = pending.pop();
+    if (visited.has(pid)) {
       continue;
     }
-    const pid = Number.parseInt(parts[0], 10);
-    const ppid = Number.parseInt(parts[1], 10);
-    const pgid = Number.parseInt(parts[2], 10);
-    if (!Number.isFinite(pid) || !Number.isFinite(ppid) || !Number.isFinite(pgid)) {
+    visited.add(pid);
+    targets.set(pid, started);
+    pending.push(...(childrenByPpid.get(pid) || []));
+  }
+}
+
+function killRememberedProcesses(rootPgid, processes, targets) {
+  const selfPgid = processes.get(process.pid)?.pgid;
+  const groups = new Set();
+  for (const [pid, started] of targets) {
+    const entry = processes.get(pid);
+    // A group is eligible only while it has a member observed in our tree
+    // whose start time still matches. Never trust a stale numeric PID/PGID.
+    if (entry?.started !== started || entry.pgid === rootPgid || pid <= 1 || pid === process.pid) {
       continue;
     }
-    if (pid === process.pid) {
-      selfPgid = pgid;
-    }
-    let children = childrenByPpid.get(ppid);
-    if (!children) {
-      children = [];
-      childrenByPpid.set(ppid, children);
-    }
-    children.push({ pid, pgid });
-  }
-
-  const queue = [rootPid];
-  const visited = new Set([rootPid]);
-  while (queue.length > 0) {
-    const current = queue.shift();
-    for (const child of childrenByPpid.get(current) || []) {
-      if (visited.has(child.pid)) {
-        continue;
-      }
-      visited.add(child.pid);
-      queue.push(child.pid);
-      if (child.pid > 1 && child.pid !== process.pid) {
-        pids.add(child.pid);
-      }
-      if (
-        child.pgid > 1 &&
-        child.pgid !== selfPgid &&
-        child.pgid !== rootPid
-      ) {
-        pgids.add(child.pgid);
-      }
+    if (selfPgid !== undefined && entry.pgid > 1 && entry.pgid !== selfPgid) {
+      groups.add(entry.pgid);
+    } else {
+      signalProcess(pid, "SIGKILL");
     }
   }
-  return { pids, pgids };
-}
-
-function mergeProcessTargets(target, extra) {
-  for (const pid of extra.pids) {
-    target.pids.add(pid);
-  }
-  for (const pgid of extra.pgids) {
-    target.pgids.add(pgid);
-  }
-  return target;
-}
-
-function signalProcessTargets(proc, targets, signal) {
-  killProcessTree(proc, signal);
-  for (const pgid of targets.pgids) {
-    try {
-      process.kill(-pgid, signal);
-    } catch (error) {
-      if (!error || (error.code !== "ESRCH" && error.code !== "EPERM")) {
-        throw error;
-      }
-    }
-  }
-  for (const pid of targets.pids) {
-    try {
-      process.kill(pid, signal);
-    } catch (error) {
-      if (!error || (error.code !== "ESRCH" && error.code !== "EPERM")) {
-        throw error;
-      }
-    }
+  for (const pgid of groups) {
+    signalProcess(-pgid, "SIGKILL");
   }
 }
 
@@ -413,15 +395,19 @@ function stopExperiment(proc) {
 }
 
 async function stopProcess(proc, options = {}) {
+  if (!proc.pid) {
+    return;
+  }
   const {
     graceMs = 15000,
     killWaitMs = 3000,
     port = DEBUG_PORT,
     portWaitMs = 10000
   } = options;
+  const hasExited = () => proc.exitCode !== null || proc.signalCode !== null;
   const waitForExit = (timeoutMs) =>
     new Promise((resolve) => {
-      if (proc.exitCode !== null || proc.signalCode !== null) {
+      if (hasExited()) {
         resolve(true);
         return;
       }
@@ -444,27 +430,36 @@ async function stopProcess(proc, options = {}) {
       proc.once("exit", onExit);
     });
 
-  // Snapshot descendants (including setsid/honcho process groups) before
-  // signaling so a forced SIGKILL cannot orphan web/worker children.
-  const targets = listDescendantProcessTargets(proc.pid);
+  const targets = new Map();
+  const forceKill = () => {
+    const processes = readProcessTable();
+    if (!hasExited()) {
+      rememberProcessTree(proc.pid, processes, targets);
+    }
+    // Keep cleaning up the launcher's own group even after its leader exits.
+    // If a leader is visible, skip it when the PID no longer identifies ours.
+    const root = processes?.get(proc.pid);
+    if (!root || targets.get(proc.pid) === root.started) {
+      signalProcess(-proc.pid, "SIGKILL");
+    }
+    if (processes) {
+      killRememberedProcesses(proc.pid, processes, targets);
+    }
+  };
 
-  let exited = proc.exitCode !== null || proc.signalCode !== null;
-  if (!exited) {
-    killProcessTree(proc, "SIGINT");
-    exited = await waitForExit(graceMs);
-  }
-
-  if (!exited) {
-    mergeProcessTargets(targets, listDescendantProcessTargets(proc.pid));
-    signalProcessTargets(proc, targets, "SIGKILL");
-    await waitForExit(killWaitMs);
+  if (!hasExited()) {
+    // Remember detached honcho groups before SIGINT can reparent them.
+    rememberProcessTree(proc.pid, readProcessTable(), targets);
+    signalProcess(-proc.pid, "SIGINT");
+    if (!(await waitForExit(graceMs))) {
+      forceKill();
+      await waitForExit(killWaitMs);
+    }
   }
 
   // Detached child processes can outlive the parent; ensure the port is actually free.
-  await waitForPortToBeFree(port, portWaitMs);
-  if (await isPortInUse(port)) {
-    mergeProcessTargets(targets, listDescendantProcessTargets(proc.pid));
-    signalProcessTargets(proc, targets, "SIGKILL");
+  if (!(await waitForPortToBeFree(port, portWaitMs))) {
+    forceKill();
     const freed = await waitForPortToBeFree(port, portWaitMs);
     if (!freed) {
       console.warn(
