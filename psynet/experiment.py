@@ -3962,7 +3962,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             # waiting on the recruit advisory lock, preserving strict lock order
             # (advisory lock -> ExperimentConfig row lock) against
             # _adjust_pending_places().
-            db.session.commit()
+            _commit_external_call_state()
             self._acquire_recruit_lock()
         try:
             if self.need_more_participants:
@@ -3982,7 +3982,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 db.session.rollback()
             raise
         if tracks_pending:
-            db.session.commit()
+            _commit_external_call_state()
 
     @property
     def need_more_participants(self):
@@ -9109,12 +9109,38 @@ def _is_missing_table_error(exc: BaseException) -> bool:
     return "no such table" in msg or "undefinedtable" in msg
 
 
+def _set_pending_places(value: int) -> None:
+    """Set ``ExperimentConfig.pending_places`` to ``value``, floored at 0.
+
+    Called when opening a new study so any stale count carried over from a
+    restored archive is replaced rather than accumulated.
+    """
+    new_value = max(0, value)
+    try:
+        with db.session.begin_nested():
+            config_row = (
+                ExperimentConfig.query.with_for_update().populate_existing().get(1)
+            )
+            if config_row is None:
+                return
+            config_row.pending_places = new_value
+    except (ProgrammingError, OperationalError) as exc:
+        if not _is_missing_table_error(exc):
+            raise
+        logger.warning(
+            "Skipping pending_places reset (%d): ExperimentConfig table unavailable.",
+            new_value,
+            exc_info=True,
+        )
+
+
 def _adjust_pending_places(delta: int) -> None:
     """Adjust ``ExperimentConfig.pending_places`` by ``delta``, floored at 0.
 
-    Called by slot-based recruiters when places are opened or requested
-    (``delta > 0``) and by :meth:`Experiment.create_participant` when a new
-    participant claims a place (``delta == -1``).
+    Called by slot-based recruiters when additional places are requested
+    (``delta > 0``) or released after a failed request (``delta < 0``), and by
+    :meth:`Experiment.create_participant` when a new participant claims a place
+    (``delta == -1``).
     """
     if delta == 0:
         return

@@ -6,6 +6,7 @@ from unittest.mock import PropertyMock, patch
 
 import pytest
 from dallinger import db
+from dallinger.config import get_config
 from dallinger.prolific import ProlificServiceException
 from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError
@@ -75,17 +76,16 @@ def _make_trial_maker(
 def _setup_dev_prolific(experiment, *, auto_recruit=True, recruitment_config=None):
     experiment.setup_experiment_config()
     experiment.setup_experiment_variables()
+    config = get_config(load=True)
+    config.set("id", _uid())
+    config.set("auto_recruit", auto_recruit)
+    config.set("prolific_estimated_completion_minutes", 5)
+    config.set("prolific_is_custom_screening", False)
+    config.set("prolific_project", "Project Pilot")
+    config.set("prolific_workspace", "Workspace Pilot")
+    config.set("prolific_screen_out_slots", 10)
+    config.set("prolific_recruitment_config", json.dumps(recruitment_config or {}))
     recruiter = DevProlificRecruiter()
-    recruiter.config.set("id", _uid())
-    recruiter.config.set("auto_recruit", auto_recruit)
-    recruiter.config.set("prolific_estimated_completion_minutes", 5)
-    recruiter.config.set("prolific_is_custom_screening", False)
-    recruiter.config.set("prolific_project", "Project Pilot")
-    recruiter.config.set("prolific_workspace", "Workspace Pilot")
-    recruiter.config.set("prolific_screen_out_slots", 10)
-    recruiter.config.set(
-        "prolific_recruitment_config", json.dumps(recruitment_config or {})
-    )
     experiment.recruiter = recruiter
     return recruiter
 
@@ -214,6 +214,38 @@ class TestPendingPlaces:
         recruiter.open_recruitment(n=2)
         db.session.commit()
         assert experiment.num_pending_places == 4
+
+    def test_open_recruitment_resets_stale_pending_places(self, db_session):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+
+        # Simulate stale pending_places carried over from a restored archive.
+        config_row = ExperimentConfig.query.get(1)
+        config_row.pending_places = 3
+        db.session.commit()
+        assert experiment.num_pending_places == 3
+
+        # If study creation fails, pending_places resets to 0 rather than
+        # keeping stale places.
+        with patch.object(
+            recruiter.prolificservice,
+            "create_study",
+            side_effect=ProlificServiceException("create_study failed"),
+        ):
+            with pytest.raises(ProlificServiceException):
+                recruiter.open_recruitment(n=2)
+        assert experiment.num_pending_places == 0
+
+        # When opening a new study with stale pending_places, the count is
+        # replaced with n (2), not added (5).
+        config_row = ExperimentConfig.query.get(1)
+        config_row.pending_places = 3
+        db.session.commit()
+        assert experiment.num_pending_places == 3
+
+        recruiter.open_recruitment(n=2)
+        db.session.commit()
+        assert experiment.num_pending_places == 2
 
     def test_failed_recruit_call_does_not_tally_pending_place(self, db_session):
         experiment = get_experiment()

@@ -1682,7 +1682,7 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
         try:
             db.session.rollback()
             _adjust_pending_places(-n_places)
-            db.session.commit()
+            _commit_external_call_state()
         except Exception:
             logger.warning(
                 "Failed to release %d optimistically reserved pending place(s).",
@@ -1692,7 +1692,10 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
             try:
                 db.session.rollback()
             except Exception:
-                pass
+                logger.warning(
+                    "Failed to roll back database session after pending-place release error.",
+                    exc_info=True,
+                )
 
     def open_recruitment(self, n: int = 1) -> dict:
         """Create the Prolific study, adding guidance when creation fails
@@ -1703,12 +1706,18 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
         PsyNet, so a workspace lacking the gate would fail here with an
         otherwise cryptic Prolific error.
         """
-        from .experiment import _adjust_pending_places
+        from .experiment import _set_pending_places
 
-        n_places = self._initial_places_requested(n)
-        if n_places > 0:
-            _adjust_pending_places(n_places)
-            db.session.commit()
+        if (
+            getattr(self, "store", None) is not None
+            and getattr(self, "config", None) is not None
+            and self.is_in_progress
+        ):
+            return super().open_recruitment(n=n)
+
+        n_places = max(0, self._initial_places_requested(n))
+        _set_pending_places(n_places)
+        _commit_external_call_state()
         try:
             return super().open_recruitment(n=n)
         except Exception as exc:
@@ -1737,7 +1746,7 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
         n_places = int(n)
         if n_places > 0:
             _adjust_pending_places(n_places)
-            db.session.commit()
+            _commit_external_call_state()
         try:
             return super().recruit(n=n)
         except Exception:
