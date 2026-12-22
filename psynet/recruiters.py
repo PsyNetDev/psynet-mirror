@@ -2924,6 +2924,13 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
                         if getattr(entrant, field) != row[api_field]:
                             setattr(entrant, field, row[api_field])
                             changed = True
+                    if (
+                        row.client_status == LucidService.COMPLETE_CLIENT_STATUS
+                        and entrant.completed_at is None
+                        and entrant.terminated_at is None
+                    ):
+                        entrant.completed_at = datetime.now()
+                        changed = True
                     if changed:
                         db.session.add(entrant)
                 else:
