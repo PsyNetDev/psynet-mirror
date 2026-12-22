@@ -3915,9 +3915,16 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         return bool(getattr(self.recruiter_class, "tracks_pending_places", False))
 
     @property
+    def _counts_pending_places(self) -> bool:
+        """Return whether pending places are currently counted in recruitment criteria."""
+        return (
+            not _ignore_pending_places.get() and self._recruiter_tracks_pending_places
+        )
+
+    @property
     def num_pending_places(self) -> int:
         """Return places requested on the recruiter not yet taken by a participant."""
-        if _ignore_pending_places.get() or not self._recruiter_tracks_pending_places:
+        if not self._counts_pending_places:
             return 0
         try:
             with db.session.begin_nested():
@@ -4104,10 +4111,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         """
         if os.environ.get("PSYNET_PERFORMANCE_TEST") == "1":
             return False
-        if self.num_working_participants != 0:
-            return False
         with _ignoring_pending_places():
-            return not self.need_more_participants
+            if self.need_more_participants:
+                return False
+        return self.num_working_participants == 0
 
     def assignment_abandoned(self, participant):
         self._handle_premature_exit(participant, "assignment_abandoned")

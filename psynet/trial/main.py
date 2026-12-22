@@ -2644,52 +2644,81 @@ class TrialMaker(Module):
     def _wrapup_core(self):
         return join(CodeBlock(self.on_complete))
 
-    @property
-    def n_complete_participants(self):
-        """Number of participants who count as complete for this TrialMaker's quota."""
+    def _complete_participants_count_query(self):
+        """Build the count query for participants who count as complete."""
         if self.n_participants_completion == "trial_maker":
-            return self._n_trial_maker_complete_participants
-        return Participant.query.filter_by(complete=True).count()
-
-    @property
-    def n_working_participants(self):
-        """Number of in-progress participants occupying a slot in this TrialMaker's quota."""
-        if self.n_participants_completion == "trial_maker":
-            return self._n_trial_maker_working_participants
-        return Participant.query.filter_by(status="working", failed=False).count()
-
-    @property
-    def _n_trial_maker_complete_participants(self):
-        """Count distinct participants who have finished this TrialMaker."""
-        n = (
-            db.session.query(func.count(distinct(ModuleState.participant_id)))
-            .filter(
+            return db.session.query(
+                func.count(distinct(ModuleState.participant_id))
+            ).filter(
                 ModuleState.module_id == self.id,
                 ModuleState.finished.is_(True),
             )
-            .scalar()
+        return db.session.query(func.count(Participant.id)).filter(
+            Participant.complete.is_(True)
         )
-        return n or 0
 
-    @property
-    def _n_trial_maker_working_participants(self):
-        """Count working non-failed participants who have not finished this TrialMaker."""
-        finished_this_module = exists().where(
-            ModuleState.participant_id == Participant.id,
-            ModuleState.module_id == self.id,
-            ModuleState.finished.is_(True),
-        )
-        n = (
-            db.session.query(func.count(distinct(Participant.id)))
-            .filter(
+    def _working_participants_count_query(self):
+        """Build the count query for working participants occupying a quota slot."""
+        if self.n_participants_completion == "trial_maker":
+            finished_this_module = exists().where(
+                ModuleState.participant_id == Participant.id,
+                ModuleState.module_id == self.id,
+                ModuleState.finished.is_(True),
+            )
+            return db.session.query(func.count(distinct(Participant.id))).filter(
                 Participant.status == "working",
                 Participant.failed.is_(False),
                 Participant.early_exited.is_(False),
                 ~finished_this_module,
             )
-            .scalar()
+        return db.session.query(func.count(Participant.id)).filter(
+            Participant.status == "working",
+            Participant.failed.is_(False),
         )
-        return n or 0
+
+    @property
+    def n_complete_participants(self):
+        """Number of participants who count as complete for this TrialMaker's quota."""
+        return self._complete_participants_count_query().scalar() or 0
+
+    @property
+    def n_working_participants(self):
+        """Number of in-progress participants occupying a slot in this TrialMaker's quota."""
+        return self._working_participants_count_query().scalar() or 0
+
+    def _n_participants_snapshot(self):
+        """Read complete, working, and pending-place counts in one SQL statement.
+
+        Executing all three subqueries in a single ``SELECT`` ensures PostgreSQL
+        evaluates them against one MVCC snapshot, so a concurrent participant
+        signup cannot commit between reading ``n_working`` and reading
+        ``pending_places`` and be missed by both.
+        """
+        from sqlalchemy.exc import OperationalError, ProgrammingError
+
+        from ..experiment import ExperimentConfig, _is_missing_table_error
+
+        complete_subquery = self._complete_participants_count_query().scalar_subquery()
+        working_subquery = self._working_participants_count_query().scalar_subquery()
+        pending_subquery = (
+            db.session.query(ExperimentConfig.pending_places)
+            .filter(ExperimentConfig.id == 1)
+            .scalar_subquery()
+        )
+        try:
+            with db.session.begin_nested():
+                n_complete, n_working, n_pending = db.session.execute(
+                    select(complete_subquery, working_subquery, pending_subquery)
+                ).one()
+        except (ProgrammingError, OperationalError) as exc:
+            if not _is_missing_table_error(exc):
+                raise
+            logger.warning(
+                "Returning 0 pending_places: ExperimentConfig table unavailable.",
+                exc_info=True,
+            )
+            return self.n_complete_participants, self.n_working_participants, 0
+        return n_complete or 0, n_working or 0, max(0, n_pending or 0)
 
     @property
     def n_viable_participants(self):
@@ -2781,9 +2810,12 @@ class TrialMaker(Module):
         return False
 
     def n_participants_criterion(self, experiment):
-        n_complete = self.n_complete_participants
-        n_working = self.n_working_participants
-        n_pending = experiment.num_pending_places
+        if getattr(experiment, "_counts_pending_places", False) is True:
+            n_complete, n_working, n_pending = self._n_participants_snapshot()
+        else:
+            n_complete = self.n_complete_participants
+            n_working = self.n_working_participants
+            n_pending = experiment.num_pending_places
         logger.debug(
             "Target number of participants = %i, completion counted at %s, "
             "number of completed participants = %i, number of working participants = %i, "

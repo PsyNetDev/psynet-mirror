@@ -2,12 +2,12 @@ import json
 import threading
 import time
 import uuid
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 import pytest
 from dallinger import db
 from dallinger.prolific import ProlificServiceException
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError
 
 from psynet.experiment import ExperimentConfig, get_experiment
@@ -327,6 +327,7 @@ class TestPendingPlaces:
             t1.join(timeout=10)
             t2.join(timeout=10)
 
+        assert not t1.is_alive() and not t2.is_alive()
         assert not errors
         assert len(recruit_calls) == 1
         assert experiment.num_pending_places == 1
@@ -390,12 +391,12 @@ class TestPendingPlaces:
             )
         ]
 
-        recruiter.open_recruitment(n=2)
+        recruiter.open_recruitment(n=1)
         db.session.commit()
         p1 = _join_participant(experiment)
         _complete_participant(p1)
-        # 1 complete + 0 working + 1 pending = 2 < 3 -> recruit() will call Prolific API
-        assert experiment.num_pending_places == 1
+        # 1 complete + 0 working + 0 pending = 1 < 3 -> recruit() will call Prolific API
+        assert experiment.num_pending_places == 0
 
         in_api_call = threading.Event()
         allow_api_return = threading.Event()
@@ -424,16 +425,157 @@ class TestPendingPlaces:
             t.start()
             assert in_api_call.wait(timeout=5)
 
-            # Participant creation must not block on the in-flight Prolific HTTP call.
+            # Place is optimistically reserved before the HTTP call, so an early
+            # participant signing up while Prolific's response is still in flight
+            # does not block and cleanly consumes the reserved place instead of
+            # leaving a phantom pending place after recruit() returns.
+            assert experiment.num_pending_places == 1
             _join_participant(experiment)
             assert experiment.num_pending_places == 0
 
             allow_api_return.set()
             t.join(timeout=5)
 
+        assert not t.is_alive()
         assert not errors
-        # Pending count reflects both -1 (participant joined) and +1 (recruit succeeded).
-        assert experiment.num_pending_places == 1
+        assert experiment.num_pending_places == 0
+
+    def test_optimistic_reservation_released_on_api_error(self, db_session):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+
+        # open_recruitment reserves before calling create_study and releases on failure.
+        seen_during_open = []
+
+        def failing_create_study(*args, **kwargs):
+            seen_during_open.append(experiment.num_pending_places)
+            raise ProlificServiceException("create_study failed")
+
+        with patch.object(
+            recruiter.prolificservice,
+            "create_study",
+            side_effect=failing_create_study,
+        ):
+            with pytest.raises(ProlificServiceException):
+                recruiter.open_recruitment(n=2)
+
+        assert seen_during_open == [2]
+        assert experiment.num_pending_places == 0
+
+        # recruit reserves before calling add_participants_to_study and releases on failure.
+        recruiter.open_recruitment(n=1)
+        _join_participant(experiment)
+        assert experiment.num_pending_places == 0
+
+        seen_during_recruit = []
+
+        def failing_add(*args, **kwargs):
+            seen_during_recruit.append(experiment.num_pending_places)
+            raise ProlificServiceException("add_participants_to_study failed")
+
+        with patch.object(
+            recruiter.prolificservice,
+            "add_participants_to_study",
+            side_effect=failing_add,
+        ):
+            with pytest.raises(ProlificServiceException):
+                recruiter.recruit(n=1)
+
+        assert seen_during_recruit == [1]
+        assert experiment.num_pending_places == 0
+
+    @pytest.mark.parametrize("completion_mode", ["experiment", "trial_maker"])
+    def test_n_participants_criterion_reads_single_sql_snapshot(
+        self, db_session, completion_mode
+    ):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+        trial_maker = _make_trial_maker(
+            target_n_participants=2, n_participants_completion=completion_mode
+        )
+        recruiter.open_recruitment(n=2)
+
+        p1 = _join_participant(experiment)
+        if completion_mode == "trial_maker":
+            trial_maker.start(p1)
+            trial_maker.end(p1)
+            db.session.commit()
+        else:
+            _complete_participant(p1)
+
+        # 1 complete + 0 working + 1 pending == 2 -> quota met
+        select_statements = []
+
+        def record_select(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().upper().startswith("SELECT"):
+                select_statements.append(statement)
+
+        event.listen(db.engine, "before_cursor_execute", record_select)
+        try:
+            assert not trial_maker.n_participants_criterion(experiment)
+        finally:
+            event.remove(db.engine, "before_cursor_execute", record_select)
+
+        assert len(select_statements) == 1
+
+        # Once the pending participant signs up (1 complete + 1 working + 0 pending == 2),
+        # the single-snapshot criterion still reports quota met.
+        _join_participant(experiment)
+        assert experiment.num_pending_places == 0
+        assert not trial_maker.n_participants_criterion(experiment)
+
+    def test_is_complete_checks_need_more_participants_before_working_count(
+        self, db_session
+    ):
+        experiment = get_experiment()
+        _setup_dev_prolific(experiment, auto_recruit=True)
+        call_order = []
+
+        def record_need_more():
+            call_order.append("need_more_participants")
+            return False
+
+        def record_working():
+            call_order.append("num_working_participants")
+            return 0
+
+        with (
+            patch.object(
+                type(experiment),
+                "need_more_participants",
+                new_callable=PropertyMock,
+                side_effect=record_need_more,
+            ),
+            patch.object(
+                type(experiment),
+                "num_working_participants",
+                new_callable=PropertyMock,
+                side_effect=record_working,
+            ),
+        ):
+            assert experiment.is_complete() is True
+
+        assert call_order == ["need_more_participants", "num_working_participants"]
+
+        # When need_more_participants is True, num_working_participants is not read.
+        call_order.clear()
+        with (
+            patch.object(
+                type(experiment),
+                "need_more_participants",
+                new_callable=PropertyMock,
+                side_effect=lambda: call_order.append("need_more_participants") or True,
+            ),
+            patch.object(
+                type(experiment),
+                "num_working_participants",
+                new_callable=PropertyMock,
+                side_effect=record_working,
+            ),
+        ):
+            assert experiment.is_complete() is False
+
+        assert call_order == ["need_more_participants"]
 
     def test_create_participant_rollback_preserves_pending_places(self, db_session):
         experiment = get_experiment()

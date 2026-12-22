@@ -1674,6 +1674,26 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                 return int(parsed["total_available_places"])
         return int(n)
 
+    @staticmethod
+    def _release_pending_places(n_places: int) -> None:
+        """Release optimistically reserved pending places after a failed API call."""
+        from .experiment import _adjust_pending_places
+
+        try:
+            db.session.rollback()
+            _adjust_pending_places(-n_places)
+            db.session.commit()
+        except Exception:
+            logger.warning(
+                "Failed to release %d optimistically reserved pending place(s).",
+                n_places,
+                exc_info=True,
+            )
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
+
     def open_recruitment(self, n: int = 1) -> dict:
         """Create the Prolific study, adding guidance when creation fails
         while screen-out payment is enabled.
@@ -1683,10 +1703,21 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
         PsyNet, so a workspace lacking the gate would fail here with an
         otherwise cryptic Prolific error.
         """
+        from .experiment import _adjust_pending_places
+
+        n_places = self._initial_places_requested(n)
+        if n_places > 0:
+            _adjust_pending_places(n_places)
+            db.session.commit()
         try:
-            response = super().open_recruitment(n=n)
-        except ProlificServiceException:
-            if self.pays_unsuccessful_participants_via_screen_out:
+            return super().open_recruitment(n=n)
+        except Exception as exc:
+            if n_places > 0:
+                self._release_pending_places(n_places)
+            if (
+                isinstance(exc, ProlificServiceException)
+                and self.pays_unsuccessful_participants_via_screen_out
+            ):
                 logger.error(
                     "Study creation failed while screen-out payment was "
                     "enabled (the default). If the error concerns completion "
@@ -1696,20 +1727,23 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                     PROLIFIC_SCREEN_OUT_ACTION,
                 )
             raise
-        from .experiment import _adjust_pending_places
-
-        _adjust_pending_places(self._initial_places_requested(n))
-        return response
 
     def recruit(self, n: int = 1):
         """Request ``n`` more places on Prolific and tally them as pending."""
         if not self.config.get("auto_recruit"):
             return super().recruit(n=n)
-        result = super().recruit(n=n)
         from .experiment import _adjust_pending_places
 
-        _adjust_pending_places(n)
-        return result
+        n_places = int(n)
+        if n_places > 0:
+            _adjust_pending_places(n_places)
+            db.session.commit()
+        try:
+            return super().recruit(n=n)
+        except Exception:
+            if n_places > 0:
+                self._release_pending_places(n_places)
+            raise
 
     def approve_hit(self, assignment_id: str):
         """COMPLETE an ACTIVE/TIMED-OUT row, or Approve one already AWAITING REVIEW."""

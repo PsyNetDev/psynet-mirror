@@ -6722,10 +6722,7 @@ def test_performance_test_bot_counts():
 def test_experiment_never_completes_during_performance_test(monkeypatch):
     from psynet.experiment import Experiment
 
-    idle = Mock(
-        need_more_participants=False,
-        num_working_participants=0,
-    )
+    idle = Mock(need_more_participants=False, num_working_participants=0)
     monkeypatch.delenv("PSYNET_PERFORMANCE_TEST", raising=False)
     assert Experiment.is_complete(idle) is True
 
