@@ -62,6 +62,13 @@ class _FakeTrialMaker(TrialMaker):
         return self._fake_trials_pending
 
 
+class _FakeStore(dict):
+    """In-memory substitute for Dallinger's ``RedisStore``."""
+
+    def set(self, key, value):
+        self[key] = str(value)
+
+
 class _FakeExperiment(Experiment):
     @property
     def var(self):
@@ -184,6 +191,64 @@ class TestArchiveInitialRecruitmentSize:
             criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
         )
         assert exp._archive_initial_recruitment_size() == 1
+
+    def test_restored_working_participants_do_not_stall_initial_batch(self):
+        tm = _FakeTrialMaker(
+            recruit_mode="n_participants",
+            target_n_participants=10,
+            n_complete=9,
+            n_working=1,
+        )
+        exp = _make_experiment(
+            initial_recruitment_size=10,
+            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
+        )
+        assert exp._archive_initial_recruitment_size() == 1
+
+    def test_restored_pending_trials_do_not_stall_n_trials_batch(self):
+        tm = _FakeTrialMaker(
+            recruit_mode="n_trials",
+            n_trials_still_required=4,
+            n_trials_pending=4,
+            expected_trials_per_participant=4,
+        )
+        exp = _make_experiment(
+            initial_recruitment_size=10,
+            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
+        )
+        assert exp._archive_initial_recruitment_size() == 1
+
+    def test_customized_builtin_criterion_true_falls_back_to_configured(self):
+        class _CustomCriterionTrialMaker(_FakeTrialMaker):
+            def selected_recruit_criterion(self, experiment):
+                return True
+
+        tm = _CustomCriterionTrialMaker(
+            recruit_mode="n_participants",
+            target_n_participants=10,
+            n_complete=10,
+        )
+        exp = _make_experiment(
+            initial_recruitment_size=10,
+            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
+        )
+        assert exp._archive_initial_recruitment_size() == 10
+
+    def test_customized_builtin_criterion_false_returns_zero(self):
+        class _CustomCriterionTrialMaker(_FakeTrialMaker):
+            def selected_recruit_criterion(self, experiment):
+                return False
+
+        tm = _CustomCriterionTrialMaker(
+            recruit_mode="n_participants",
+            target_n_participants=10,
+            n_complete=2,
+        )
+        exp = _make_experiment(
+            initial_recruitment_size=10,
+            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
+        )
+        assert exp._archive_initial_recruitment_size() == 0
 
     def test_caps_at_configured_initial_recruitment_size(self):
         tm = _FakeTrialMaker(
@@ -368,8 +433,7 @@ class TestZeroRecruitmentGuards:
     def test_prolific_open_recruitment_zero_skips_study_creation(self):
         recruiter = ProlificRecruiter.__new__(ProlificRecruiter)
         recruiter.prolificservice = MagicMock()
-        recruiter.store = MagicMock()
-        recruiter.store.get.return_value = None
+        recruiter.store = _FakeStore()
         recruiter.config = {"id": "exp-1"}
 
         with patch("psynet.experiment.get_experiment") as mock_get_exp:
@@ -377,24 +441,27 @@ class TestZeroRecruitmentGuards:
 
         assert result["items"] == []
         assert "not opened" in result["message"]
+        assert recruiter._is_recruitment_deferred() is True
         recruiter.prolificservice.create_study.assert_not_called()
         mock_get_exp.assert_not_called()
 
     def test_dev_prolific_open_recruitment_zero_reports_not_opened(self):
         recruiter = DevProlificRecruiter.__new__(DevProlificRecruiter)
         recruiter.prolificservice = MagicMock()
+        recruiter.store = _FakeStore()
+        recruiter.config = {"id": "exp-1"}
 
         result = recruiter.open_recruitment(n=0)
 
         assert result["items"] == []
         assert "not opened" in result["message"]
+        assert recruiter._is_recruitment_deferred() is True
         recruiter.prolificservice.create_study.assert_not_called()
 
     def test_prolific_run_checks_skips_messages_without_study_id(self):
         recruiter = ProlificRecruiter.__new__(ProlificRecruiter)
         recruiter.prolificservice = MagicMock()
-        recruiter.store = MagicMock()
-        recruiter.store.get.return_value = None
+        recruiter.store = _FakeStore()
         recruiter.config = {"id": "exp-1"}
         recruiter.retry_unpaid_platform_bases = MagicMock()
 
@@ -405,9 +472,11 @@ class TestZeroRecruitmentGuards:
 
     def test_prolific_recruit_opens_study_on_demand_when_deferred(self):
         recruiter = ProlificRecruiter.__new__(ProlificRecruiter)
-        recruiter.store = MagicMock()
-        recruiter.store.get.return_value = None
+        recruiter.store = _FakeStore()
         recruiter.config = {"id": "exp-1", "auto_recruit": True}
+        recruiter.open_recruitment(n=0)
+        assert recruiter._is_recruitment_deferred() is True
+
         recruiter.open_recruitment = MagicMock(
             return_value={"items": ["https://study"], "message": "ok"}
         )
@@ -417,11 +486,46 @@ class TestZeroRecruitmentGuards:
         assert items == ["https://study"]
         recruiter.open_recruitment.assert_called_once_with(n=1)
 
+    def test_prolific_recruit_does_not_open_study_when_not_deferred(self):
+        recruiter = ProlificRecruiter.__new__(ProlificRecruiter)
+        recruiter.store = _FakeStore()
+        recruiter.config = {"id": "exp-1", "auto_recruit": True}
+        recruiter.open_recruitment = MagicMock()
+
+        assert recruiter.recruit(n=1) == []
+        recruiter.open_recruitment.assert_not_called()
+
+    def test_prolific_run_checks_triggers_deferred_recruitment_when_needed(self):
+        recruiter = ProlificRecruiter.__new__(ProlificRecruiter)
+        recruiter.prolificservice = MagicMock()
+        recruiter.store = _FakeStore()
+        recruiter.config = {"id": "exp-1", "auto_recruit": True}
+        recruiter.retry_unpaid_platform_bases = MagicMock()
+        recruiter.open_recruitment(n=0)
+        assert recruiter._is_recruitment_deferred() is True
+
+        experiment = MagicMock(need_more_participants=True)
+        experiment.recruit.side_effect = lambda: recruiter.recruit(n=1)
+
+        with (
+            patch("psynet.experiment.get_experiment", return_value=experiment),
+            patch(
+                "dallinger.recruiters.ProlificRecruiter.open_recruitment",
+                return_value={"items": ["https://study"], "message": "ok"},
+            ) as super_open,
+        ):
+            recruiter.run_checks()
+
+        experiment.recruit.assert_called_once_with()
+        super_open.assert_called_once_with(n=1)
+        assert recruiter._is_recruitment_deferred() is False
+        recruiter.prolificservice.get_unread_messages.assert_not_called()
+
     def test_prolific_recruit_respects_auto_recruit_false(self):
         recruiter = ProlificRecruiter.__new__(ProlificRecruiter)
-        recruiter.store = MagicMock()
-        recruiter.store.get.return_value = None
+        recruiter.store = _FakeStore()
         recruiter.config = {"id": "exp-1", "auto_recruit": False}
+        recruiter._set_recruitment_deferred(True)
         recruiter.open_recruitment = MagicMock()
 
         assert recruiter.recruit(n=1) is None
@@ -430,26 +534,34 @@ class TestZeroRecruitmentGuards:
     def test_lucid_open_recruitment_zero_skips_survey_creation(self):
         recruiter = BaseLucidRecruiter.__new__(BaseLucidRecruiter)
         recruiter.lucidservice = MagicMock()
+        recruiter.store = _FakeStore()
+        recruiter.config = {"id": "exp-1"}
 
         result = recruiter.open_recruitment(n=0)
 
         assert result["items"] == []
         assert "not opened" in result["message"]
+        assert recruiter._is_recruitment_deferred() is True
         recruiter.lucidservice.create_survey.assert_not_called()
 
     def test_dev_lucid_open_recruitment_zero_reports_not_opened(self):
         recruiter = DevLucidRecruiter.__new__(DevLucidRecruiter)
         recruiter.lucidservice = MagicMock()
+        recruiter.store = _FakeStore()
+        recruiter.config = {"id": "exp-1"}
 
         result = recruiter.open_recruitment(n=0)
 
         assert result["items"] == []
         assert "not opened" in result["message"]
+        assert recruiter._is_recruitment_deferred() is True
         recruiter.lucidservice.create_survey.assert_not_called()
 
     def test_lucid_run_checks_skips_api_without_survey_number(self):
         recruiter = BaseLucidRecruiter.__new__(BaseLucidRecruiter)
         recruiter.lucidservice = MagicMock()
+        recruiter.store = _FakeStore()
+        recruiter.config = {"id": "exp-1"}
         recruiter._recheck_paused_entry = MagicMock()
         recruiter.current_survey_number = MagicMock(return_value=None)
 
@@ -460,46 +572,75 @@ class TestZeroRecruitmentGuards:
 
     def test_lucid_recruit_opens_survey_on_demand_when_deferred(self):
         recruiter = BaseLucidRecruiter.__new__(BaseLucidRecruiter)
+        recruiter.lucidservice = MagicMock()
+        recruiter.store = _FakeStore()
         recruiter.current_survey_number = MagicMock(return_value=None)
-        recruiter.config = {"auto_recruit": True}
+        recruiter.config = {"id": "exp-1", "auto_recruit": True}
+        recruiter.open_recruitment(n=0)
+        assert recruiter._is_recruitment_deferred() is True
+
         recruiter.open_recruitment = MagicMock(
             return_value={"items": ["https://survey"], "message": "ok"}
         )
 
-        tm = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=8,
-            n_working=1,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
-        )
-
-        with patch("psynet.experiment.get_experiment", return_value=exp):
-            items = recruiter.recruit(n=1)
+        items = recruiter.recruit(n=1)
 
         assert items == ["https://survey"]
-        recruiter.open_recruitment.assert_called_once_with(n=2)
+        recruiter.open_recruitment.assert_called_once_with(n=1)
+
+    def test_lucid_recruit_does_not_open_survey_when_not_deferred(self):
+        recruiter = BaseLucidRecruiter.__new__(BaseLucidRecruiter)
+        recruiter.store = _FakeStore()
+        recruiter.current_survey_number = MagicMock(return_value=None)
+        recruiter.config = {"id": "exp-1", "auto_recruit": True}
+        recruiter.open_recruitment = MagicMock()
+
+        assert recruiter.recruit(n=1) == []
+        recruiter.open_recruitment.assert_not_called()
+
+    def test_lucid_run_checks_triggers_deferred_recruitment_when_needed(self):
+        recruiter = BaseLucidRecruiter.__new__(BaseLucidRecruiter)
+        recruiter.lucidservice = MagicMock()
+        recruiter.store = _FakeStore()
+        recruiter.config = {"id": "exp-1", "auto_recruit": True}
+        recruiter._recheck_paused_entry = MagicMock()
+        recruiter.current_survey_number = MagicMock(return_value=None)
+        recruiter.open_recruitment(n=0)
+        assert recruiter._is_recruitment_deferred() is True
+
+        def fake_open(n=1):
+            recruiter._set_recruitment_deferred(False)
+            return {"items": ["https://survey"], "message": "ok"}
+
+        recruiter.open_recruitment = MagicMock(side_effect=fake_open)
+        experiment = MagicMock(need_more_participants=True)
+        experiment.recruit.side_effect = lambda: recruiter.recruit(n=1)
+
+        with patch("psynet.experiment.get_experiment", return_value=experiment):
+            recruiter.run_checks()
+
+        experiment.recruit.assert_called_once_with()
+        recruiter.open_recruitment.assert_called_once_with(n=1)
+        assert recruiter._is_recruitment_deferred() is False
+        recruiter.lucidservice.get_submissions.assert_not_called()
 
     def test_lucid_recruit_handles_open_recruitment_returning_none(self):
         recruiter = BaseLucidRecruiter.__new__(BaseLucidRecruiter)
+        recruiter.store = _FakeStore()
         recruiter.current_survey_number = MagicMock(return_value=None)
-        recruiter.config = {"auto_recruit": True}
+        recruiter.config = {"id": "exp-1", "auto_recruit": True}
+        recruiter._set_recruitment_deferred(True)
         recruiter.open_recruitment = MagicMock(return_value=None)
 
-        with patch(
-            "psynet.experiment.get_experiment", side_effect=RuntimeError("no db")
-        ):
-            assert recruiter.recruit(n=1) == []
-
+        assert recruiter.recruit(n=1) == []
         recruiter.open_recruitment.assert_called_once_with(n=1)
 
     def test_lucid_recruit_respects_auto_recruit_false(self):
         recruiter = BaseLucidRecruiter.__new__(BaseLucidRecruiter)
+        recruiter.store = _FakeStore()
         recruiter.current_survey_number = MagicMock(return_value=None)
-        recruiter.config = {"auto_recruit": False}
+        recruiter.config = {"id": "exp-1", "auto_recruit": False}
+        recruiter._set_recruitment_deferred(True)
         recruiter.open_recruitment = MagicMock()
 
         assert recruiter.recruit(n=1) == []
@@ -524,9 +665,9 @@ class TestZeroRecruitmentGuards:
 
     def test_prolific_deferred_recruit_refreshes_ad_url_from_redis_base_url(self):
         recruiter = ProlificRecruiter.__new__(ProlificRecruiter)
-        recruiter.store = MagicMock()
-        recruiter.store.get.return_value = None
+        recruiter.store = _FakeStore()
         recruiter.config = {"id": "exp-1", "auto_recruit": True}
+        recruiter._set_recruitment_deferred(True)
         recruiter.ad_url = "http://my-app.example.com:5000/ad?recruiter=prolific"
 
         seen_ad_urls = []
@@ -546,8 +687,10 @@ class TestZeroRecruitmentGuards:
 
     def test_lucid_deferred_recruit_refreshes_ad_url_from_redis_base_url(self):
         recruiter = LucidRecruiter.__new__(LucidRecruiter)
+        recruiter.store = _FakeStore()
         recruiter.current_survey_number = MagicMock(return_value=None)
-        recruiter.config = {"auto_recruit": True}
+        recruiter.config = {"id": "exp-1", "auto_recruit": True}
+        recruiter._set_recruitment_deferred(True)
         recruiter.ad_url = (
             "http://my-app.example.com:5000/ad?recruiter=lucid-recruiter&RID=[%RID%]"
         )
@@ -559,21 +702,8 @@ class TestZeroRecruitmentGuards:
             return {"items": [recruiter.ad_url], "message": "ok"}
 
         recruiter.open_recruitment = MagicMock(side_effect=fake_open_recruitment)
-        tm = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=9,
-            n_working=0,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
-        )
 
-        with (
-            patch("psynet.redis.redis_vars") as mock_redis_vars,
-            patch("psynet.experiment.get_experiment", return_value=exp),
-        ):
+        with patch("psynet.redis.redis_vars") as mock_redis_vars:
             mock_redis_vars.get.return_value = "https://my-app.example.com/"
             items = recruiter.recruit(n=1)
 
@@ -638,3 +768,29 @@ def test_warn_archive_redeploy_recruitment_output(capsys):
     assert "Redis recruiter state" in captured.out
     assert "initial_recruitment_size" in captured.out
     assert "new study or survey" in captured.out
+
+
+@pytest.mark.parametrize(("archive", "expected_calls"), [("export.zip", 1), (None, 0)])
+def test_pre_launch_warns_about_recruitment_only_when_archive_provided(
+    archive, expected_calls
+):
+    from psynet.command_line import _pre_launch
+
+    class _StopAfterWarning(Exception):
+        pass
+
+    with (
+        patch("psynet.command_line._check_experiment_directory"),
+        patch("psynet.command_line._check_local_image_packages"),
+        patch("psynet.services.ensure_local_services"),
+        patch("psynet.command_line.deployment_info.init"),
+        patch("psynet.command_line._warn_archive_redeploy_recruitment") as warn_mock,
+        patch(
+            "psynet.command_line.run_pre_checks",
+            side_effect=_StopAfterWarning,
+        ),
+    ):
+        with pytest.raises(_StopAfterWarning):
+            _pre_launch(MagicMock(), mode="live", archive=archive, local_=True)
+
+    assert warn_mock.call_count == expected_calls

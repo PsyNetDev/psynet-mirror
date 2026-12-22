@@ -3936,17 +3936,37 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 need_more = True
         return need_more
 
-    def _archive_initial_recruitment_size(self, *, count_working: bool = True) -> int:
+    @staticmethod
+    def _is_standard_trial_maker_criterion(owner, fn) -> bool:
+        """Return whether ``fn`` is an unmodified built-in ``TrialMaker`` criterion."""
+        from .trial.main import TrialMaker
+
+        if not isinstance(owner, TrialMaker):
+            return False
+        if getattr(fn, "__name__", None) != "selected_recruit_criterion":
+            return False
+        if (
+            type(owner).selected_recruit_criterion
+            is not TrialMaker.selected_recruit_criterion
+        ):
+            return False
+        mode = getattr(owner, "recruit_mode", None)
+        if mode not in TrialMaker.recruit_criteria:
+            return False
+        return owner.recruit_criteria.get(mode) is TrialMaker.recruit_criteria[mode]
+
+    def _archive_initial_recruitment_size(self) -> int:
         """Compute the initial recruitment batch size when redeploying from an archive.
 
         Sizes the first batch from the restored database and the experiment's
         recruitment criteria, capped at the configured ``initial_recruitment_size``.
-        Returns ``0`` if the experiment already needs no more participants, and
-        falls back to the configured ``initial_recruitment_size`` when the
-        remaining participant count cannot be inferred from the criteria.
+        Restored ``working`` participants and their pending trials are excluded
+        because they were mid-session on the previous deployment and typically
+        cannot complete on the new one. Returns ``0`` if the experiment already
+        needs no more participants, and falls back to the configured
+        ``initial_recruitment_size`` when the remaining participant count cannot
+        be inferred from the criteria.
         """
-        from .trial.main import TrialMaker
-
         configured = self.initial_recruitment_size
         if configured <= 0:
             return 0
@@ -3967,17 +3987,11 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         max_needed = 0
         for criterion in self.recruitment_criteria:
             owner = getattr(criterion.function, "__self__", None)
-            if (
-                isinstance(owner, TrialMaker)
-                and getattr(criterion.function, "__name__", None)
-                == "selected_recruit_criterion"
-            ):
-                needed = owner.n_participants_still_needed(count_working=count_working)
+            if self._is_standard_trial_maker_criterion(owner, criterion.function):
+                needed = owner.n_participants_still_needed(count_working=False)
                 if needed is None:
-                    if call_function(criterion.function, experiment=self):
-                        return configured
-                else:
-                    max_needed = max(max_needed, needed)
+                    return configured
+                max_needed = max(max_needed, needed)
             else:
                 res = call_function(criterion.function, experiment=self)
                 if res:
