@@ -1002,3 +1002,33 @@ class TestPendingPlaces:
             with pytest.raises(RuntimeError):
                 recruiter.recruit(n=1)
         assert experiment.num_pending_places == 1
+
+    def test_recruit_uses_transaction_advisory_lock(self, db_session):
+        """Recruit lock uses pg_advisory_xact_lock for PgBouncer transaction-pool safety."""
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+        trial_maker = _make_trial_maker(target_n_participants=2)
+        experiment.recruitment_criteria = [
+            RecruitmentCriterion(
+                "quota",
+                lambda experiment: trial_maker.n_participants_criterion(experiment),
+            )
+        ]
+
+        recruiter.open_recruitment(n=1)
+        db.session.commit()
+
+        statements = []
+
+        def record_statement(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        event.listen(db.engine, "before_cursor_execute", record_statement)
+        try:
+            experiment.recruit()
+        finally:
+            event.remove(db.engine, "before_cursor_execute", record_statement)
+
+        assert any("pg_advisory_xact_lock" in stmt for stmt in statements)
+        assert not any("pg_advisory_lock(" in stmt for stmt in statements)
+        assert not any("pg_advisory_unlock" in stmt for stmt in statements)

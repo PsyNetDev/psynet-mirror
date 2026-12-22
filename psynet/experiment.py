@@ -3945,38 +3945,31 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @contextmanager
     def _recruit_lock(self):
-        """Hold a session-level advisory lock on a dedicated connection.
+        """Hold a transaction-level advisory lock on a dedicated connection.
 
-        Using a dedicated connection keeps the lock independent of ``db.session``
-        commits and rollbacks (such as the optimistic pending-place reservation
-        commit before calling Prolific), so concurrent ``recruit()`` calls
-        remain serialized across both the quota check and the external
-        GET+PATCH sequence without holding any row lock during HTTP I/O.
+        Using ``pg_advisory_xact_lock`` on a dedicated connection is safe under
+        PgBouncer transaction pooling (``POOL_MODE=transaction``) because the
+        lock is bound to the connection's open transaction and released
+        automatically when that transaction ends, even on error or disconnect.
+        Keeping it on a dedicated connection also keeps the lock independent of
+        ``db.session`` commits and rollbacks (such as the optimistic
+        pending-place reservation commit before calling Prolific), so
+        concurrent ``recruit()`` calls remain serialized across both the quota
+        check and the external GET+PATCH sequence without holding any row lock
+        during HTTP I/O.
         """
         if db.engine.dialect.name != "postgresql":
             yield
             return
-        with db.engine.connect().execution_options(
-            isolation_level="AUTOCOMMIT"
-        ) as lock_conn:
+        with db.engine.connect() as lock_conn, lock_conn.begin():
+            _set_transaction_lock_timeout(
+                _RECRUIT_LOCK_TIMEOUT_SECONDS, session=lock_conn
+            )
             lock_conn.execute(
-                text("SELECT pg_advisory_lock(:key)"),
+                text("SELECT pg_advisory_xact_lock(:key)"),
                 {"key": _RECRUIT_ADVISORY_LOCK_KEY},
             )
-            try:
-                yield
-            finally:
-                try:
-                    lock_conn.execute(
-                        text("SELECT pg_advisory_unlock(:key)"),
-                        {"key": _RECRUIT_ADVISORY_LOCK_KEY},
-                    )
-                except Exception:
-                    logger.warning(
-                        "Failed to unlock recruit advisory lock; invalidating connection.",
-                        exc_info=True,
-                    )
-                    lock_conn.invalidate()
+            yield
 
     def recruit(self):
         # The local debug console shows a conclusion once, not again for every
@@ -9103,6 +9096,8 @@ class ExperimentConfig(SQLBase, SQLMixin):
 # Distinct from Dallinger's PARTICIPANT_SIGNUP_LOCK_KEY so Prolific HTTP I/O
 # never blocks POST /participant or ExperimentConfig writes.
 _RECRUIT_ADVISORY_LOCK_KEY = 0x5053594E45545243
+# Exceeds a slow Prolific GET+PATCH sequence ((10, 30) + (10, 30) timeouts).
+_RECRUIT_LOCK_TIMEOUT_SECONDS = 90
 
 # Scoped flag set inside Experiment.is_complete() and
 # Experiment.format_recruiter_status() so recruitment criteria are evaluated
