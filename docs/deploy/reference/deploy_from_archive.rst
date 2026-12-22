@@ -58,7 +58,16 @@ on the previous deployment and typically cannot resume on the new one:
 
 - If the restored experiment already needs no more participants (or has reached
   ``soft_max_experiment_payment``), PsyNet skips opening recruitment instead of
-  creating a new study or survey.
+  creating a new study or survey and marks recruitment as deferred. If
+  ``auto_recruit`` is enabled and participants later become needed (for example
+  after raising ``soft_max_experiment_payment`` or after participants fail),
+  PsyNet opens a new study or survey automatically on the next recruitment
+  check, sized to the current remaining need (capped at
+  ``initial_recruitment_size``). If ``auto_recruit`` is disabled, deferred
+  recruitment does not open automatically. If a deferred attempt to open
+  recruitment fails (for example due to a platform API or balance error),
+  automatic deferred retries are disabled so periodic checks do not create
+  duplicate studies or surveys.
 - If fewer than ``initial_recruitment_size`` participants are still needed,
   only that remaining number of places is requested.
 - If the experiment has no PsyNet recruitment criteria, or uses a custom
@@ -66,3 +75,12 @@ on the previous deployment and typically cannot resume on the new one:
   count cannot be inferred, PsyNet falls back to ``initial_recruitment_size``.
   Lower ``initial_recruitment_size`` in ``config.txt`` before redeploying if
   you want a smaller first batch in that case.
+
+If your recruiter configuration sets an explicit platform quota
+(``prolific_recruitment_config["total_available_places"]`` on Prolific or
+``lucid_recruitment_config["survey"]["Quota"]`` on Lucid) larger than the
+experiment's remaining participant need, PsyNet caps that explicit quota to the
+uncapped remaining need (not to ``initial_recruitment_size``) when opening
+recruitment on an archive redeploy. When the remaining participant count cannot
+be inferred from the experiment's recruitment criteria, the explicit platform
+quota is left unchanged.

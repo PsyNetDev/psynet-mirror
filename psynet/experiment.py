@@ -3955,6 +3955,58 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             return False
         return owner.recruit_criteria.get(mode) is TrialMaker.recruit_criteria[mode]
 
+    def _archive_remaining_participants_needed(self) -> int | None:
+        """Estimate uncapped remaining participants needed on an archive redeploy.
+
+        Returns ``0`` when the restored database already satisfies all
+        recruitment criteria (or has reached ``soft_max_experiment_payment``),
+        a positive integer when the remaining need can be computed from
+        standard trial-maker criteria, or ``None`` when the remaining
+        participant count cannot be inferred.
+
+        Restored ``working`` participants and their pending trials are excluded
+        because they were mid-session on the previous deployment and typically
+        cannot complete on the new one.
+        """
+        if self.amount_spent() >= self.var.soft_max_experiment_payment:
+            self.ensure_soft_max_experiment_payment_email_sent()
+            return 0
+
+        need_more_overridden = (
+            type(self).need_more_participants is not Experiment.need_more_participants
+        )
+        if need_more_overridden and not self.need_more_participants:
+            return 0
+
+        if not self.recruitment_criteria:
+            return None
+
+        has_effective_criterion = False
+        max_needed = 0
+        for criterion in self.recruitment_criteria:
+            owner = getattr(criterion.function, "__self__", None)
+            if self._is_standard_trial_maker_criterion(owner, criterion.function):
+                if owner.recruit_mode is None:
+                    continue
+                has_effective_criterion = True
+                needed = owner.n_participants_still_needed(count_working=False)
+                if needed is None:
+                    return None
+                max_needed = max(max_needed, needed)
+            else:
+                has_effective_criterion = True
+                res = call_function(criterion.function, experiment=self)
+                if res:
+                    return None
+
+        if not has_effective_criterion:
+            return None
+
+        if max_needed == 0 and need_more_overridden:
+            return None
+
+        return max_needed
+
     def _archive_initial_recruitment_size(self) -> int:
         """Compute the initial recruitment batch size when redeploying from an archive.
 
@@ -3971,44 +4023,11 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         if configured <= 0:
             return 0
 
-        if self.amount_spent() >= self.var.soft_max_experiment_payment:
-            self.ensure_soft_max_experiment_payment_email_sent()
-            return 0
-
-        need_more_overridden = (
-            type(self).need_more_participants is not Experiment.need_more_participants
-        )
-        if need_more_overridden and not self.need_more_participants:
-            return 0
-
-        if not self.recruitment_criteria:
+        remaining = self._archive_remaining_participants_needed()
+        if remaining is None:
             return configured
 
-        has_effective_criterion = False
-        max_needed = 0
-        for criterion in self.recruitment_criteria:
-            owner = getattr(criterion.function, "__self__", None)
-            if self._is_standard_trial_maker_criterion(owner, criterion.function):
-                if owner.recruit_mode is None:
-                    continue
-                has_effective_criterion = True
-                needed = owner.n_participants_still_needed(count_working=False)
-                if needed is None:
-                    return configured
-                max_needed = max(max_needed, needed)
-            else:
-                has_effective_criterion = True
-                res = call_function(criterion.function, experiment=self)
-                if res:
-                    return configured
-
-        if not has_effective_criterion:
-            return configured
-
-        if max_needed == 0 and need_more_overridden:
-            return configured
-
-        return min(configured, max_needed)
+        return min(configured, remaining)
 
     def _adjust_initial_recruitment_size_for_archive(self) -> None:
         """Adjust ``initial_recruitment_size`` on this launch after an archive restore."""
