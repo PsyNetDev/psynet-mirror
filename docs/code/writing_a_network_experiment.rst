@@ -75,20 +75,22 @@ The node class says how each vertex starts and what a node passes on:
   it, so every node made from it gets the same output even when
   ``summarize_trials`` is random.
 
-In ``features/graph_network_changes``, each vertex is a weather station.
-Participants predict whether it will rain in town before sunset. They see
-a local observation and the earlier forecasts from their station and its
-neighbours. Their answer becomes their station's next forecast.
+In ``features/graph_network_changes``, each vertex is a radio station that
+picked up the same six noisy messages. A node's content is the station's log,
+a list of six words:
 
 .. literalinclude:: ../../demos/features/graph_network_changes/experiment.py
-   :start-at: STATIONS = [
-   :end-at: FORECASTS =
+   :pyobject: LogNode
+
+Participants listen to each message twice. Before the second listen, they
+usually see what their station and its neighbours logged. The trial reads
+those logs from ``contents``, here for message ``i``:
 
 .. literalinclude:: ../../demos/features/graph_network_changes/experiment.py
-   :pyobject: ForecastNode
+   :pyobject: ListeningTrial.station_logs
+   :dedent: 4
 
-.. literalinclude:: ../../demos/features/graph_network_changes/experiment.py
-   :pyobject: ForecastTrial
+Their six final words become their station's next log.
 
 How a network grows
 -------------------

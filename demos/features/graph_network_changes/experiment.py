@@ -6,9 +6,8 @@ from markupsafe import Markup
 
 import psynet.experiment
 from psynet.bot import Bot
-from psynet.modular_page import ModularPage, PushButtonControl
-from psynet.page import InfoPage
-from psynet.timeline import Timeline
+from psynet.modular_page import AudioPrompt, ModularPage, NullControl, PushButtonControl
+from psynet.timeline import Event, PageMaker, Timeline
 from psynet.trial.graph import (
     GraphChainNode,
     GraphChainTrial,
@@ -16,9 +15,6 @@ from psynet.trial.graph import (
     lattice,
     undirected_edges,
 )
-from psynet.utils import get_logger
-
-logger = get_logger()
 
 # A 2 x 2 grid:
 #
@@ -26,15 +22,17 @@ logger = get_logger()
 #   |   |
 #   2 - 3
 INITIAL_NETWORK = lattice(2, 2)
-STATIONS = [
-    ("Harbour", "A bank of dark clouds is moving in from the sea."),
-    ("Cliffs", "The wind has picked up, but the horizon is clear."),
-    ("Orchard", "The air feels heavy and the leaves are still."),
-    ("Mill", "The sun is breaking through a layer of grey cloud."),
-    ("Meadow", "Tall clouds are building over the hills."),
-    ("Lake", "The morning mist has lifted and the sky is bright."),
+STATIONS = ["Harbour", "Cliffs", "Orchard", "Mill", "Meadow", "Lake"]
+# The words to choose from for each radio message, and the word that was said.
+CHOICES = [
+    ["Boat", "Coat", "Goat"],
+    ["Light", "Night", "Right"],
+    ["Bear", "Fair", "Pear"],
+    ["Hand", "Land", "Sand"],
+    ["Gate", "Late", "Weight"],
+    ["Sheep", "Sheet", "Ship"],
 ]
-FORECASTS = ["Rain", "No rain"]
+ACTUAL_WORDS = ["Boat", "Light", "Pear", "Sand", "Gate", "Sheep"]
 
 # From generation 2 the grid gains a third row, and from generation 3 it loses
 # its top-left corner:
@@ -63,37 +61,194 @@ EXPECTED_TRIAL_VERTICES = {
 }
 
 
-class ForecastNode(GraphChainNode):
+# See static/radio.css.
+LIGHT_UP_WHILE_PLAYING = {
+    name: Event(
+        is_triggered_by=trigger,
+        js=f"document.getElementById('audio-prompt-controls').classList.{action}('playing')",
+    )
+    for name, trigger, action in [
+        ("lightsOn", "promptStart", "add"),
+        ("lightsOff", "promptEnd", "remove"),
+    ]
+}
+
+
+def listening_page(label, text, audio, play, control, **kwargs):
+    """A page whose sound plays once, when asked, before the participant can go on."""
+    return ModularPage(
+        label,
+        AudioPrompt(f"/static/{audio}.mp3", text, controls={"Play": play}),
+        control,
+        start_trial_automatically=False,
+        css_links=["/static/radio.css"],
+        events={
+            "playOnce": Event(
+                is_triggered_by="promptStart",
+                js="document.getElementById('audio-prompt-play').disabled = true",
+            ),
+            **LIGHT_UP_WHILE_PLAYING,
+            "responseEnable": Event(is_triggered_by="promptEnd"),
+            "submitEnable": Event(is_triggered_by="promptEnd"),
+        },
+        **kwargs,
+    )
+
+
+class LogNode(GraphChainNode):
+    """A station's log: one word for each message."""
+
     @staticmethod
     def generate_class_seed(vertex=None):
-        # Start with conflicting forecasts.
-        return FORECASTS[vertex % 2]
+        # The first logs are guesses.
+        return [random.choice(words) for words in CHOICES]
+
+    def summarize_trials(self, trials, experiment, participant):
+        (trial,) = trials
+        return trial.final_words
 
 
-class ForecastTrial(GraphChainTrial):
-    time_estimate = 10
+class ListeningTrial(GraphChainTrial):
+    accumulate_answers = True
+    time_estimate = 110
 
     def show_trial(self, experiment, participant):
-        station, observation = STATIONS[self.node.vertex_id]
-        forecasts = Markup("").join(
+        pages = []
+        for i in range(len(CHOICES)):
+            pages += [self.first_listen(i), self.second_listen(i)]
+        return pages
+
+    def first_listen(self, i):
+        return self.message_page(
+            f"first_{i}",
+            i,
+            Markup(
+                "<h3>Which word did you hear?</h3>"
+                "<p>Listen first, then give your best guess.</p>"
+            ),
+            "Play message",
+        )
+
+    def second_listen(self, i):
+        logs = (
+            self.station_logs(i)
+            if self.shows_logs(i)
+            else "The logs are hidden for this message. "
+            "Listen again, then keep your choice or change it."
+        )
+        # A PageMaker waits for the first answer before making the page.
+        return PageMaker(
+            lambda participant: self.message_page(
+                f"final_{i}",
+                i,
+                Markup(
+                    "<h3>What will you log?</h3>"
+                    "<p>You first chose <strong>{}</strong>. {}</p>"
+                ).format(participant.answer[f"first_{i}"], logs),
+                "Listen again",
+            ),
+            time_estimate=8,
+        )
+
+    def message_page(self, label, i, text, play):
+        station = self.node.vertex_id
+        return listening_page(
+            label,
+            Markup('<p class="text-muted">{} station · Message {} of {}</p>{}').format(
+                STATIONS[station], i + 1, len(CHOICES), text
+            ),
+            f"{STATIONS[station].lower()}-{i + 1}",
+            play,
+            PushButtonControl(CHOICES[i], arrange_vertically=False),
+            time_estimate=8,
+            bot_response=lambda: random.choice(CHOICES[i]),
+        )
+
+    def shows_logs(self, i):
+        """
+        Hide the logs for two of the six messages.
+
+        Listening twice may help on its own; these messages show how much.
+        Every message has its turn, at every station.
+        """
+        return (i + self.node.vertex_id + self.node.generation) % 3 != 0
+
+    def station_logs(self, i):
+        rows = Markup("").join(
             Markup(
                 '<div class="d-flex justify-content-between border-bottom py-2">'
-                "<span>{}</span><strong>{}</strong></div>"
-            ).format(STATIONS[vertex][0], forecast)
-            for vertex, forecast in self.contents.items()
+                "<span>{}{}</span><strong>{}</strong></div>"
+            ).format(
+                STATIONS[vertex],
+                " (your station)" if vertex == self.node.vertex_id else "",
+                log[i],
+            )
+            for vertex, log in self.contents.items()
+        )
+        return Markup(
+            "Here’s what the stations logged before your shift. They may be "
+            "wrong. Listen again, then keep your choice or change it.</p>"
+            '<div class="mx-auto" style="max-width: 20rem">{}</div><p>'
+        ).format(rows)
+
+    @property
+    def first_words(self):
+        return [self.answer[f"first_{i}"] for i in range(len(CHOICES))]
+
+    @property
+    def final_words(self):
+        return [self.answer[f"final_{i}"] for i in range(len(CHOICES))]
+
+    def show_feedback(self, experiment, participant):
+        if self.failed:
+            return None
+        rows = Markup("").join(
+            Markup(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td><strong>{}</strong></td></tr>"
+            ).format(
+                i + 1,
+                self.first_words[i],
+                self.final_words[i] + ("" if self.shows_logs(i) else "*"),
+                ACTUAL_WORDS[i],
+            )
+            for i in range(len(CHOICES))
         )
         return ModularPage(
-            "forecast",
-            Markup(
-                "<h3>Will it rain in town before sunset?</h3>"
-                "<p><strong>From the {}:</strong> {}</p>"
-                '<p class="mb-0">Earlier forecasts for town</p>'
-                '<div class="mx-auto mb-3" style="max-width: 18rem">{}</div>'
-            ).format(station, observation, forecasts),
-            PushButtonControl(FORECASTS, arrange_vertically=False),
-            time_estimate=self.time_estimate,
-            bot_response=lambda: random.choice(list(self.contents.values())),
+            "results",
+            AudioPrompt(
+                "/static/clear.mp3",
+                Markup(
+                    "<h3>What came through?</h3>"
+                    "<p>You got <strong>{}</strong> of {} right on the first listen "
+                    "and <strong>{}</strong> of {} in your final log.</p>"
+                    '<table class="table table-sm mx-auto" style="max-width: 28rem">'
+                    "<thead><tr><th>Message</th><th>First</th><th>Final</th>"
+                    "<th>Actual</th></tr></thead><tbody>{}</tbody></table>"
+                    "<p>* The logs were hidden for these messages. They show how much "
+                    "listening twice helps on its own, without the logs. Your final "
+                    "words are now in your station’s log.</p>"
+                ).format(
+                    n_correct(self.first_words),
+                    len(CHOICES),
+                    n_correct(self.final_words),
+                    len(CHOICES),
+                    rows,
+                ),
+                controls={"Play": "Play the words without static"},
+            ),
+            NullControl(),
+            start_trial_automatically=False,
+            css_links=["/static/radio.css"],
+            events={
+                "submitEnable": Event(is_triggered_by="pageReady"),
+                **LIGHT_UP_WHILE_PLAYING,
+            },
+            time_estimate=14,
         )
+
+
+def n_correct(words):
+    return sum(word == actual for word, actual in zip(words, ACTUAL_WORDS))
 
 
 class GrowingGridTrialMaker(GraphChainTrialMaker):
@@ -102,20 +257,32 @@ class GrowingGridTrialMaker(GraphChainTrialMaker):
 
 
 class Exp(psynet.experiment.Experiment):
-    label = "Graph network changes demo"
+    label = "Radio relay"
 
     timeline = Timeline(
-        InfoPage(
-            "The town is planning an outdoor concert. Will it rain before sunset? "
-            "Use what you see at your weather station and the earlier forecasts "
-            "to make your call. Your forecast will go to the next forecasters "
-            "at your station and nearby stations.",
-            time_estimate=10,
+        listening_page(
+            "sound_check",
+            Markup(
+                "<h3>Can you hear through the static?</h3>"
+                "<p>Your radio station and its neighbours picked up the same six "
+                "messages, each with different interference. Every message begins "
+                "“The word is…”. Can you catch what comes next?</p>"
+                "<p>You’ll hear each message twice. Pick the word you hear, then "
+                "listen again and choose the word for your station’s log. Before "
+                "the second listen you’ll usually see what the stations have "
+                "logged so far.</p>"
+                "<p>Try this sample at a comfortable volume. "
+                "Listen for “river”.</p>"
+            ),
+            "sample",
+            "Play sample",
+            NullControl(),
+            time_estimate=20,
         ),
         GrowingGridTrialMaker(
             id_="growing_grid",
-            node_class=ForecastNode,
-            trial_class=ForecastTrial,
+            node_class=LogNode,
+            trial_class=ListeningTrial,
             network_structure=INITIAL_NETWORK,
             chain_type="across",
             expected_trials_per_participant=1,
@@ -131,7 +298,6 @@ class Exp(psynet.experiment.Experiment):
             # without waiting for the whole previous one.
             wait_for_previous_generation=False,
         ),
-        InfoPage("Thank you. Your station’s forecast is in.", time_estimate=0),
     )
 
     test_n_bots = sum(len(v) for v in EXPECTED_TRIAL_VERTICES.values())
@@ -141,30 +307,30 @@ class Exp(psynet.experiment.Experiment):
         assert all(len(bot.alive_trials) == 1 for bot in bots)
 
         trial_vertices = defaultdict(list)
-        for trial in ForecastTrial.query.filter_by(failed=False).all():
-            assert trial.answer in FORECASTS
+        for trial in ListeningTrial.query.filter_by(failed=False).all():
+            assert trial.node.output == trial.final_words
+            assert sum(trial.shows_logs(i) for i in range(len(CHOICES))) == 4
             trial_vertices[trial.node.generation].append(trial.node.vertex_id)
         assert {g: sorted(v) for g, v in trial_vertices.items()} == (
             EXPECTED_TRIAL_VERTICES
         )
 
-        # Every node was built from the neighbours that its generation's
-        # network gives it.
-        nodes = ForecastNode.query.filter_by(trial_maker_id="growing_grid").all()
-        for node in nodes:
-            assert list(node.incoming_contents) == node.incoming_vertex_ids, (
-                node.generation,
-                node.vertex_id,
-            )
-
-        sources = {
-            (node.vertex_id, node.generation): node.incoming_vertex_ids
-            for node in nodes
+        nodes = {
+            (node.vertex_id, node.generation): node
+            for node in LogNode.query.filter_by(trial_maker_id="growing_grid").all()
         }
+        # Every node was built from the neighbours that its generation's
+        # network gives it, and from what they logged.
+        for (vertex, generation), node in nodes.items():
+            assert list(node.incoming_contents) == node.incoming_vertex_ids
+            if generation > 0:
+                for source, log in node.incoming_contents.items():
+                    assert log == nodes[source, generation - 1].output
+
         # The new row starts from the row above; its edges from each other
         # apply from the next generation.
-        assert sources[(4, 2)] == [2]
-        assert sources[(4, 3)] == [2, 5]
+        assert nodes[4, 2].incoming_vertex_ids == [2]
+        assert nodes[4, 3].incoming_vertex_ids == [2, 5]
         # Vertex 0's last trials still feed its neighbours at generation 3.
-        assert sources[(1, 3)] == [0, 3]
-        assert sources[(1, 4)] == [3]
+        assert nodes[1, 3].incoming_vertex_ids == [0, 3]
+        assert nodes[1, 4].incoming_vertex_ids == [3]
