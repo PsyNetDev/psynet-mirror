@@ -15,6 +15,7 @@ import time
 from datetime import datetime, timedelta
 from functools import cached_property
 from typing import List
+from urllib.parse import urlsplit
 
 import pandas as pd
 import requests
@@ -32,6 +33,29 @@ from psynet.utils import get_config, get_logger
 
 __module__ = "psynet.lucid"
 logger = get_logger()
+
+
+def _format_origin(url):
+    """Return ``<scheme>://<netloc>`` for ``url``, omitting path, query, and fragment."""
+    if not url:
+        return None
+    parts = urlsplit(url)
+    if parts.scheme and parts.netloc:
+        return f"{parts.scheme}://{parts.netloc}"
+    return None
+
+
+def _summarize_redirect_chain(response):
+    """Summarize a response's redirect hops and final URL as status codes and origins."""
+    history = getattr(response, "history", None) or []
+    hops = []
+    for hop in (*history, response):
+        origin = _format_origin(getattr(hop, "url", None))
+        if origin is not None:
+            hops.append(f"{getattr(hop, 'status_code', '?')} {origin}")
+        elif hop in history:
+            hops.append(f"{getattr(hop, 'status_code', '?')} ?")
+    return " -> ".join(hops)
 
 
 class LucidServiceException(Exception):
@@ -383,18 +407,8 @@ class LucidService(object):
             )
             self._mark_completed(lucid_rid)
         elif response.status_code == 404:
-            final_url = getattr(response, "url", None)
-            history = getattr(response, "history", None) or []
-            redirect_info = ""
-            if final_url:
-                redirect_info = f" (url={final_url}"
-                if history:
-                    chain = " -> ".join(
-                        f"{getattr(r, 'status_code', '?')} {getattr(r, 'url', '?')}"
-                        for r in history
-                    )
-                    redirect_info += f", redirects=[{chain}]"
-                redirect_info += ")"
+            redirect_summary = _summarize_redirect_chain(response)
+            redirect_info = f" ({redirect_summary})" if redirect_summary else ""
             logger.warning(
                 "LUCID RECRUITER: Error completing respondent (RID '%s'): "
                 "%s %s%s. run_checks will reconcile completed_at once Lucid "

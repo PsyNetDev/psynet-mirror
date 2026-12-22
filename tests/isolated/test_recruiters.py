@@ -2498,6 +2498,27 @@ def _make_lucid_rid(rid="rid-1", lucid_status_code=None):
     )
 
 
+@pytest.mark.parametrize(
+    "field",
+    ["completed_at", "terminated_at"],
+    ids=["already-completed", "already-terminated"],
+)
+def test_lucid_complete_respondent_skips_terminal_rid(field):
+    service = _make_lucid_service_for_complete()
+    lucid_rid = _make_lucid_rid()
+    setattr(lucid_rid, field, datetime.now())
+
+    with (
+        patch("psynet.lucid.get_lucid_rid", return_value=lucid_rid),
+        patch("psynet.lucid._commit_external_call_state") as commit,
+        patch.object(service, "send_complete_request") as send,
+    ):
+        service.complete_respondent("rid-1")
+
+    send.assert_not_called()
+    commit.assert_not_called()
+
+
 def test_lucid_complete_respondent_403_marks_completed():
     service = _make_lucid_service_for_complete()
     lucid_rid = _make_lucid_rid()
@@ -2614,11 +2635,11 @@ def test_lucid_complete_respondent_404_without_local_status_10_warns(
         ok=False,
         status_code=404,
         reason="Not Found",
-        url="https://supplier.example/complete",
+        url="https://supplier.example/complete/secret-path?token=supplier-secret#frag",
         history=[
             SimpleNamespace(
                 status_code=302,
-                url="https://samplicio.us/s/ClientCallBack.aspx?RIS=10&RID=rid-1",
+                url="https://samplicio.us/s/ClientCallBack.aspx?RIS=10&RID=rid-1&hash=signed-hash-secret",
             )
         ],
     )
@@ -2639,8 +2660,17 @@ def test_lucid_complete_respondent_404_without_local_status_10_warns(
     assert send.call_count == 2
     get_submissions.assert_not_called()
     assert "404 Not Found" in caplog.text
-    assert "https://supplier.example/complete" in caplog.text
+    assert "302 https://samplicio.us -> 404 https://supplier.example" in caplog.text
     assert "run_checks" in caplog.text
+    for leaked in (
+        "ClientCallBack.aspx",
+        "RIS=10",
+        "signed-hash-secret",
+        "secret-path",
+        "supplier-secret",
+        "#frag",
+    ):
+        assert leaked not in caplog.text
 
 
 def test_lucid_run_checks_reconciles_completed_at_for_client_code_10():
