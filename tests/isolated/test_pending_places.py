@@ -11,6 +11,7 @@ from dallinger.prolific import ProlificServiceException
 from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError
 
+from psynet.db import forbid_commits
 from psynet.experiment import ExperimentConfig, get_experiment
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.recruiters import (
@@ -870,3 +871,134 @@ class TestPendingPlaces:
                 {"recruiter_name": recruiter.nickname, "study_status": "ACTIVE"}
             )
         assert status["need_more_participants"] is False
+
+    def test_concurrent_recruit_calls_serialize_prolific_get_and_patch(
+        self, db_session
+    ):
+        """Advisory lock stays held across reservation commit and Prolific GET+PATCH."""
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+        trial_maker = _make_trial_maker(target_n_participants=4)
+        experiment.recruitment_criteria = [
+            RecruitmentCriterion(
+                "quota",
+                lambda experiment: trial_maker.n_participants_criterion(experiment),
+            )
+        ]
+
+        recruiter.open_recruitment(n=2)
+        db.session.commit()
+        p1 = _join_participant(experiment)
+        p2 = _join_participant(experiment)
+        _complete_participant(p1)
+        _complete_participant(p2)
+        # 2 complete + 0 working + 0 pending = 2 < 4 -> both threads legitimately
+        # need to add a place.
+
+        remote_state = {"total_available_places": 2}
+        in_flight = 0
+        max_in_flight = 0
+        state_lock = threading.Lock()
+        barrier = threading.Barrier(2)
+        errors = []
+
+        def simulated_get_patch(study_id, number_to_add):
+            nonlocal in_flight, max_in_flight
+            with state_lock:
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                current = remote_state["total_available_places"]
+            # Delay between GET and PATCH so an overlapping caller would cause
+            # a lost update if the advisory lock were released on commit.
+            time.sleep(0.15)
+            with state_lock:
+                updated = current + number_to_add
+                remote_state["total_available_places"] = updated
+                in_flight -= 1
+            return {"id": study_id, "total_available_places": updated}
+
+        def worker():
+            try:
+                barrier.wait(timeout=5)
+                experiment.recruit()
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                db.session.remove()
+
+        with patch.object(
+            recruiter.prolificservice,
+            "add_participants_to_study",
+            side_effect=simulated_get_patch,
+        ):
+            t1 = threading.Thread(target=worker)
+            t2 = threading.Thread(target=worker)
+            t1.start()
+            t2.start()
+            t1.join(timeout=10)
+            t2.join(timeout=10)
+
+        assert not t1.is_alive() and not t2.is_alive()
+        assert not errors
+        assert max_in_flight == 1
+        assert remote_state["total_available_places"] == 4
+        assert experiment.num_pending_places == 2
+
+    def test_n_participants_criterion_respects_overridden_count_properties(
+        self, db_session
+    ):
+        class CustomCompleteTrialMaker(StaticTrialMaker):
+            @property
+            def n_complete_participants(self):
+                return 2
+
+        class CustomWorkingTrialMaker(StaticTrialMaker):
+            @property
+            def n_working_participants(self):
+                return 2
+
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+        recruiter.open_recruitment(n=1)
+        db.session.commit()
+        assert experiment.num_pending_places == 1
+
+        complete_override_tm = CustomCompleteTrialMaker(
+            id_="custom_complete",
+            trial_class=DummyTrial,
+            nodes=[StaticNode(definition={"x": 1})],
+            expected_trials_per_participant=1,
+            target_n_participants=3,
+            recruit_mode="n_participants",
+        )
+        # 2 (override) + 0 + 1 pending == 3 -> quota met
+        assert not complete_override_tm.n_participants_criterion(experiment)
+
+        working_override_tm = CustomWorkingTrialMaker(
+            id_="custom_working",
+            trial_class=DummyTrial,
+            nodes=[StaticNode(definition={"x": 1})],
+            expected_trials_per_participant=1,
+            target_n_participants=3,
+            recruit_mode="n_participants",
+        )
+        # 0 + 2 (override) + 1 pending == 3 -> quota met
+        assert not working_override_tm.n_participants_criterion(experiment)
+
+    def test_forbidden_external_call_does_not_mutate_pending_places(self, db_session):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+
+        with forbid_commits("test_guard"):
+            with pytest.raises(RuntimeError):
+                recruiter.open_recruitment(n=2)
+        assert experiment.num_pending_places == 0
+
+        recruiter.open_recruitment(n=1)
+        db.session.commit()
+        assert experiment.num_pending_places == 1
+
+        with forbid_commits("test_guard"):
+            with pytest.raises(RuntimeError):
+                recruiter.recruit(n=1)
+        assert experiment.num_pending_places == 1

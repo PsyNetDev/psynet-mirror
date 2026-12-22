@@ -1715,6 +1715,7 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
         ):
             return super().open_recruitment(n=n)
 
+        _check_external_call_allowed()
         n_places = max(0, self._initial_places_requested(n))
         _set_pending_places(n_places)
         _commit_external_call_state()
@@ -1743,6 +1744,7 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
             return super().recruit(n=n)
         from .experiment import _adjust_pending_places
 
+        _check_external_call_allowed()
         n_places = int(n)
         if n_places > 0:
             _adjust_pending_places(n_places)

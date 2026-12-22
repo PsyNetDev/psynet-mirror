@@ -15,7 +15,7 @@ import traceback
 import uuid
 import zipfile
 from collections import Counter, OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
@@ -3943,12 +3943,40 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             return 0
         return max(0, pending or 0)
 
-    def _acquire_recruit_lock(self) -> None:
-        """Acquire a transaction-scoped advisory lock to serialize recruitment."""
-        db.session.execute(
-            text("SELECT pg_advisory_xact_lock(:key)"),
-            {"key": _RECRUIT_ADVISORY_LOCK_KEY},
-        )
+    @contextmanager
+    def _recruit_lock(self):
+        """Hold a session-level advisory lock on a dedicated connection.
+
+        Using a dedicated connection keeps the lock independent of ``db.session``
+        commits and rollbacks (such as the optimistic pending-place reservation
+        commit before calling Prolific), so concurrent ``recruit()`` calls
+        remain serialized across both the quota check and the external
+        GET+PATCH sequence without holding any row lock during HTTP I/O.
+        """
+        if db.engine.dialect.name != "postgresql":
+            yield
+            return
+        with db.engine.connect().execution_options(
+            isolation_level="AUTOCOMMIT"
+        ) as lock_conn:
+            lock_conn.execute(
+                text("SELECT pg_advisory_lock(:key)"),
+                {"key": _RECRUIT_ADVISORY_LOCK_KEY},
+            )
+            try:
+                yield
+            finally:
+                try:
+                    lock_conn.execute(
+                        text("SELECT pg_advisory_unlock(:key)"),
+                        {"key": _RECRUIT_ADVISORY_LOCK_KEY},
+                    )
+                except Exception:
+                    logger.warning(
+                        "Failed to unlock recruit advisory lock; invalidating connection.",
+                        exc_info=True,
+                    )
+                    lock_conn.invalidate()
 
     def recruit(self):
         # The local debug console shows a conclusion once, not again for every
@@ -3963,26 +3991,27 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             # (advisory lock -> ExperimentConfig row lock) against
             # _adjust_pending_places().
             _commit_external_call_state()
-            self._acquire_recruit_lock()
-        try:
-            if self.need_more_participants:
-                logger.info(
-                    "Conclusion: recruiting another participant.",
-                    extra={"dallinger_console_topic": (topic, "recruitment")},
-                )
-                self.recruiter.recruit(n=1)
-            else:
-                logger.info(
-                    "Conclusion: no recruitment required.",
-                    extra={"dallinger_console_topic": topic},
-                )
-                self.recruiter.close_recruitment()
-        except Exception:
+        lock_ctx = self._recruit_lock() if tracks_pending else nullcontext()
+        with lock_ctx:
+            try:
+                if self.need_more_participants:
+                    logger.info(
+                        "Conclusion: recruiting another participant.",
+                        extra={"dallinger_console_topic": (topic, "recruitment")},
+                    )
+                    self.recruiter.recruit(n=1)
+                else:
+                    logger.info(
+                        "Conclusion: no recruitment required.",
+                        extra={"dallinger_console_topic": topic},
+                    )
+                    self.recruiter.close_recruitment()
+            except Exception:
+                if tracks_pending:
+                    db.session.rollback()
+                raise
             if tracks_pending:
-                db.session.rollback()
-            raise
-        if tracks_pending:
-            _commit_external_call_state()
+                _commit_external_call_state()
 
     @property
     def need_more_participants(self):

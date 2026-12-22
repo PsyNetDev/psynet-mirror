@@ -2810,7 +2810,12 @@ class TrialMaker(Module):
         return False
 
     def n_participants_criterion(self, experiment):
-        if getattr(experiment, "_counts_pending_places", False) is True:
+        use_snapshot = (
+            getattr(experiment, "_counts_pending_places", False) is True
+            and type(self).n_complete_participants is TrialMaker.n_complete_participants
+            and type(self).n_working_participants is TrialMaker.n_working_participants
+        )
+        if use_snapshot:
             n_complete, n_working, n_pending = self._n_participants_snapshot()
         else:
             n_complete = self.n_complete_participants
