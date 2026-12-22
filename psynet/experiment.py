@@ -15,6 +15,7 @@ import traceback
 import uuid
 import zipfile
 from collections import Counter, OrderedDict
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
@@ -76,7 +77,7 @@ from jinja2.utils import htmlsafe_json_dumps
 from markupsafe import escape
 from sqlalchemy import Column, Float, Integer, String, func, select, text
 from sqlalchemy import inspect as sqlalchemy_inspect
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import lazyload, load_only
 from sqlalchemy.orm.exc import DetachedInstanceError
 
@@ -1903,11 +1904,13 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         }
 
         exp = get_experiment()
+        with _ignoring_pending_places():
+            need_more_participants = exp.need_more_participants
 
         return {
             **status,
             "recruiter": recruiter_name,
-            "need_more_participants": exp.need_more_participants,
+            "need_more_participants": need_more_participants,
         }
 
     @scheduled_task("interval", seconds=60, max_instances=1)
@@ -2355,29 +2358,26 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         return Participant(experiment=self, *args, **kwargs)
 
     def create_participant(self, *args, **kwargs):
-        assignment_id = (
-            kwargs["assignment_id"]
-            if "assignment_id" in kwargs
-            else (args[2] if len(args) > 2 else None)
-        )
-        tracks_pending = self._recruiter_tracks_pending_places
-        is_duplicate_assignment = bool(
-            tracks_pending
-            and assignment_id is not None
-            and db.session.query(
-                db.session.query(Participant)
-                .filter_by(assignment_id=assignment_id)
-                .exists()
-            ).scalar()
-        )
         participant = super().create_participant(*args, **kwargs)
         recruiter = self.recruiter
         if (
-            tracks_pending
-            and not is_duplicate_assignment
+            self._recruiter_tracks_pending_places
             and participant.recruiter_id == getattr(recruiter, "nickname", None)
         ):
-            _adjust_pending_places(-1)
+            db.session.flush()
+            is_duplicate_assignment = bool(
+                participant.assignment_id is not None
+                and db.session.query(
+                    db.session.query(Participant)
+                    .filter(
+                        Participant.assignment_id == participant.assignment_id,
+                        Participant.id != participant.id,
+                    )
+                    .exists()
+                ).scalar()
+            )
+            if not is_duplicate_assignment:
+                _adjust_pending_places(-1)
         if hasattr(recruiter, "link_lucid_rid_to_participant"):
             recruiter.link_lucid_rid_to_participant(participant)
         return participant
@@ -3911,10 +3911,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @property
     def _recruiter_tracks_pending_places(self) -> bool:
-        if "recruiter" in self.__dict__:
-            return bool(
-                getattr(self.__dict__["recruiter"], "tracks_pending_places", False)
-            )
+        """Return whether the configured recruiter tracks pending places."""
         return bool(getattr(self.recruiter_class, "tracks_pending_places", False))
 
     @property
@@ -3929,7 +3926,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                     .filter_by(id=1)
                     .scalar()
                 )
-        except SQLAlchemyError:
+        except (ProgrammingError, OperationalError) as exc:
+            if not _is_missing_table_error(exc):
+                raise
             logger.warning(
                 "Returning 0 pending_places: ExperimentConfig table unavailable.",
                 exc_info=True,
@@ -3951,6 +3950,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         topic = "psynet recruitment conclusion"
         tracks_pending = self._recruiter_tracks_pending_places
         if tracks_pending:
+            # Release any row locks held by prior work in this transaction (for
+            # example experiment.var writes on ExperimentConfig id=1) before
+            # waiting on the recruit advisory lock, preserving strict lock order
+            # (advisory lock -> ExperimentConfig row lock) against
+            # _adjust_pending_places().
+            db.session.commit()
             self._acquire_recruit_lock()
         try:
             if self.need_more_participants:
@@ -4101,11 +4106,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             return False
         if self.num_working_participants != 0:
             return False
-        token = _ignore_pending_places.set(True)
-        try:
+        with _ignoring_pending_places():
             return not self.need_more_participants
-        finally:
-            _ignore_pending_places.reset(token)
 
     def assignment_abandoned(self, participant):
         self._handle_premature_exit(participant, "assignment_abandoned")
@@ -9066,11 +9068,38 @@ class ExperimentConfig(SQLBase, SQLMixin):
 # never blocks POST /participant or ExperimentConfig writes.
 _RECRUIT_ADVISORY_LOCK_KEY = 0x5053594E45545243
 
-# Scoped flag set inside Experiment.is_complete() so recruitment criteria are
-# evaluated without counting untaken pending places.
+# Scoped flag set inside Experiment.is_complete() and
+# Experiment.format_recruiter_status() so recruitment criteria are evaluated
+# without counting untaken pending places.
 _ignore_pending_places: ContextVar[bool] = ContextVar(
     "_ignore_pending_places", default=False
 )
+
+
+@contextmanager
+def _ignoring_pending_places():
+    """Temporarily evaluate recruitment criteria without counting pending places."""
+    token = _ignore_pending_places.set(True)
+    try:
+        yield
+    finally:
+        _ignore_pending_places.reset(token)
+
+
+def _is_missing_table_error(exc: BaseException) -> bool:
+    """Return True when ``exc`` indicates the ExperimentConfig table does not exist."""
+    if not isinstance(exc, (ProgrammingError, OperationalError)):
+        return False
+    orig = getattr(exc, "orig", None)
+    if (
+        getattr(orig, "pgcode", None) == "42P01"
+        or getattr(orig, "sqlstate", None) == "42P01"
+    ):
+        return True
+    if orig is not None and type(orig).__name__ == "UndefinedTable":
+        return True
+    msg = str(orig or exc).lower()
+    return "no such table" in msg or "undefinedtable" in msg
 
 
 def _adjust_pending_places(delta: int) -> None:
@@ -9090,7 +9119,9 @@ def _adjust_pending_places(delta: int) -> None:
             if config_row is None:
                 return
             config_row.pending_places = max(0, (config_row.pending_places or 0) + delta)
-    except SQLAlchemyError:
+    except (ProgrammingError, OperationalError) as exc:
+        if not _is_missing_table_error(exc):
+            raise
         logger.warning(
             "Skipping pending_places adjustment (%+d): ExperimentConfig table unavailable.",
             delta,

@@ -1,11 +1,14 @@
 import json
 import threading
+import time
 import uuid
 from unittest.mock import patch
 
 import pytest
 from dallinger import db
 from dallinger.prolific import ProlificServiceException
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from psynet.experiment import ExperimentConfig, get_experiment
 from psynet.pytest_psynet import path_to_test_experiment
@@ -538,3 +541,158 @@ class TestPendingPlaces:
         ):
             assert not experiment.need_more_participants
             assert experiment.is_complete()
+
+    def test_experiment_var_write_before_recruit_does_not_deadlock(self, db_session):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+        trial_maker = _make_trial_maker(target_n_participants=4)
+        experiment.recruitment_criteria = [
+            RecruitmentCriterion(
+                "quota",
+                lambda experiment: trial_maker.n_participants_criterion(experiment),
+            )
+        ]
+
+        recruiter.open_recruitment(n=2)
+        db.session.commit()
+        p1 = _join_participant(experiment)
+        p2 = _join_participant(experiment)
+        _complete_participant(p1)
+        _complete_participant(p2)
+        # 2 complete + 0 working + 0 pending = 2 < 4 -> both workers can recruit
+
+        worker_b_in_api = threading.Event()
+        worker_a_entering_recruit = threading.Event()
+        allow_b_to_finish = threading.Event()
+        orig_add = recruiter.prolificservice.add_participants_to_study
+        errors = []
+        first_call = True
+        call_lock = threading.Lock()
+
+        def gated_add(*args, **kwargs):
+            nonlocal first_call
+            with call_lock:
+                is_first = first_call
+                first_call = False
+            if is_first:
+                worker_b_in_api.set()
+                assert allow_b_to_finish.wait(timeout=5)
+            return orig_add(*args, **kwargs)
+
+        def worker_b():
+            try:
+                experiment.recruit()
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                db.session.remove()
+
+        def worker_a():
+            try:
+                assert worker_b_in_api.wait(timeout=5)
+                # Acquire a row lock on ExperimentConfig(id=1) before calling
+                # recruit(); recruit() must commit first so lock ordering
+                # (advisory lock -> ExperimentConfig row lock) is preserved.
+                experiment.var.some_key = "some_value"
+                db.session.flush()
+                worker_a_entering_recruit.set()
+                experiment.recruit()
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                db.session.remove()
+
+        with patch.object(
+            recruiter.prolificservice,
+            "add_participants_to_study",
+            side_effect=gated_add,
+        ):
+            tb = threading.Thread(target=worker_b)
+            ta = threading.Thread(target=worker_a)
+            tb.start()
+            ta.start()
+            assert worker_a_entering_recruit.wait(timeout=5)
+            time.sleep(0.1)
+            allow_b_to_finish.set()
+            tb.join(timeout=10)
+            ta.join(timeout=10)
+
+        assert not tb.is_alive() and not ta.is_alive()
+        assert not errors
+        assert experiment.var.some_key == "some_value"
+        assert experiment.num_pending_places == 2
+
+    def test_lock_timeout_on_experiment_config_propagates(self, db_session):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+        recruiter.open_recruitment(n=2)
+        db.session.commit()
+        assert experiment.num_pending_places == 2
+
+        row_locked = threading.Event()
+        release_lock = threading.Event()
+        holder_errors = []
+
+        def hold_config_row_lock():
+            try:
+                ExperimentConfig.query.with_for_update().get(1)
+                row_locked.set()
+                release_lock.wait(timeout=5)
+            except BaseException as exc:
+                holder_errors.append(exc)
+            finally:
+                db.session.rollback()
+                db.session.remove()
+
+        t = threading.Thread(target=hold_config_row_lock)
+        t.start()
+        try:
+            assert row_locked.wait(timeout=5)
+            db.session.execute(text("SET LOCAL lock_timeout = '100ms'"))
+            with pytest.raises(OperationalError):
+                experiment.create_participant(
+                    worker_id=_uid(),
+                    hit_id=_uid(),
+                    assignment_id=_uid(),
+                    mode="debug",
+                    recruiter_name=recruiter.nickname,
+                )
+        finally:
+            db.session.rollback()
+            release_lock.set()
+            t.join(timeout=5)
+
+        assert not holder_errors
+        assert experiment.num_pending_places == 2
+
+    def test_format_recruiter_status_ignores_pending_places(self, db_session):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+        trial_maker = _make_trial_maker(target_n_participants=3)
+        experiment.recruitment_criteria = [
+            RecruitmentCriterion(
+                "quota",
+                lambda experiment: trial_maker.n_participants_criterion(experiment),
+            )
+        ]
+
+        recruiter.open_recruitment(n=3)
+        db.session.commit()
+        assert experiment.num_pending_places == 3
+        assert not experiment.need_more_participants
+
+        with patch("psynet.experiment.get_experiment", return_value=experiment):
+            status = experiment.format_recruiter_status(
+                {"recruiter_name": recruiter.nickname, "study_status": "ACTIVE"}
+            )
+        assert status["need_more_participants"] is True
+
+        for _ in range(3):
+            p = _join_participant(experiment)
+            _complete_participant(p)
+
+        with patch("psynet.experiment.get_experiment", return_value=experiment):
+            status = experiment.format_recruiter_status(
+                {"recruiter_name": recruiter.nickname, "study_status": "ACTIVE"}
+            )
+        assert status["need_more_participants"] is False
