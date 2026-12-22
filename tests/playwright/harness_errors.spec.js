@@ -1,4 +1,4 @@
-const { spawn } = require("node:child_process");
+const { execFileSync, spawn } = require("node:child_process");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const {
@@ -130,13 +130,25 @@ test("stopProcess terminates detached grandchildren that outlive SIGINT", { tag:
     await stopProcess(proc, { graceMs: 300, port: info.port, portWaitMs: 3000 });
 
     expect(await isPortInUse(info.port)).toBe(false);
-    let grandchildAlive = true;
-    try {
-      process.kill(grandchildPid, 0);
-    } catch (error) {
-      grandchildAlive = error.code !== "ESRCH";
-    }
-    expect(grandchildAlive).toBe(false);
+    // In CI containers PID 1 is bash, which does not reap reparented zombies
+    // until npx exits; treat both missing (ESRCH) and zombie (Z) as dead.
+    const isProcessRunning = (pid) => {
+      try {
+        process.kill(pid, 0);
+      } catch (error) {
+        return error.code !== "ESRCH";
+      }
+      try {
+        const stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], {
+          encoding: "utf8",
+          timeout: 3000
+        }).trim();
+        return stat.length > 0 && !stat.startsWith("Z");
+      } catch {
+        return false;
+      }
+    };
+    expect(isProcessRunning(grandchildPid)).toBe(false);
   } finally {
     if (grandchildPid) {
       try {

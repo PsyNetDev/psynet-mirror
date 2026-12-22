@@ -465,7 +465,12 @@ async function stopProcess(proc, options = {}) {
   if (await isPortInUse(port)) {
     mergeProcessTargets(targets, listDescendantProcessTargets(proc.pid));
     signalProcessTargets(proc, targets, "SIGKILL");
-    await waitForPortToBeFree(port, portWaitMs);
+    const freed = await waitForPortToBeFree(port, portWaitMs);
+    if (!freed) {
+      console.warn(
+        `Port ${port} is still in use after stopping PID ${proc.pid}.`
+      );
+    }
   }
 }
 
