@@ -3936,7 +3936,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 need_more = True
         return need_more
 
-    def _archive_initial_recruitment_size(self) -> int:
+    def _archive_initial_recruitment_size(self, *, count_working: bool = True) -> int:
         """Compute the initial recruitment batch size when redeploying from an archive.
 
         Sizes the first batch from the restored database and the experiment's
@@ -3958,13 +3958,11 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         need_more_overridden = (
             type(self).need_more_participants is not Experiment.need_more_participants
         )
-        if not self.recruitment_criteria:
-            if need_more_overridden and not self.need_more_participants:
-                return 0
-            return configured
-
-        if not self.need_more_participants:
+        if need_more_overridden and not self.need_more_participants:
             return 0
+
+        if not self.recruitment_criteria:
+            return configured
 
         max_needed = 0
         for criterion in self.recruitment_criteria:
@@ -3974,14 +3972,19 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 and getattr(criterion.function, "__name__", None)
                 == "selected_recruit_criterion"
             ):
-                needed = owner.n_participants_still_needed()
+                needed = owner.n_participants_still_needed(count_working=count_working)
                 if needed is None:
-                    return configured
-                max_needed = max(max_needed, needed)
+                    if call_function(criterion.function, experiment=self):
+                        return configured
+                else:
+                    max_needed = max(max_needed, needed)
             else:
                 res = call_function(criterion.function, experiment=self)
                 if res:
                     return configured
+
+        if max_needed == 0 and need_more_overridden:
+            return configured
 
         return min(configured, max_needed)
 

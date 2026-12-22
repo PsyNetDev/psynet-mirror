@@ -1,18 +1,25 @@
+import uuid
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from dallinger import db
 
 from psynet.command_line import _warn_archive_redeploy_recruitment
-from psynet.experiment import Experiment
+from psynet.experiment import Experiment, get_experiment
+from psynet.participant import Participant
+from psynet.pytest_psynet import path_to_test_experiment
 from psynet.recruiters import (
     BaseLucidRecruiter,
     DevLucidRecruiter,
     DevProlificRecruiter,
+    LucidRecruiter,
+    LucidRecruitmentStatus,
     ProlificRecruiter,
 )
 from psynet.timeline import RecruitmentCriterion
 from psynet.trial.main import TrialMaker
+from psynet.trial.static import StaticNode, StaticTrial, StaticTrialMaker
 
 
 class _FakeTrialMaker(TrialMaker):
@@ -133,6 +140,37 @@ class TestTrialMakerNParticipantsStillNeeded:
         tm = _FakeTrialMaker(recruit_mode=None)
         assert tm.n_participants_still_needed() == 0
 
+    @pytest.mark.parametrize(
+        "bad_expected", [True, False, float("inf"), float("-inf"), float("nan"), 0, -2]
+    )
+    def test_n_trials_rejects_bool_and_non_finite_expected(self, bad_expected):
+        tm = _FakeTrialMaker(
+            recruit_mode="n_trials",
+            n_trials_still_required=5,
+            n_trials_pending=0,
+            expected_trials_per_participant=bad_expected,
+        )
+        assert tm.n_participants_still_needed() is None
+
+    def test_count_working_false_excludes_in_progress(self):
+        tm_participants = _FakeTrialMaker(
+            recruit_mode="n_participants",
+            target_n_participants=10,
+            n_complete=8,
+            n_working=1,
+        )
+        assert tm_participants.n_participants_still_needed(count_working=True) == 1
+        assert tm_participants.n_participants_still_needed(count_working=False) == 2
+
+        tm_trials = _FakeTrialMaker(
+            recruit_mode="n_trials",
+            n_trials_still_required=10,
+            n_trials_pending=6,
+            expected_trials_per_participant=4,
+        )
+        assert tm_trials.n_participants_still_needed(count_working=True) == 1
+        assert tm_trials.n_participants_still_needed(count_working=False) == 3
+
 
 class TestArchiveInitialRecruitmentSize:
     def test_reduces_batch_to_remaining_participants(self):
@@ -252,6 +290,35 @@ class TestArchiveInitialRecruitmentSize:
             exp_cls=CustomExperiment,
         )
         assert exp._archive_initial_recruitment_size() == 0
+
+    def test_overridden_need_more_participants_true_with_satisfied_criteria_returns_configured(
+        self,
+    ):
+        class CustomExperiment(_FakeExperiment):
+            @property
+            def need_more_participants(self):
+                return True
+
+        tm = _FakeTrialMaker(
+            recruit_mode="n_participants",
+            target_n_participants=10,
+            n_complete=10,
+        )
+        exp = _make_experiment(
+            initial_recruitment_size=5,
+            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
+            exp_cls=CustomExperiment,
+        )
+        assert exp._archive_initial_recruitment_size() == 5
+
+    def test_non_overridden_evaluates_custom_criterion_only_once(self):
+        criterion_fn = MagicMock(return_value=False)
+        exp = _make_experiment(
+            initial_recruitment_size=10,
+            criteria=[RecruitmentCriterion("custom", criterion_fn)],
+        )
+        assert exp._archive_initial_recruitment_size() == 0
+        criterion_fn.assert_called_once()
 
 
 class TestOnLaunchArchiveSizing:
@@ -399,9 +466,34 @@ class TestZeroRecruitmentGuards:
             return_value={"items": ["https://survey"], "message": "ok"}
         )
 
-        items = recruiter.recruit(n=1)
+        tm = _FakeTrialMaker(
+            recruit_mode="n_participants",
+            target_n_participants=10,
+            n_complete=8,
+            n_working=1,
+        )
+        exp = _make_experiment(
+            initial_recruitment_size=10,
+            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
+        )
+
+        with patch("psynet.experiment.get_experiment", return_value=exp):
+            items = recruiter.recruit(n=1)
 
         assert items == ["https://survey"]
+        recruiter.open_recruitment.assert_called_once_with(n=2)
+
+    def test_lucid_recruit_handles_open_recruitment_returning_none(self):
+        recruiter = BaseLucidRecruiter.__new__(BaseLucidRecruiter)
+        recruiter.current_survey_number = MagicMock(return_value=None)
+        recruiter.config = {"auto_recruit": True}
+        recruiter.open_recruitment = MagicMock(return_value=None)
+
+        with patch(
+            "psynet.experiment.get_experiment", side_effect=RuntimeError("no db")
+        ):
+            assert recruiter.recruit(n=1) == []
+
         recruiter.open_recruitment.assert_called_once_with(n=1)
 
     def test_lucid_recruit_respects_auto_recruit_false(self):
@@ -412,6 +504,132 @@ class TestZeroRecruitmentGuards:
 
         assert recruiter.recruit(n=1) == []
         recruiter.open_recruitment.assert_not_called()
+
+    def test_lucid_get_status_returns_empty_when_deferred(self):
+        recruiter = LucidRecruiter.__new__(LucidRecruiter)
+        recruiter.lucidservice = MagicMock()
+        recruiter.current_survey_number = MagicMock(return_value=None)
+        recruiter.config = {"lucid_recruitment_config": "{}"}
+
+        status = recruiter.get_status()
+
+        assert isinstance(status, LucidRecruitmentStatus)
+        assert status.recruiter_name == LucidRecruiter.nickname
+        assert status.survey_number is None
+        assert status.study_id == ""
+        assert status.study_status == ""
+        assert status.total_completes == 0
+        recruiter.lucidservice.get_summary.assert_not_called()
+        recruiter.lucidservice.get_submissions.assert_not_called()
+
+    def test_prolific_deferred_recruit_refreshes_ad_url_from_redis_base_url(self):
+        recruiter = ProlificRecruiter.__new__(ProlificRecruiter)
+        recruiter.store = MagicMock()
+        recruiter.store.get.return_value = None
+        recruiter.config = {"id": "exp-1", "auto_recruit": True}
+        recruiter.ad_url = "http://my-app.example.com:5000/ad?recruiter=prolific"
+
+        seen_ad_urls = []
+
+        def fake_open_recruitment(n=1):
+            seen_ad_urls.append(recruiter.ad_url)
+            return {"items": [recruiter.ad_url], "message": "ok"}
+
+        recruiter.open_recruitment = MagicMock(side_effect=fake_open_recruitment)
+
+        with patch("psynet.redis.redis_vars") as mock_redis_vars:
+            mock_redis_vars.get.return_value = "https://my-app.example.com"
+            items = recruiter.recruit(n=1)
+
+        assert seen_ad_urls == ["https://my-app.example.com/ad?recruiter=prolific"]
+        assert items == ["https://my-app.example.com/ad?recruiter=prolific"]
+
+    def test_lucid_deferred_recruit_refreshes_ad_url_from_redis_base_url(self):
+        recruiter = LucidRecruiter.__new__(LucidRecruiter)
+        recruiter.current_survey_number = MagicMock(return_value=None)
+        recruiter.config = {"auto_recruit": True}
+        recruiter.ad_url = (
+            "http://my-app.example.com:5000/ad?recruiter=lucid-recruiter&RID=[%RID%]"
+        )
+
+        seen_ad_urls = []
+
+        def fake_open_recruitment(n=1):
+            seen_ad_urls.append(recruiter.ad_url)
+            return {"items": [recruiter.ad_url], "message": "ok"}
+
+        recruiter.open_recruitment = MagicMock(side_effect=fake_open_recruitment)
+        tm = _FakeTrialMaker(
+            recruit_mode="n_participants",
+            target_n_participants=10,
+            n_complete=9,
+            n_working=0,
+        )
+        exp = _make_experiment(
+            initial_recruitment_size=10,
+            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
+        )
+
+        with (
+            patch("psynet.redis.redis_vars") as mock_redis_vars,
+            patch("psynet.experiment.get_experiment", return_value=exp),
+        ):
+            mock_redis_vars.get.return_value = "https://my-app.example.com/"
+            items = recruiter.recruit(n=1)
+
+        expected = "https://my-app.example.com/ad?recruiter=lucid-recruiter&RID=[%RID%]"
+        assert seen_ad_urls == [expected]
+        assert items == [expected]
+
+
+class _RealDBDummyTrial(StaticTrial):
+    time_estimate = 1
+
+    def show_trial(self, experiment, participant):
+        pass
+
+
+@pytest.mark.parametrize(
+    "experiment_directory",
+    [path_to_test_experiment("timeline")],
+    indirect=True,
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_trial_maker_n_participants_still_needed_real_db(db_session):
+    experiment = get_experiment()
+    trial_maker = StaticTrialMaker(
+        id_="archive_sizing_db",
+        trial_class=_RealDBDummyTrial,
+        nodes=[StaticNode(definition={"x": 1})],
+        expected_trials_per_participant=1,
+        target_n_participants=5,
+        recruit_mode="n_participants",
+    )
+
+    def add_participant(*, complete=False, failed=False, status="working"):
+        p = Participant(
+            experiment=experiment,
+            recruiter_id="hotair",
+            worker_id=str(uuid.uuid4()),
+            hit_id=str(uuid.uuid4()),
+            assignment_id=str(uuid.uuid4()),
+            mode="debug",
+        )
+        p.status = status
+        p.complete = complete
+        p.failed = failed
+        db.session.add(p)
+        db.session.commit()
+        return p
+
+    # 2 completed, 1 working, 1 failed (ignored): 2 still needed (or 3 if working drops out).
+    add_participant(complete=True, status="approved")
+    add_participant(complete=True, status="approved")
+    add_participant(complete=False, status="working")
+    add_participant(complete=False, failed=True, status="working")
+
+    assert trial_maker.n_participants_still_needed() == 2
+    assert trial_maker.n_participants_still_needed(count_working=False) == 3
 
 
 def test_warn_archive_redeploy_recruitment_output(capsys):

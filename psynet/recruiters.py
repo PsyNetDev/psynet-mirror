@@ -57,6 +57,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import ceil
+from urllib.parse import urlsplit
 
 import dallinger.recruiters
 import dominate
@@ -378,8 +379,51 @@ def _abandon_overdue_participants(participants):
     db.session.commit()
 
 
+def _zero_recruitment_response() -> dict:
+    """Return the standard ``open_recruitment`` payload when ``n <= 0``."""
+    return {
+        "items": [],
+        "message": "No new participants required; recruitment was not opened.",
+    }
+
+
 class PsyNetRecruiterMixin:
     """PsyNet behavior shared by all recruiters, including payment and early exit."""
+
+    def _refresh_ad_url_from_launch_base_url(self) -> None:
+        """Rebuild ``self.ad_url`` from the launch-time ``base_url`` stored in Redis.
+
+        ``dallinger.utils.get_base_url()`` only returns the public URL inside a
+        Flask request context; in background workers it falls back to
+        ``http://<HOST>:5000``. Refreshing from the launch-time ``base_url``
+        recorded by ``Experiment.on_launch()`` keeps deferred ``open_recruitment()``
+        calls pointing at the real public deployment URL while preserving the
+        recruiter's path and query parameters.
+        """
+        ad_url = getattr(self, "ad_url", None)
+        if not ad_url:
+            return
+        from .redis import redis_vars
+
+        try:
+            base_url = redis_vars.get("base_url", None)
+        except Exception:
+            logger.warning(
+                "Could not read launch-time base_url from Redis; keeping ad_url=%s.",
+                ad_url,
+                exc_info=True,
+            )
+            return
+        if not isinstance(base_url, str) or not base_url.strip():
+            return
+        base_url = base_url.strip().rstrip("/")
+        parts = urlsplit(ad_url)
+        suffix = parts.path or ""
+        if parts.query:
+            suffix = f"{suffix}?{parts.query}"
+        if parts.fragment:
+            suffix = f"{suffix}#{parts.fragment}"
+        self.ad_url = f"{base_url}{suffix}"
 
     show_early_exit_button = False
     # Deprecated aliases of ``show_early_exit_button``. Prefer the early-exit name
@@ -1667,10 +1711,7 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                 "Skipping Prolific recruitment: no new participants required (n=%i).",
                 n,
             )
-            return {
-                "items": [],
-                "message": "No new participants required; recruitment was not opened.",
-            }
+            return _zero_recruitment_response()
         try:
             return super().open_recruitment(n=n)
         except ProlificServiceException:
@@ -1693,7 +1734,8 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
             logger.debug("auto_recruit is False: recruitment suppressed")
             return
         if not self.is_in_progress:
-            return self.open_recruitment(n=n)["items"]
+            self._refresh_ad_url_from_launch_base_url()
+            return (self.open_recruitment(n=n) or {}).get("items", [])
         return super().recruit(n=n)
 
     def approve_hit(self, assignment_id: str):
@@ -2648,7 +2690,7 @@ class LucidIdentifierMismatch(Exception):
 @dataclass
 class LucidRecruitmentStatus(RecruitmentStatus):
     survey_sid: str
-    survey_number: int
+    survey_number: int | None
     total_completes: int
     total_entrants: int
     total_screens: int
@@ -2809,6 +2851,34 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
         """Return the Lucid API client that this recruiter uses."""
         return get_lucid_service(self.config, recruitment_config)
 
+    def _deferred_recruitment_quota(self, n: int) -> int:
+        """Size a lazily opened Lucid survey so further dropouts do not stall it.
+
+        Unlike Prolific, Lucid does not add places on later ``recruit(n=1)``
+        calls: a survey's quota is fixed at creation (and later paused/resumed
+        by ``close_recruitment``). When recruitment was deferred at launch
+        because restored ``working`` participants covered the target, opening
+        the survey with ``quota=1`` when the first one drops out would stall if
+        another restored ``working`` participant drops out later. Sizing the
+        survey from the experiment's remaining need excluding currently working
+        participants (capped at the configured ``initial_recruitment_size``)
+        covers all potential dropouts without over-recruiting.
+        """
+        from .experiment import get_experiment
+
+        try:
+            experiment = get_experiment()
+            quota = experiment._archive_initial_recruitment_size(count_working=False)
+        except Exception:
+            logger.warning(
+                "Could not compute deferred Lucid survey quota from experiment; "
+                "falling back to n=%i.",
+                n,
+                exc_info=True,
+            )
+            return n
+        return max(n, quota)
+
     def recruit(self, n=1):
         """Reopen entry if ``close_recruitment`` paused it; Lucid sends the entrants."""
         if n <= 0:
@@ -2817,13 +2887,45 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
             if not self.config.get("auto_recruit"):
                 logger.debug("auto_recruit is False: recruitment suppressed")
                 return []
-            return self.open_recruitment(n=n)["items"]
+            self._refresh_ad_url_from_launch_base_url()
+            quota = self._deferred_recruitment_quota(n)
+            return (self.open_recruitment(n=quota) or {}).get("items", [])
         self._resume_entry()
         return []
 
     def get_status(self, submissions=None) -> LucidRecruitmentStatus:
-        recruitment_config = json.loads(self.config.get("lucid_recruitment_config"))
+        raw_config = self.config.get("lucid_recruitment_config")
+        recruitment_config = json.loads(raw_config) if raw_config else {}
         survey_number = self.current_survey_number()
+        if survey_number is None:
+            logger.info(
+                "Skipping Lucid status check because no current survey number is recorded."
+            )
+            return LucidRecruitmentStatus(
+                recruiter_name=self.nickname,
+                participant_status_counts={},
+                study_id="",
+                study_status="",
+                study_cost=0,
+                currency="",
+                survey_sid="",
+                survey_number=None,
+                total_completes=0,
+                total_entrants=0,
+                total_screens=0,
+                completion_loi=0,
+                drop_off_rate=0,
+                conversion_rate=0,
+                incidence_rate=0,
+                cost_per_survey=0,
+                payment_per_hour=0,
+                earnings_per_click=0,
+                system_conversion=0,
+                termination_loi=0,
+                last_complete_date=None,
+                exchange_rate=0,
+                config=recruitment_config,
+            )
         summary = self.lucidservice.get_summary(survey_number)
         cost = summary["cost"]
         total_completes = summary["total_completes"]
@@ -3119,10 +3221,7 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
             self.lucidservice.log(
                 f"Skipping Lucid recruitment: no new participants required (n={n})."
             )
-            return {
-                "items": [],
-                "message": "No new participants required; recruitment was not opened.",
-            }
+            return _zero_recruitment_response()
 
         self.lucidservice.log(f"Opening initial recruitment for {n} participants.")
         if self.in_progress:

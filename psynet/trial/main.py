@@ -3,7 +3,7 @@ import datetime
 import random
 from dataclasses import dataclass
 from functools import partial
-from math import ceil, isnan
+from math import ceil, isfinite, isnan
 from typing import Any, Callable, List, Literal, Optional, Sequence, Union
 
 import dallinger.experiment
@@ -2808,29 +2808,38 @@ class TrialMaker(Module):
         "n_trials": n_trials_criterion,
     }
 
-    def n_participants_still_needed(self) -> Optional[int]:
+    def n_participants_still_needed(
+        self, *, count_working: bool = True
+    ) -> Optional[int]:
         """Estimate how many additional participants this trial maker still needs.
 
         Returns an integer ``>= 0`` when the trial maker's ``recruit_mode``
         allows sizing the remaining need (``None``, ``"n_participants"``, or
-        ``"n_trials"`` with a positive ``expected_trials_per_participant``),
+        ``"n_trials"`` with a positive finite ``expected_trials_per_participant``),
         or ``None`` when the remaining participant count cannot be determined.
+        When ``count_working`` is ``False``, in-progress participants and
+        pending trials are excluded so callers can estimate the worst-case
+        remaining quota if currently working participants drop out.
         """
         if self.recruit_mode is None:
             return 0
         if self.recruit_mode == "n_participants":
-            remaining = self.target_n_participants - (
-                self.n_complete_participants + self.n_working_participants
-            )
+            completed = self.n_complete_participants
+            working = self.n_working_participants if count_working else 0
+            remaining = self.target_n_participants - (completed + working)
             return max(0, remaining)
         if self.recruit_mode == "n_trials":
-            remaining_trials = max(
-                0, self.n_trials_still_required - self.n_trials_pending
-            )
+            pending = self.n_trials_pending if count_working else 0
+            remaining_trials = max(0, self.n_trials_still_required - pending)
             if remaining_trials == 0:
                 return 0
             expected = getattr(self, "expected_trials_per_participant", None)
-            if isinstance(expected, (int, float)) and expected > 0:
+            if (
+                isinstance(expected, (int, float))
+                and not isinstance(expected, bool)
+                and isfinite(expected)
+                and expected > 0
+            ):
                 return ceil(remaining_trials / expected)
             return None
         return None
