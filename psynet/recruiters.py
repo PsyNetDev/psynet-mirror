@@ -941,7 +941,10 @@ class PsyNetRecruiterMixin:
 
         try:
             experiment = get_experiment()
-            sized = experiment._archive_initial_recruitment_size()
+            size_fn = getattr(experiment, "_archive_initial_recruitment_size", None)
+            if not callable(size_fn):
+                return n
+            sized = size_fn()
         except Exception:
             logger.warning(
                 "Could not compute deferred initial recruitment size from "
@@ -950,7 +953,9 @@ class PsyNetRecruiterMixin:
                 exc_info=True,
             )
             return n
-        if isinstance(sized, int) and not isinstance(sized, bool) and sized > 0:
+        if isinstance(sized, int) and not isinstance(sized, bool):
+            if sized <= 0:
+                return 0
             return max(n, sized)
         return n
 
@@ -963,6 +968,13 @@ class PsyNetRecruiterMixin:
         ``run_checks`` to create duplicate studies or surveys every minute.
         """
         n_to_open = self._deferred_open_recruitment_size(n)
+        if n_to_open <= 0:
+            logger.info(
+                "Keeping %s recruitment deferred: computed initial batch size is %i.",
+                getattr(self, "nickname", type(self).__name__),
+                n_to_open,
+            )
+            return []
         self._refresh_ad_url_from_launch_base_url()
         self._set_recruitment_deferred(False)
         try:
@@ -1817,11 +1829,6 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
     @contextmanager
     def _cap_prolific_recruitment_config_for_archive(self):
         """Cap explicit ``total_available_places`` to remaining need on archive redeploys."""
-        cap = self._archive_explicit_quota_cap()
-        if cap is None:
-            yield
-            return
-
         config = getattr(self, "config", None)
         if config is None:
             yield
@@ -1847,8 +1854,12 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
             not isinstance(explicit_places, (int, float))
             or isinstance(explicit_places, bool)
             or not isfinite(explicit_places)
-            or explicit_places <= cap
         ):
+            yield
+            return
+
+        cap = self._archive_explicit_quota_cap()
+        if cap is None or explicit_places <= cap:
             yield
             return
 
@@ -2054,6 +2065,8 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
 
     def run_checks(self):
         self.retry_unpaid_platform_bases()
+        if not self.is_in_progress:
+            self._recheck_deferred_recruitment()
 
     def retry_unpaid_platform_bases(self) -> None:
         """Retry COMPLETE/Approve for participants whose study base is still unpaid."""
@@ -2434,9 +2447,9 @@ class ProlificRecruiter(
         return response
 
     def run_checks(self):
+        had_study = self.is_in_progress
         super().run_checks()
-        if not self.current_study_id:
-            self._recheck_deferred_recruitment()
+        if not had_study or not self.current_study_id:
             return
         logger.info("Polling Prolific API to check for unread messages")
         unread_messages = self.prolificservice.get_unread_messages()
@@ -3383,11 +3396,6 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
     @contextmanager
     def _cap_lucid_recruitment_config_for_archive(self, experiment=None):
         """Cap explicit ``survey['Quota']`` to remaining need on archive redeploys."""
-        cap = self._archive_explicit_quota_cap(experiment=experiment)
-        if cap is None:
-            yield
-            return
-
         service = getattr(self, "lucidservice", None)
         recruitment_config = getattr(service, "recruitment_config", None)
         if not isinstance(recruitment_config, dict):
@@ -3404,8 +3412,12 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
             not isinstance(explicit_quota, (int, float))
             or isinstance(explicit_quota, bool)
             or not isfinite(explicit_quota)
-            or explicit_quota <= cap
         ):
+            yield
+            return
+
+        cap = self._archive_explicit_quota_cap(experiment=experiment)
+        if cap is None or explicit_quota <= cap:
             yield
             return
 

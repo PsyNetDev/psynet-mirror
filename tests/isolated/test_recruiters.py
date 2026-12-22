@@ -981,6 +981,8 @@ def test_run_checks_retries_unpaid_bases():
 
 def test_dev_run_checks_retries_unpaid_bases():
     recruiter = object.__new__(DevProlificRecruiter)
+    recruiter.store = _FakeRedisStore()
+    recruiter.config = {"id": "exp-1"}
     with patch.object(recruiter, "retry_unpaid_platform_bases") as retry:
         recruiter.run_checks()
     retry.assert_called_once()
