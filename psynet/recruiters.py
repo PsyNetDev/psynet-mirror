@@ -2945,6 +2945,11 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
                         lucid_panelist_id=row.panelist_id,
                         lucid_respondent_id=row.respondent_id,
                         lucid_supplier_id=row.supplier_id,
+                        completed_at=(
+                            datetime.now()
+                            if row.client_status == LucidService.COMPLETE_CLIENT_STATUS
+                            else None
+                        ),
                     )
                     db.session.add(entrant)
                 lucid_entrants.append(entrant)
