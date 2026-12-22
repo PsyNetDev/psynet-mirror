@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 from dallinger import db
+from dallinger.config import Configuration
 
 from psynet.command_line import _warn_archive_redeploy_recruitment
 from psynet.experiment import Experiment, get_experiment
@@ -1155,9 +1156,39 @@ class TestArchiveExplicitPlatformQuotaCap:
     def test_prolific_explicit_total_available_places_capped_on_archive_redeploy(
         self, redeploying_from_archive, remaining_needed, explicit, expected_places
     ):
-        class _DictConfig(dict):
-            def set(self, key, value):
-                self[key] = value
+        original_raw = json.dumps({"total_available_places": explicit, "filters": []})
+        config = Configuration()
+        for key, type_ in (
+            ("id", str),
+            ("description", str),
+            ("prolific_estimated_completion_minutes", int),
+            ("prolific_is_custom_screening", bool),
+            ("mode", str),
+            ("title", str),
+            ("prolific_project", str),
+            ("publish_experiment", bool),
+            ("prolific_workspace", str),
+            ("base_payment", float),
+            ("prolific_recruitment_config", str),
+        ):
+            config.register(key, type_)
+        config.extend(
+            {
+                "id": "exp-1",
+                "description": "desc",
+                "prolific_estimated_completion_minutes": 5,
+                "prolific_is_custom_screening": False,
+                "mode": "live",
+                "title": "Test Study",
+                "prolific_project": "proj",
+                "publish_experiment": False,
+                "prolific_workspace": "ws",
+                "base_payment": 1.0,
+                "prolific_recruitment_config": original_raw,
+            },
+            strict=True,
+        )
+        config.ready = True
 
         recruiter = ProlificRecruiter.__new__(ProlificRecruiter)
         recruiter.store = _FakeStore()
@@ -1168,20 +1199,7 @@ class TestArchiveExplicitPlatformQuotaCap:
             "id": "study-123",
             "external_study_url": "https://prolific.example/study-123",
         }
-        original_raw = json.dumps({"total_available_places": explicit, "filters": []})
-        recruiter.config = _DictConfig(
-            id="exp-1",
-            description="desc",
-            prolific_estimated_completion_minutes=5,
-            prolific_is_custom_screening=False,
-            mode="live",
-            title="Test Study",
-            prolific_project="proj",
-            publish_experiment=False,
-            prolific_workspace="ws",
-            base_payment=1.0,
-            prolific_recruitment_config=original_raw,
-        )
+        recruiter.config = config
 
         mock_exp = MagicMock()
         mock_exp.notifier.url.return_value = "url"
@@ -1216,7 +1234,7 @@ class TestArchiveExplicitPlatformQuotaCap:
         recruiter.prolificservice.create_study.assert_called_once()
         kwargs = recruiter.prolificservice.create_study.call_args.kwargs
         assert kwargs["total_available_places"] == expected_places
-        assert recruiter.config["prolific_recruitment_config"] == original_raw
+        assert recruiter.config.get("prolific_recruitment_config") == original_raw
 
     @pytest.mark.parametrize(
         ("redeploying_from_archive", "remaining_needed", "explicit", "expected_quota"),
