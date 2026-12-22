@@ -15,6 +15,7 @@ import traceback
 import uuid
 import zipfile
 from collections import Counter, OrderedDict
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from functools import cache, lru_cache, partial
@@ -2354,9 +2355,28 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         return Participant(experiment=self, *args, **kwargs)
 
     def create_participant(self, *args, **kwargs):
+        assignment_id = (
+            kwargs["assignment_id"]
+            if "assignment_id" in kwargs
+            else (args[2] if len(args) > 2 else None)
+        )
+        tracks_pending = self._recruiter_tracks_pending_places
+        is_duplicate_assignment = bool(
+            tracks_pending
+            and assignment_id is not None
+            and db.session.query(
+                db.session.query(Participant)
+                .filter_by(assignment_id=assignment_id)
+                .exists()
+            ).scalar()
+        )
         participant = super().create_participant(*args, **kwargs)
         recruiter = self.recruiter
-        if getattr(recruiter, "tracks_pending_places", False):
+        if (
+            tracks_pending
+            and not is_duplicate_assignment
+            and participant.recruiter_id == getattr(recruiter, "nickname", None)
+        ):
             _adjust_pending_places(-1)
         if hasattr(recruiter, "link_lucid_rid_to_participant"):
             recruiter.link_lucid_rid_to_participant(participant)
@@ -3900,16 +3920,29 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @property
     def num_pending_places(self) -> int:
         """Return places requested on the recruiter not yet taken by a participant."""
-        if not self._recruiter_tracks_pending_places:
+        if _ignore_pending_places.get() or not self._recruiter_tracks_pending_places:
             return 0
-        pending = (
-            db.session.query(ExperimentConfig.pending_places).filter_by(id=1).scalar()
-        )
+        try:
+            with db.session.begin_nested():
+                pending = (
+                    db.session.query(ExperimentConfig.pending_places)
+                    .filter_by(id=1)
+                    .scalar()
+                )
+        except SQLAlchemyError:
+            logger.warning(
+                "Returning 0 pending_places: ExperimentConfig table unavailable.",
+                exc_info=True,
+            )
+            return 0
         return max(0, pending or 0)
 
-    def _lock_experiment_config(self):
-        """Acquire a row lock on ``ExperimentConfig`` to serialize recruitment updates."""
-        return ExperimentConfig.query.with_for_update().populate_existing().get(1)
+    def _acquire_recruit_lock(self) -> None:
+        """Acquire a transaction-scoped advisory lock to serialize recruitment."""
+        db.session.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"),
+            {"key": _RECRUIT_ADVISORY_LOCK_KEY},
+        )
 
     def recruit(self):
         # The local debug console shows a conclusion once, not again for every
@@ -3918,23 +3951,26 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         topic = "psynet recruitment conclusion"
         tracks_pending = self._recruiter_tracks_pending_places
         if tracks_pending:
-            self._lock_experiment_config()
-        if self.need_more_participants:
-            logger.info(
-                "Conclusion: recruiting another participant.",
-                extra={"dallinger_console_topic": (topic, "recruitment")},
-            )
-            self.recruiter.recruit(n=1)
+            self._acquire_recruit_lock()
+        try:
+            if self.need_more_participants:
+                logger.info(
+                    "Conclusion: recruiting another participant.",
+                    extra={"dallinger_console_topic": (topic, "recruitment")},
+                )
+                self.recruiter.recruit(n=1)
+            else:
+                logger.info(
+                    "Conclusion: no recruitment required.",
+                    extra={"dallinger_console_topic": topic},
+                )
+                self.recruiter.close_recruitment()
+        except Exception:
             if tracks_pending:
-                db.session.commit()
-        else:
-            logger.info(
-                "Conclusion: no recruitment required.",
-                extra={"dallinger_console_topic": topic},
-            )
-            self.recruiter.close_recruitment()
-            if tracks_pending:
-                db.session.commit()
+                db.session.rollback()
+            raise
+        if tracks_pending:
+            db.session.commit()
 
     @property
     def need_more_participants(self):
@@ -4063,11 +4099,13 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         """
         if os.environ.get("PSYNET_PERFORMANCE_TEST") == "1":
             return False
-        return (
-            (not self.need_more_participants)
-            and self.num_working_participants == 0
-            and self.num_pending_places == 0
-        )
+        if self.num_working_participants != 0:
+            return False
+        token = _ignore_pending_places.set(True)
+        try:
+            return not self.need_more_participants
+        finally:
+            _ignore_pending_places.reset(token)
 
     def assignment_abandoned(self, participant):
         self._handle_premature_exit(participant, "assignment_abandoned")
@@ -9023,6 +9061,18 @@ class ExperimentConfig(SQLBase, SQLMixin):
     pending_places = Column(Integer, default=0, server_default="0", nullable=False)
 
 
+# Arbitrary stable 64-bit key for pg_advisory_xact_lock in Experiment.recruit().
+# Distinct from Dallinger's PARTICIPANT_SIGNUP_LOCK_KEY so Prolific HTTP I/O
+# never blocks POST /participant or ExperimentConfig writes.
+_RECRUIT_ADVISORY_LOCK_KEY = 0x5053594E45545243
+
+# Scoped flag set inside Experiment.is_complete() so recruitment criteria are
+# evaluated without counting untaken pending places.
+_ignore_pending_places: ContextVar[bool] = ContextVar(
+    "_ignore_pending_places", default=False
+)
+
+
 def _adjust_pending_places(delta: int) -> None:
     """Adjust ``ExperimentConfig.pending_places`` by ``delta``, floored at 0.
 
@@ -9033,17 +9083,19 @@ def _adjust_pending_places(delta: int) -> None:
     if delta == 0:
         return
     try:
-        config_row = ExperimentConfig.query.with_for_update().populate_existing().get(1)
+        with db.session.begin_nested():
+            config_row = (
+                ExperimentConfig.query.with_for_update().populate_existing().get(1)
+            )
+            if config_row is None:
+                return
+            config_row.pending_places = max(0, (config_row.pending_places or 0) + delta)
     except SQLAlchemyError:
         logger.warning(
             "Skipping pending_places adjustment (%+d): ExperimentConfig table unavailable.",
             delta,
             exc_info=True,
         )
-        return
-    if config_row is None:
-        return
-    config_row.pending_places = max(0, (config_row.pending_places or 0) + delta)
 
 
 def _patch_dallinger_models():

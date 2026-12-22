@@ -33,14 +33,18 @@ def _uid():
     return str(uuid.uuid4())
 
 
-def _join_participant(experiment):
-    participant = experiment.create_participant(
+def _join_participant(experiment, *, assignment_id=None, recruiter_name="DEFAULT"):
+    kwargs = dict(
         worker_id=_uid(),
         hit_id=_uid(),
-        assignment_id=_uid(),
+        assignment_id=assignment_id or _uid(),
         mode="debug",
-        recruiter_name=experiment.recruiter.nickname,
     )
+    if recruiter_name == "DEFAULT":
+        kwargs["recruiter_name"] = experiment.recruiter.nickname
+    elif recruiter_name is not None:
+        kwargs["recruiter_name"] = recruiter_name
+    participant = experiment.create_participant(**kwargs)
     db.session.commit()
     return participant
 
@@ -323,3 +327,214 @@ class TestPendingPlaces:
         assert not errors
         assert len(recruit_calls) == 1
         assert experiment.num_pending_places == 1
+
+    def test_experiment_recruit_releases_lock_and_preserves_pending_on_api_error(
+        self, db_session
+    ):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+        trial_maker = _make_trial_maker(target_n_participants=3)
+        experiment.recruitment_criteria = [
+            RecruitmentCriterion(
+                "quota",
+                lambda experiment: trial_maker.n_participants_criterion(experiment),
+            )
+        ]
+
+        recruiter.open_recruitment(n=1)
+        db.session.commit()
+        p1 = _join_participant(experiment)
+        _complete_participant(p1)
+        assert experiment.num_pending_places == 0
+
+        with patch.object(
+            recruiter.prolificservice,
+            "add_participants_to_study",
+            side_effect=ProlificServiceException("API error"),
+        ):
+            with pytest.raises(ProlificServiceException):
+                experiment.recruit()
+
+        assert experiment.num_pending_places == 0
+
+        # Verify the advisory lock was released on rollback by recruiting from
+        # another thread/session without blocking.
+        errors = []
+
+        def follow_up_recruit():
+            try:
+                experiment.recruit()
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                db.session.remove()
+
+        t = threading.Thread(target=follow_up_recruit)
+        t.start()
+        t.join(timeout=5)
+        assert not t.is_alive(), "Follow-up recruit blocked on unreleased lock"
+        assert not errors
+        assert experiment.num_pending_places == 1
+
+    def test_recruit_io_does_not_block_participant_creation(self, db_session):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+        trial_maker = _make_trial_maker(target_n_participants=3)
+        experiment.recruitment_criteria = [
+            RecruitmentCriterion(
+                "quota",
+                lambda experiment: trial_maker.n_participants_criterion(experiment),
+            )
+        ]
+
+        recruiter.open_recruitment(n=2)
+        db.session.commit()
+        p1 = _join_participant(experiment)
+        _complete_participant(p1)
+        # 1 complete + 0 working + 1 pending = 2 < 3 -> recruit() will call Prolific API
+        assert experiment.num_pending_places == 1
+
+        in_api_call = threading.Event()
+        allow_api_return = threading.Event()
+        orig_add = recruiter.prolificservice.add_participants_to_study
+        errors = []
+
+        def slow_add(*args, **kwargs):
+            in_api_call.set()
+            assert allow_api_return.wait(timeout=5)
+            return orig_add(*args, **kwargs)
+
+        def run_recruit():
+            try:
+                experiment.recruit()
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                db.session.remove()
+
+        with patch.object(
+            recruiter.prolificservice,
+            "add_participants_to_study",
+            side_effect=slow_add,
+        ):
+            t = threading.Thread(target=run_recruit)
+            t.start()
+            assert in_api_call.wait(timeout=5)
+
+            # Participant creation must not block on the in-flight Prolific HTTP call.
+            _join_participant(experiment)
+            assert experiment.num_pending_places == 0
+
+            allow_api_return.set()
+            t.join(timeout=5)
+
+        assert not errors
+        # Pending count reflects both -1 (participant joined) and +1 (recruit succeeded).
+        assert experiment.num_pending_places == 1
+
+    def test_create_participant_rollback_preserves_pending_places(self, db_session):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+        recruiter.open_recruitment(n=2)
+        db.session.commit()
+        assert experiment.num_pending_places == 2
+
+        experiment.create_participant(
+            worker_id=_uid(),
+            hit_id=_uid(),
+            assignment_id=_uid(),
+            mode="debug",
+            recruiter_name=recruiter.nickname,
+        )
+        assert experiment.num_pending_places == 1
+
+        db.session.rollback()
+        assert experiment.num_pending_places == 2
+
+    def test_duplicate_assignment_id_does_not_double_decrement(self, db_session):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+        recruiter.open_recruitment(n=3)
+        db.session.commit()
+        assert experiment.num_pending_places == 3
+
+        shared_assignment_id = _uid()
+        _join_participant(experiment, assignment_id=shared_assignment_id)
+        assert experiment.num_pending_places == 2
+
+        # Re-entry with the same assignment_id must not consume another place.
+        _join_participant(experiment, assignment_id=shared_assignment_id)
+        assert experiment.num_pending_places == 2
+
+    def test_non_slot_recruiter_participant_does_not_decrement_pending_places(
+        self, db_session
+    ):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+        recruiter.open_recruitment(n=3)
+        db.session.commit()
+        assert experiment.num_pending_places == 3
+
+        _join_participant(experiment, recruiter_name="bots")
+        _join_participant(experiment, recruiter_name="hotair")
+        assert experiment.num_pending_places == 3
+
+        # Omitting recruiter_name defaults to experiment.recruiter.nickname and decrements.
+        _join_participant(experiment, recruiter_name=None)
+        assert experiment.num_pending_places == 2
+
+    def test_is_complete_when_target_already_met_with_extra_pending_places(
+        self, db_session
+    ):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+        trial_maker = _make_trial_maker(target_n_participants=2)
+        experiment.recruitment_criteria = [
+            RecruitmentCriterion(
+                "quota",
+                lambda experiment: trial_maker.n_participants_criterion(experiment),
+            )
+        ]
+
+        # Open 3 places for a target of 2 (e.g. initial_recruitment_size > target).
+        recruiter.open_recruitment(n=3)
+        db.session.commit()
+        assert experiment.num_pending_places == 3
+        assert not experiment.is_complete()
+
+        p1 = _join_participant(experiment)
+        _complete_participant(p1)
+        # 1 complete < 2 target, 2 pending -> still waiting for 2nd participant
+        assert not experiment.is_complete()
+
+        p2 = _join_participant(experiment)
+        _complete_participant(p2)
+        # 2 complete == 2 target, 1 untaken pending place -> experiment IS complete
+        assert experiment.num_pending_places == 1
+        assert experiment.is_complete()
+
+    def test_is_complete_when_soft_max_payment_reached_with_pending_places(
+        self, db_session
+    ):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
+        trial_maker = _make_trial_maker(target_n_participants=5)
+        experiment.recruitment_criteria = [
+            RecruitmentCriterion(
+                "quota",
+                lambda experiment: trial_maker.n_participants_criterion(experiment),
+            )
+        ]
+
+        recruiter.open_recruitment(n=2)
+        db.session.commit()
+        assert experiment.num_pending_places == 2
+        assert not experiment.is_complete()
+
+        experiment.var.soft_max_experiment_payment = 1.0
+        with (
+            patch.object(experiment, "amount_spent", return_value=2.0),
+            patch.object(experiment, "ensure_soft_max_experiment_payment_email_sent"),
+        ):
+            assert not experiment.need_more_participants
+            assert experiment.is_complete()
