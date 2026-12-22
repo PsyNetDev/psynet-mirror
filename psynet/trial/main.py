@@ -2781,16 +2781,20 @@ class TrialMaker(Module):
         return False
 
     def n_participants_criterion(self, experiment):
+        n_complete = self.n_complete_participants
+        n_working = self.n_working_participants
+        n_pending = experiment.num_pending_places
         logger.debug(
-            "Target number of participants = %i, completion counted at %s, number of completed participants = %i, number of working participants = %i.",
+            "Target number of participants = %i, completion counted at %s, "
+            "number of completed participants = %i, number of working participants = %i, "
+            "number of pending places = %i.",
             self.target_n_participants,
             self.n_participants_completion,
-            self.n_complete_participants,
-            self.n_working_participants,
+            n_complete,
+            n_working,
+            n_pending,
         )
-        return (
-            self.n_complete_participants + self.n_working_participants
-        ) < self.target_n_participants
+        return (n_complete + n_working + n_pending) < self.target_n_participants
 
     def n_trials_criterion(self, experiment):
         n_trials_still_required = self.n_trials_still_required

@@ -398,6 +398,12 @@ class PsyNetRecruiterMixin:
     #: page. Only open-link recruiters support it; see :mod:`psynet.capacity`.
     supports_max_concurrent_participants = False
 
+    #: Whether ``open_recruitment(n)`` and ``recruit(n)`` reserve concrete
+    #: places on the platform before a ``Participant`` row exists. When
+    #: ``True``, PsyNet counts those outstanding places toward
+    #: ``target_n_participants`` so rapid completions do not over-recruit.
+    tracks_pending_places = False
+
     #: Whether participants are shown their accumulated reward when the
     #: experiment does not say either way. Recruiters that disburse money
     #: through a platform show it; local and generic recruitment does not,
@@ -935,6 +941,7 @@ class HotAirRecruiter(
 
 
 class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
+    tracks_pending_places = True
     unsuccessful_code_type = PROLIFIC_UNSUCCESSFUL_CODE_TYPE
     supported_early_exit_paths = frozenset(
         {
@@ -1653,6 +1660,20 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
         # exit_code_type determines approval vs. screen-out payment.
         return self.submit_assignment()
 
+    def _initial_places_requested(self, n: int) -> int:
+        """Return the number of Prolific places requested by ``open_recruitment``."""
+        config = getattr(self, "config", None)
+        explicit = (
+            config.get("prolific_recruitment_config", None)
+            if config is not None
+            else None
+        )
+        if explicit is not None:
+            parsed = json.loads(explicit)
+            if "total_available_places" in parsed:
+                return int(parsed["total_available_places"])
+        return int(n)
+
     def open_recruitment(self, n: int = 1) -> dict:
         """Create the Prolific study, adding guidance when creation fails
         while screen-out payment is enabled.
@@ -1663,7 +1684,7 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
         otherwise cryptic Prolific error.
         """
         try:
-            return super().open_recruitment(n=n)
+            response = super().open_recruitment(n=n)
         except ProlificServiceException:
             if self.pays_unsuccessful_participants_via_screen_out:
                 logger.error(
@@ -1675,6 +1696,20 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                     PROLIFIC_SCREEN_OUT_ACTION,
                 )
             raise
+        from .experiment import _adjust_pending_places
+
+        _adjust_pending_places(self._initial_places_requested(n))
+        return response
+
+    def recruit(self, n: int = 1):
+        """Request ``n`` more places on Prolific and tally them as pending."""
+        if not self.config.get("auto_recruit"):
+            return super().recruit(n=n)
+        result = super().recruit(n=n)
+        from .experiment import _adjust_pending_places
+
+        _adjust_pending_places(n)
+        return result
 
     def approve_hit(self, assignment_id: str):
         """COMPLETE an ACTIVE/TIMED-OUT row, or Approve one already AWAITING REVIEW."""

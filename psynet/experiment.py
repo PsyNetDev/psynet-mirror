@@ -75,6 +75,7 @@ from jinja2.utils import htmlsafe_json_dumps
 from markupsafe import escape
 from sqlalchemy import Column, Float, Integer, String, func, select, text
 from sqlalchemy import inspect as sqlalchemy_inspect
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import lazyload, load_only
 from sqlalchemy.orm.exc import DetachedInstanceError
 
@@ -2355,6 +2356,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     def create_participant(self, *args, **kwargs):
         participant = super().create_participant(*args, **kwargs)
         recruiter = self.recruiter
+        if getattr(recruiter, "tracks_pending_places", False):
+            _adjust_pending_places(-1)
         if hasattr(recruiter, "link_lucid_rid_to_participant"):
             recruiter.link_lucid_rid_to_participant(participant)
         return participant
@@ -3886,23 +3889,52 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     def num_working_participants(self):
         return Participant.query.filter_by(status="working", failed=False).count()
 
+    @property
+    def _recruiter_tracks_pending_places(self) -> bool:
+        if "recruiter" in self.__dict__:
+            return bool(
+                getattr(self.__dict__["recruiter"], "tracks_pending_places", False)
+            )
+        return bool(getattr(self.recruiter_class, "tracks_pending_places", False))
+
+    @property
+    def num_pending_places(self) -> int:
+        """Return places requested on the recruiter not yet taken by a participant."""
+        if not self._recruiter_tracks_pending_places:
+            return 0
+        pending = (
+            db.session.query(ExperimentConfig.pending_places).filter_by(id=1).scalar()
+        )
+        return max(0, pending or 0)
+
+    def _lock_experiment_config(self):
+        """Acquire a row lock on ``ExperimentConfig`` to serialize recruitment updates."""
+        return ExperimentConfig.query.with_for_update().populate_existing().get(1)
+
     def recruit(self):
         # The local debug console shows a conclusion once, not again for every
         # participant who finishes, until it changes. Recruiting also ends the
         # repeats of Dallinger's "Recruitment closed." (its "recruitment" topic).
         topic = "psynet recruitment conclusion"
+        tracks_pending = self._recruiter_tracks_pending_places
+        if tracks_pending:
+            self._lock_experiment_config()
         if self.need_more_participants:
             logger.info(
                 "Conclusion: recruiting another participant.",
                 extra={"dallinger_console_topic": (topic, "recruitment")},
             )
             self.recruiter.recruit(n=1)
+            if tracks_pending:
+                db.session.commit()
         else:
             logger.info(
                 "Conclusion: no recruitment required.",
                 extra={"dallinger_console_topic": topic},
             )
             self.recruiter.close_recruitment()
+            if tracks_pending:
+                db.session.commit()
 
     @property
     def need_more_participants(self):
@@ -4031,7 +4063,11 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         """
         if os.environ.get("PSYNET_PERFORMANCE_TEST") == "1":
             return False
-        return (not self.need_more_participants) and self.num_working_participants == 0
+        return (
+            (not self.need_more_participants)
+            and self.num_working_participants == 0
+            and self.num_pending_places == 0
+        )
 
     def assignment_abandoned(self, participant):
         self._handle_premature_exit(participant, "assignment_abandoned")
@@ -8983,6 +9019,31 @@ class ExperimentConfig(SQLBase, SQLMixin):
     failed = None
     failed_reason = None
     time_of_death = None
+
+    pending_places = Column(Integer, default=0, server_default="0", nullable=False)
+
+
+def _adjust_pending_places(delta: int) -> None:
+    """Adjust ``ExperimentConfig.pending_places`` by ``delta``, floored at 0.
+
+    Called by slot-based recruiters when places are opened or requested
+    (``delta > 0``) and by :meth:`Experiment.create_participant` when a new
+    participant claims a place (``delta == -1``).
+    """
+    if delta == 0:
+        return
+    try:
+        config_row = ExperimentConfig.query.with_for_update().populate_existing().get(1)
+    except SQLAlchemyError:
+        logger.warning(
+            "Skipping pending_places adjustment (%+d): ExperimentConfig table unavailable.",
+            delta,
+            exc_info=True,
+        )
+        return
+    if config_row is None:
+        return
+    config_row.pending_places = max(0, (config_row.pending_places or 0) + delta)
 
 
 def _patch_dallinger_models():
