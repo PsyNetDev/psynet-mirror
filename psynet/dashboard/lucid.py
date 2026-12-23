@@ -365,19 +365,17 @@ def report_lucid():
     psynet_completes_df = entry_df.query("psynet_status == 'Completed'")
     n_psynet_completed = len(psynet_completes_df)
     if n_lucid_completed != n_psynet_completed:
-        lucid_complete_rids = psynet_completes_df.rid.to_list()
-        cmd = f"psynet lucid compensate {params['survey_number']} {' '.join(lucid_complete_rids)}"
-        button = Markup(
-            '<a class="btn btn-primary mt-2" onclick="copyToClipboard({})">'
-            "Copy compensation command</a>"
-        ).format(json.dumps(cmd))
-        items[3] += (
-            Markup(
-                "<br><span class='text-danger'>Detected a mismatch in completed participants in Psynet (n = "
-                "{}) and Lucid (n = {}).</span><br>"
-            ).format(n_psynet_completed, n_lucid_completed)
-            + button
-        )
+        items[3] += Markup(
+            "<br><span class='text-danger'>Detected a mismatch in completed participants in Psynet (n = "
+            "{}) and Lucid (n = {}).</span><br>"
+        ).format(n_psynet_completed, n_lucid_completed)
+        if params["survey_number"] is not None:
+            lucid_complete_rids = psynet_completes_df.rid.to_list()
+            cmd = f"psynet lucid compensate {params['survey_number']} {' '.join(lucid_complete_rids)}"
+            items[3] += Markup(
+                '<a class="btn btn-primary mt-2" onclick="copyToClipboard({})">'
+                "Copy compensation command</a>"
+            ).format(json.dumps(cmd))
 
     params["lucid_client_codes"] = {
         "title": "Client codes",

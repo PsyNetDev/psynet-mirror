@@ -1,13 +1,15 @@
 import json
 import uuid
+from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from dallinger import db
 from dallinger.config import Configuration
 
 from psynet.command_line import _warn_archive_redeploy_recruitment
+from psynet.dashboard.lucid import report_lucid
 from psynet.experiment import Experiment, get_experiment
 from psynet.lucid import LucidService
 from psynet.participant import Participant
@@ -19,10 +21,10 @@ from psynet.recruiters import (
     LucidRecruiter,
     LucidRecruiterException,
     LucidRecruitmentStatus,
+    LucidRID,
     ProlificRecruiter,
 )
 from psynet.timeline import RecruitmentCriterion
-from psynet.trial.chain import ChainNode, ChainTrial, ChainTrialMaker
 from psynet.trial.main import TrialMaker
 from psynet.trial.static import StaticNode, StaticTrial, StaticTrialMaker
 
@@ -38,17 +40,14 @@ class _FakeTrialMaker(TrialMaker):
         n_complete=0,
         n_working=0,
         n_trials_still_required=0,
-        n_trials_pending=0,
-        expected_trials_per_participant=None,
+        n_participants_completion="experiment",
     ):
         self.recruit_mode = recruit_mode
         self.target_n_participants = target_n_participants
-        self.n_participants_completion = "experiment"
+        self.n_participants_completion = n_participants_completion
         self._fake_complete = n_complete
         self._fake_working = n_working
         self._fake_trials_required = n_trials_still_required
-        self._fake_trials_pending = n_trials_pending
-        self.expected_trials_per_participant = expected_trials_per_participant
 
     @property
     def n_complete_participants(self):
@@ -62,10 +61,6 @@ class _FakeTrialMaker(TrialMaker):
     def n_trials_still_required(self):
         return self._fake_trials_required
 
-    @property
-    def n_trials_pending(self):
-        return self._fake_trials_pending
-
 
 class _FakeStore(dict):
     """In-memory substitute for Dallinger's ``RedisStore``."""
@@ -75,8 +70,6 @@ class _FakeStore(dict):
 
 
 class _FakeExperiment(Experiment):
-    recruiter_class = ProlificRecruiter
-
     @property
     def var(self):
         return self._fake_var
@@ -89,101 +82,16 @@ def _make_experiment(
     amount_spent=0.0,
     soft_max_payment=1000.0,
     exp_cls=_FakeExperiment,
+    has_barriers=False,
 ):
     exp = exp_cls.__new__(exp_cls)
+    exp.timeline = SimpleNamespace(has_barriers=has_barriers)
     exp.initial_recruitment_size = initial_recruitment_size
     exp.recruitment_criteria = list(criteria)
     exp.amount_spent = MagicMock(return_value=amount_spent)
     exp.ensure_soft_max_experiment_payment_email_sent = MagicMock()
     exp._fake_var = SimpleNamespace(soft_max_experiment_payment=soft_max_payment)
     return exp
-
-
-class TestTrialMakerNParticipantsStillNeeded:
-    def test_n_participants_partial_complete_and_working(self):
-        tm = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=9,
-            n_working=0,
-        )
-        assert tm.n_participants_still_needed() == 1
-
-        tm_working = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=8,
-            n_working=2,
-        )
-        assert tm_working.n_participants_still_needed() == 0
-
-        tm_over = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=12,
-            n_working=0,
-        )
-        assert tm_over.n_participants_still_needed() == 0
-
-    def test_n_trials_mode(self):
-        tm = _FakeTrialMaker(
-            recruit_mode="n_trials",
-            n_trials_still_required=10,
-            n_trials_pending=0,
-            expected_trials_per_participant=4,
-        )
-        assert tm.n_participants_still_needed() == 3
-
-        tm_done = _FakeTrialMaker(
-            recruit_mode="n_trials",
-            n_trials_still_required=4,
-            n_trials_pending=4,
-            expected_trials_per_participant=4,
-        )
-        assert tm_done.n_participants_still_needed() == 0
-
-        tm_unknown = _FakeTrialMaker(
-            recruit_mode="n_trials",
-            n_trials_still_required=5,
-            n_trials_pending=0,
-            expected_trials_per_participant=None,
-        )
-        assert tm_unknown.n_participants_still_needed() is None
-
-    def test_null_recruit_mode(self):
-        tm = _FakeTrialMaker(recruit_mode=None)
-        assert tm.n_participants_still_needed() == 0
-
-    @pytest.mark.parametrize(
-        "bad_expected", [True, False, float("inf"), float("-inf"), float("nan"), 0, -2]
-    )
-    def test_n_trials_rejects_bool_and_non_finite_expected(self, bad_expected):
-        tm = _FakeTrialMaker(
-            recruit_mode="n_trials",
-            n_trials_still_required=5,
-            n_trials_pending=0,
-            expected_trials_per_participant=bad_expected,
-        )
-        assert tm.n_participants_still_needed() is None
-
-    def test_count_working_false_excludes_in_progress(self):
-        tm_participants = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=8,
-            n_working=1,
-        )
-        assert tm_participants.n_participants_still_needed(count_working=True) == 1
-        assert tm_participants.n_participants_still_needed(count_working=False) == 2
-
-        tm_trials = _FakeTrialMaker(
-            recruit_mode="n_trials",
-            n_trials_still_required=10,
-            n_trials_pending=6,
-            expected_trials_per_participant=4,
-        )
-        assert tm_trials.n_participants_still_needed(count_working=True) == 1
-        assert tm_trials.n_participants_still_needed(count_working=False) == 3
 
 
 class TestArchiveInitialRecruitmentSize:
@@ -212,42 +120,53 @@ class TestArchiveInitialRecruitmentSize:
         )
         assert exp._archive_initial_recruitment_size() == 1
 
-    def test_restored_pending_trials_do_not_stall_n_trials_batch(self):
-        tm = _FakeTrialMaker(
-            recruit_mode="n_trials",
-            n_trials_still_required=4,
-            n_trials_pending=4,
-            expected_trials_per_participant=4,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
-        )
-        assert exp._archive_initial_recruitment_size() == 1
-
+    @pytest.mark.parametrize("done", [False, True])
     @pytest.mark.parametrize(
-        ("recruiter_class", "n_trials_still_required", "expected_size"),
+        ("trial_maker", "has_barriers"),
         [
-            (ProlificRecruiter, 4, 1),
-            # Lucid quotas are never raised later, so an estimate is not enough.
-            (LucidRecruiter, 4, 10),
-            (LucidRecruiter, 0, 0),
+            # Trials per participant can fall short of the expected number.
+            (lambda n: {"recruit_mode": "n_trials", "n_trials_still_required": n}, 0),
+            # A new participant may finish the experiment but not this module.
+            (
+                lambda n: {
+                    "target_n_participants": 10,
+                    "n_complete": 10 - n,
+                    "n_participants_completion": "trial_maker",
+                },
+                0,
+            ),
+            # One participant alone could wait forever for a partner.
+            (lambda n: {"target_n_participants": 10, "n_complete": 10 - n}, 1),
         ],
+        ids=["n_trials", "trial_maker_completion", "barriers"],
     )
-    def test_n_trials_estimate_only_shrinks_batches_that_can_grow_later(
-        self, recruiter_class, n_trials_still_required, expected_size
+    def test_uncertain_need_keeps_configured_size_until_done(
+        self, trial_maker, has_barriers, done
     ):
-        tm = _FakeTrialMaker(
-            recruit_mode="n_trials",
-            n_trials_still_required=n_trials_still_required,
-            expected_trials_per_participant=4,
-        )
+        tm = _FakeTrialMaker(**trial_maker(0 if done else 1))
         exp = _make_experiment(
             initial_recruitment_size=10,
             criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
+            has_barriers=bool(has_barriers),
         )
-        exp.recruiter_class = recruiter_class
-        assert exp._archive_initial_recruitment_size() == expected_size
+        assert exp._archive_initial_recruitment_size() == (0 if done else 10)
+
+    def test_every_custom_criterion_is_evaluated_and_must_return_a_bool(self):
+        failing = MagicMock(side_effect=RuntimeError("database error"))
+        exp = _make_experiment(
+            criteria=[
+                RecruitmentCriterion("yes", lambda experiment: True),
+                RecruitmentCriterion("failing", failing),
+            ],
+        )
+        with pytest.raises(RuntimeError, match="database error"):
+            exp._archive_initial_recruitment_size()
+
+        exp = _make_experiment(
+            criteria=[RecruitmentCriterion("invalid", lambda experiment: "False")]
+        )
+        with pytest.raises(AssertionError):
+            exp._archive_initial_recruitment_size()
 
     def test_customized_builtin_criterion_true_falls_back_to_configured(self):
         class _CustomCriterionTrialMaker(_FakeTrialMaker):
@@ -519,21 +438,6 @@ class _RealDBDummyTrial(StaticTrial):
         pass
 
 
-class _RealDummyChainTrial(ChainTrial):
-    time_estimate = 1
-
-    def show_trial(self, experiment, participant):
-        pass
-
-
-class _RealDummyChainNode(ChainNode):
-    def create_initial_seed(self, experiment, participant):
-        return {"x": 1}
-
-    def summarize_trials(self, trials, experiment, participant):
-        return {"x": 1}
-
-
 class TestRealTrialMakerArchiveSizing:
     def test_recruit_mode_none_only_keeps_configured_size(self):
         tm = StaticTrialMaker(
@@ -570,49 +474,6 @@ class TestRealTrialMakerArchiveSizing:
             ],
         )
         assert exp._archive_initial_recruitment_size() == 0
-
-    def test_n_trials_with_repeat_trials_uses_primary_trials_denominator(self):
-        # 4 primary + 2 repeat -> ChainTrialMaker stores expected_trials_per_participant=6.
-        # 12 remaining primary trials must request ceil(12 / 4) = 3 participants, not ceil(12 / 6) = 2.
-        static_tm = StaticTrialMaker(
-            id_="static_repeat",
-            trial_class=_RealDBDummyTrial,
-            nodes=[StaticNode(definition={"x": i}) for i in range(4)],
-            expected_trials_per_participant=4,
-            n_repeat_trials=2,
-            target_trials_per_node=3,
-            recruit_mode="n_trials",
-        )
-        chain_tm = ChainTrialMaker(
-            id_="chain_repeat",
-            trial_class=_RealDummyChainTrial,
-            node_class=_RealDummyChainNode,
-            chain_type="across",
-            expected_trials_per_participant=4,
-            n_repeat_trials=2,
-            max_nodes_per_chain=3,
-            chains_per_experiment=4,
-            trials_per_node=1,
-            recruit_mode="n_trials",
-        )
-        for tm in (static_tm, chain_tm):
-            assert tm.expected_trials_per_participant == 6
-            assert tm.n_repeat_trials == 2
-            with (
-                patch.object(
-                    type(tm),
-                    "n_trials_still_required",
-                    new_callable=PropertyMock,
-                    return_value=12,
-                ),
-                patch.object(
-                    type(tm),
-                    "n_trials_pending",
-                    new_callable=PropertyMock,
-                    return_value=0,
-                ),
-            ):
-                assert tm.n_participants_still_needed(count_working=False) == 3
 
     def test_custom_recruit_criteria_mapping_overriding_builtin_key(self):
         class _OverriddenTrueTrialMaker(StaticTrialMaker):
@@ -811,7 +672,7 @@ class TestArchiveExplicitPlatformQuotaCap:
     indirect=True,
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-def test_trial_maker_n_participants_still_needed_real_db(db_session):
+def test_n_participants_needed_ignores_working_and_failed_participants(db_session):
     experiment = get_experiment()
     trial_maker = StaticTrialMaker(
         id_="archive_sizing_db",
@@ -838,14 +699,72 @@ def test_trial_maker_n_participants_still_needed_real_db(db_session):
         db.session.commit()
         return p
 
-    # 2 completed, 1 working, 1 failed (ignored): 2 still needed (or 3 if working drops out).
     add_participant(complete=True, status="approved")
     add_participant(complete=True, status="approved")
     add_participant(complete=False, status="working")
     add_participant(complete=False, failed=True, status="working")
 
-    assert trial_maker.n_participants_still_needed() == 2
-    assert trial_maker.n_participants_still_needed(count_working=False) == 3
+    assert trial_maker._n_participants_needed() == 3
+
+
+@pytest.mark.parametrize(
+    "experiment_directory",
+    [path_to_test_experiment("timeline")],
+    indirect=True,
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("survey_number", [None, "123"])
+def test_lucid_dashboard_offers_actions_only_with_a_survey(db_session, survey_number):
+    entrant = LucidRID(rid="rid-1")
+    entrant.registered_at = entrant.completed_at = datetime(2026, 12, 1)
+    recruiter = _bare_recruiter(LucidRecruiter)
+    recruiter.current_survey_number = MagicMock(return_value=survey_number)
+    participant = Participant(
+        experiment=get_experiment(),
+        recruiter_id="lucid-recruiter",
+        worker_id="rid-1",
+        hit_id="hit",
+        assignment_id="assignment",
+        mode="debug",
+    )
+    db.session.add_all([entrant, participant])
+    db.session.commit()
+
+    with (
+        patch(
+            "psynet.experiment.get_experiment",
+            return_value=SimpleNamespace(
+                recruiter=recruiter, estimated_completion_time=lambda wage: 60
+            ),
+        ),
+        patch(
+            "psynet.dashboard.lucid.get_config",
+            return_value={
+                "wage_per_hour": 10.0,
+                "lucid_recruitment_config": '{"survey": {"BidIncidence": 66}}',
+            },
+        ),
+        patch("psynet.dashboard.lucid.render_template") as render,
+    ):
+        report_lucid()
+
+    page = render.call_args.kwargs
+    completed = str(page["params"]["lucid_client_codes"]["item_list"])
+    assert "mismatch in completed participants" in completed
+    assert ("lucid compensate" in completed) is (survey_number is not None)
+    assert ("no survey" in page["title"]) is (survey_number is None)
+
+
+@pytest.mark.parametrize(("status", "n_notifications"), [("", 0), ("ACTIVE", 1)])
+def test_empty_recruitment_status_is_not_announced(status, n_notifications):
+    experiment = MagicMock()
+    with (
+        patch("psynet.experiment.redis_vars") as redis_vars,
+        patch("psynet.experiment.get_experiment", return_value=experiment),
+    ):
+        redis_vars.get.return_value = None
+        Experiment.notify_recruiter_status_change(status)
+    assert experiment.notifier.notify.call_count == n_notifications
 
 
 def test_warn_archive_redeploy_recruitment_output(capsys):

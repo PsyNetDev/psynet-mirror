@@ -382,9 +382,10 @@ def _abandon_overdue_participants(participants):
 def _skip_opening_recruitment() -> dict:
     """Return the ``open_recruitment`` payload for a launch that needs nobody."""
     logger.warning(
-        "Recruitment was not opened, because no new participants are required. "
-        "No study or survey was created, and PsyNet will not open one later. "
-        "To recruit more participants, redeploy the experiment."
+        "Recruitment was not opened, because no new participants are required: "
+        "either initial_recruitment_size is 0, or the experiment was redeployed "
+        "from an archive that needs nobody. No study or survey was created, and "
+        "PsyNet will not open one later. To recruit participants, redeploy."
     )
     return {
         "items": [],
@@ -421,11 +422,6 @@ class PsyNetRecruiterMixin:
     #: Whether ``max_concurrent_participants`` may hold newcomers on the start
     #: page. Only open-link recruiters support it; see :mod:`psynet.capacity`.
     supports_max_concurrent_participants = False
-
-    #: Whether ``recruit(n)`` can ask for more places than ``open_recruitment``
-    #: requested. When ``False``, too small a first batch leaves recruitment
-    #: stuck, so archive redeploys only shrink it when the need is exact.
-    adds_places_after_opening = True
 
     #: Whether participants are shown their accumulated reward when the
     #: experiment does not say either way. Recruiters that disburse money
@@ -2732,8 +2728,6 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
     # Lucid forbids showing rewards inside the survey.
     shows_reward_by_default = False
     reports_zero_outcomes = True
-    # ``recruit`` only restores a paused quota; it never raises it.
-    adds_places_after_opening = False
     MARKETPLACE_CODE = "Marketplace codes"
     CLOCK_TIMEOUT_GRACE_S = 60
     IN_SURVEY = "Currently in Client Survey or Drop"

@@ -48,39 +48,41 @@ recruitment platform. If more participants are still needed, the redeployed
 experiment opens a **new** study or survey, so pause or close any previous
 study or survey before redeploying to avoid recruiting into both at once.
 
-When launching an archive redeploy, PsyNet sizes the initial recruitment batch
-from the restored database and the experiment's recruitment criteria (such as
-:meth:`~psynet.trial.main.TrialMaker.n_participants_criterion` and
-:meth:`~psynet.trial.main.TrialMaker.n_trials_criterion`), capped at
-``initial_recruitment_size``. Restored ``working`` participants are not counted
-as filled places when sizing that initial batch, because they were in progress
-on the previous deployment and typically cannot resume on the new one:
+PsyNet decides how many places to request from the restored database:
 
-- If the restored experiment already needs no more participants (or has reached
-  ``soft_max_experiment_payment``), PsyNet does not create a study or survey,
-  and it does not open one later. To recruit more participants afterwards,
-  raise the target in your experiment code and redeploy. If the payment limit
-  was the reason, raise it on the dashboard and then export and redeploy: the
-  limit is stored in the database, so the archive restores the exported value.
-- If fewer than ``initial_recruitment_size`` participants are still needed,
-  only that remaining number of places is requested.
-- With ``recruit_mode="n_trials"``, the remaining number of participants is an
-  estimate based on ``expected_trials_per_participant``. Prolific studies gain
-  places later if the estimate was too low. PsyNet does not raise a Lucid
-  survey's quota, so on Lucid the first batch stays at
-  ``initial_recruitment_size``, and PsyNet closes entry once enough trials have
-  been collected.
-- If the experiment has no PsyNet recruitment criteria, or uses a custom
-  :class:`~psynet.timeline.RecruitmentCriterion` whose remaining participant
-  count cannot be inferred, PsyNet falls back to ``initial_recruitment_size``.
-  Lower ``initial_recruitment_size`` in ``config.txt`` before redeploying if
-  you want a smaller first batch in that case.
+- **Nobody is needed**, because all recruitment targets are met or the
+  experiment has reached ``soft_max_experiment_payment``: PsyNet does not
+  create a study or survey, and it does not open one later.
+- **The number still needed is certain**: PsyNet requests that many places, up
+  to ``initial_recruitment_size``. For example, it requests one place if 9 of
+  10 participants had finished. This applies to trial makers with
+  ``recruit_mode="n_participants"`` that count participants when they finish
+  the whole experiment.
+- **Otherwise** PsyNet requests ``initial_recruitment_size`` places, as for a
+  new deployment. This applies to trial targets (``recruit_mode="n_trials"``),
+  ``n_participants_completion="trial_maker"``, custom recruitment criteria, and
+  timelines with groups or other barriers. To request fewer, lower
+  ``initial_recruitment_size`` before redeploying.
 
-If your recruiter configuration sets an explicit platform quota
+An explicit platform quota
 (``prolific_recruitment_config["total_available_places"]`` on Prolific or
-``lucid_recruitment_config["survey"]["Quota"]`` on Lucid) larger than the
-experiment's remaining participant need, PsyNet caps that explicit quota to the
-uncapped remaining need (not to ``initial_recruitment_size``) when opening
-recruitment on an archive redeploy. When the remaining participant count cannot
-be inferred from the experiment's recruitment criteria, the explicit platform
-quota is left unchanged.
+``lucid_recruitment_config["survey"]["Quota"]`` on Lucid) replaces
+``initial_recruitment_size``. PsyNet lowers it to the number still needed if
+that is certain, and otherwise leaves it unchanged.
+
+Participants who were still ``working`` when you exported are not counted when
+PsyNet sizes the first batch, because they typically cannot continue on the new
+deployment. They do count afterwards, when PsyNet decides whether to recruit
+more people. With ``auto_recruit`` on, PsyNet may therefore not replace a new
+participant who fails or leaves. In that case, add places on the platform
+yourself.
+
+To recruit more people than the exported experiment needed, change the target
+before redeploying:
+
+- Raise ``target_n_participants`` in your experiment code.
+- Raise ``soft_max_experiment_payment`` on the dashboard before you export. The
+  database stores this limit, so the archive restores the exported value.
+- Trial targets, such as ``target_trials_per_node``, are stored with each
+  network in the database. Changing them in your code does not affect restored
+  networks.

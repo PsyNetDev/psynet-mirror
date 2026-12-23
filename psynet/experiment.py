@@ -1871,7 +1871,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @staticmethod
     def notify_recruiter_status_change(current_recruitment_status):
-        if current_recruitment_status is not None:
+        # The status is empty when no study or survey was opened.
+        if current_recruitment_status:
             old_recruitment_status = redis_vars.get("recruitment_study_status", None)
             if old_recruitment_status != current_recruitment_status:
                 redis_vars.set("recruitment_study_status", current_recruitment_status)
@@ -3956,79 +3957,52 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         return owner.recruit_criteria.get(mode) is TrialMaker.recruit_criteria[mode]
 
     def _archive_remaining_participants_needed(self) -> int | None:
-        """Estimate uncapped remaining participants needed on an archive redeploy.
+        """Return how many participants an archive redeploy still needs, if certain.
 
-        Returns ``0`` when the restored database already satisfies all
-        recruitment criteria (or has reached ``soft_max_experiment_payment``),
-        a positive integer when the remaining need can be computed from
-        standard trial-maker criteria, or ``None`` when the remaining
-        participant count cannot be inferred. An ``n_trials`` estimate counts
-        as unknown for recruiters that cannot add places after opening.
+        Returns ``0`` when the restored database satisfies all recruitment
+        criteria or has reached ``soft_max_experiment_payment``. Returns
+        ``None`` when more participants may be needed but it isn't certain how
+        many. That includes timelines with barriers, where a batch that is too
+        small could leave participants waiting for partners.
 
-        Restored ``working`` participants and their pending trials are excluded
-        because they were mid-session on the previous deployment and typically
-        cannot complete on the new one.
+        Restored ``working`` participants are not counted, because they were
+        mid-session on the previous deployment and typically cannot finish on
+        the new one.
         """
         if self.amount_spent() >= self.var.soft_max_experiment_payment:
             self.ensure_soft_max_experiment_payment_email_sent()
             return 0
 
-        need_more_overridden = (
+        overridden = (
             type(self).need_more_participants is not Experiment.need_more_participants
         )
-        if need_more_overridden and not self.need_more_participants:
+        if overridden and not self.need_more_participants:
             return 0
 
-        if not self.recruitment_criteria:
-            return None
-
-        has_effective_criterion = False
-        max_needed = 0
+        needed = []
         for criterion in self.recruitment_criteria:
             owner = getattr(criterion.function, "__self__", None)
             if self._is_standard_trial_maker_criterion(owner, criterion.function):
-                if owner.recruit_mode is None:
-                    continue
-                has_effective_criterion = True
-                needed = owner.n_participants_still_needed(count_working=False)
-                if needed is None:
-                    return None
-                if (
-                    needed > 0
-                    and owner.recruit_mode == "n_trials"
-                    and not getattr(
-                        self.recruiter_class, "adds_places_after_opening", True
-                    )
-                ):
-                    # Trials per participant are only an estimate, and this
-                    # recruiter could not make up for one that is too low.
-                    return None
-                max_needed = max(max_needed, needed)
+                if owner.recruit_mode is not None:
+                    needed.append(owner._n_participants_needed())
             else:
-                has_effective_criterion = True
-                res = call_function(criterion.function, experiment=self)
-                if res:
-                    return None
+                need_more = call_function(criterion.function, experiment=self)
+                assert isinstance(need_more, bool)
+                needed.append(None if need_more else 0)
 
-        if not has_effective_criterion:
+        if not needed:
             return None
-
-        if max_needed == 0 and need_more_overridden:
+        if not overridden and set(needed) == {0}:
+            return 0
+        if overridden or None in needed or self.timeline.has_barriers:
             return None
-
-        return max_needed
+        return max(needed)
 
     def _archive_initial_recruitment_size(self) -> int:
-        """Compute the initial recruitment batch size when redeploying from an archive.
+        """Return the first batch size for an archive redeploy.
 
-        Sizes the first batch from the restored database and the experiment's
-        recruitment criteria, capped at the configured ``initial_recruitment_size``.
-        Restored ``working`` participants and their pending trials are excluded
-        because they were mid-session on the previous deployment and typically
-        cannot complete on the new one. Returns ``0`` if the experiment already
-        needs no more participants, and falls back to the configured
-        ``initial_recruitment_size`` when the remaining participant count cannot
-        be inferred from the criteria.
+        This is ``initial_recruitment_size``, or the remaining need if that is
+        certain and smaller. It is ``0`` when nobody is needed.
         """
         configured = self.initial_recruitment_size
         if configured <= 0:

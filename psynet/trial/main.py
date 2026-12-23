@@ -3,7 +3,7 @@ import datetime
 import random
 from dataclasses import dataclass
 from functools import partial
-from math import ceil, isfinite, isnan
+from math import isnan
 from typing import Any, Callable, List, Literal, Optional, Sequence, Union
 
 import dallinger.experiment
@@ -2808,52 +2808,20 @@ class TrialMaker(Module):
         "n_trials": n_trials_criterion,
     }
 
-    def n_participants_still_needed(
-        self, *, count_working: bool = True
-    ) -> Optional[int]:
-        """Estimate how many additional participants this trial maker still needs.
+    def _n_participants_needed(self) -> Optional[int]:
+        """Return how many more participants this trial maker needs, if certain.
 
-        Returns an integer ``>= 0`` when the trial maker's ``recruit_mode``
-        allows sizing the remaining need (``None``, ``"n_participants"``, or
-        ``"n_trials"`` with a positive finite ``expected_trials_per_participant``),
-        or ``None`` when the remaining participant count cannot be determined.
-        When ``count_working`` is ``False``, in-progress participants and
-        pending trials are excluded so callers can estimate the worst-case
-        remaining quota if currently working participants drop out.
+        Participants who are still working don't count. Returns ``None`` when
+        somebody is needed but it isn't certain how many: with a trial target,
+        or when participants count only once they finish this trial maker, a
+        new participant may contribute less than expected.
         """
-        if self.recruit_mode is None:
-            return 0
-        if self.recruit_mode == "n_participants":
-            completed = self.n_complete_participants
-            working = self.n_working_participants if count_working else 0
-            remaining = self.target_n_participants - (completed + working)
-            return max(0, remaining)
         if self.recruit_mode == "n_trials":
-            pending = self.n_trials_pending if count_working else 0
-            remaining_trials = max(0, self.n_trials_still_required - pending)
-            if remaining_trials == 0:
-                return 0
-            expected = getattr(self, "expected_trials_per_participant", None)
-            if (
-                not isinstance(expected, (int, float))
-                or isinstance(expected, bool)
-                or not isfinite(expected)
-            ):
-                return None
-            # ``n_trials_still_required`` counts primary (non-repeat) trials,
-            # while ``expected_trials_per_participant`` includes repeat trials.
-            n_repeat = getattr(self, "n_repeat_trials", 0)
-            if (
-                isinstance(n_repeat, (int, float))
-                and not isinstance(n_repeat, bool)
-                and isfinite(n_repeat)
-                and n_repeat > 0
-            ):
-                expected = expected - n_repeat
-            if isfinite(expected) and expected > 0:
-                return ceil(remaining_trials / expected)
+            return None if self.n_trials_still_required > 0 else 0
+        needed = max(0, self.target_n_participants - self.n_complete_participants)
+        if needed > 0 and self.n_participants_completion != "experiment":
             return None
-        return None
+        return needed
 
     give_end_feedback_passed = False
 
