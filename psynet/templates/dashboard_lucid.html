@@ -47,7 +47,12 @@
     </script>
     <div class="row mb-2">
         <div class="col-4">
-            <strong>Status</strong>: {{ make_status_selectpicker(params.last_status) }}
+            <strong>Status</strong>:
+            {% if params.survey_number %}
+                {{ make_status_selectpicker(params.last_status) }}
+            {% else %}
+                {{ params.last_status.status }} (from an earlier deployment)
+            {% endif %}
             </br>
         </div>
         <div class="col-4">
