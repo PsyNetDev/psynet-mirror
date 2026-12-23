@@ -138,6 +138,20 @@ class LucidService(object):
     def log(cls, text):
         logger.info(f"LUCID RECRUITER: {text}")
 
+    def _survey_data(
+        self, *, bid_length_of_interview, live_url, name, quota, quota_cpi
+    ) -> dict:
+        """Return the survey's properties, with ``lucid_recruitment_config`` applied."""
+        return {
+            "BidLengthOfInterview": bid_length_of_interview,
+            "ClientSurveyLiveURL": live_url,
+            "Quota": quota,
+            "QuotaCPI": quota_cpi,
+            "SurveyName": name,
+            "TestRedirectURL": live_url,
+            **self.recruitment_config["survey"],
+        }
+
     def create_survey(
         self,
         publish_experiment,
@@ -152,23 +166,19 @@ class LucidService(object):
         """
         from dallinger.recruiters import handle_and_raise_recruitment_error
 
-        params = {
-            "BidLengthOfInterview": bid_length_of_interview,
-            "ClientSurveyLiveURL": live_url,
-            "Quota": quota,
-            "QuotaCPI": quota_cpi,
-            "SurveyName": name,
-            "TestRedirectURL": live_url,
-        }
-
-        # Apply survey configuration from 'lucid_recruitment_config.json' file.
-        survey_data = dict(self.recruitment_config["survey"])
+        survey_data = self._survey_data(
+            bid_length_of_interview=bid_length_of_interview,
+            live_url=live_url,
+            name=name,
+            quota=quota,
+            quota_cpi=quota_cpi,
+        )
         survey_status_code = "01"
         if deployment_info.read("mode") == "live" and publish_experiment:
             survey_status_code = "03"
         survey_data["SurveyStatusCode"] = survey_status_code
 
-        request_data = json.dumps({**params, **survey_data})
+        request_data = json.dumps(survey_data)
         response = self._request(
             "post",
             f"{self.request_base_url_v1}/Surveys/Create",
@@ -971,10 +981,18 @@ class DevLucidService(LucidService):
         quota,
         quota_cpi,
     ):
-        """Return a simulated survey."""
+        """Log the survey that would be created and return a simulated one."""
+        survey_data = self._survey_data(
+            bid_length_of_interview=bid_length_of_interview,
+            live_url=live_url,
+            name=name,
+            quota=quota,
+            quota_cpi=quota_cpi,
+        )
         self.log(
-            f"Create survey '{name}' with quota {quota}, CPI {quota_cpi} and "
-            f"entry link {live_url}."
+            f"Create survey '{survey_data['SurveyName']}' with quota "
+            f"{survey_data['Quota']}, CPI {survey_data['QuotaCPI']} and "
+            f"entry link {survey_data['ClientSurveyLiveURL']}."
         )
         return {
             "SurveyNumber": self.SURVEY_NUMBER,

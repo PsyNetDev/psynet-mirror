@@ -69,7 +69,9 @@ An explicit platform quota
 (``prolific_recruitment_config["total_available_places"]`` on Prolific or
 ``lucid_recruitment_config["survey"]["Quota"]`` on Lucid) replaces
 ``initial_recruitment_size``, even if it is larger. PsyNet lowers it to the
-number still needed if that is certain, and otherwise leaves it unchanged.
+number still needed if that is certain, and otherwise leaves it unchanged. If
+``initial_recruitment_size`` is 0 or less, PsyNet opens no study or survey, even
+with an explicit quota.
 
 PsyNet cannot tell when your own code makes participants depend on each other
 or counts them differently, for example if

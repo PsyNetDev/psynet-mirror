@@ -2169,8 +2169,9 @@ def _warn_archive_redeploy_recruitment() -> None:
         "still needed, Prolific and Lucid deployments open a new study or "
         "survey. It has as many places as your explicit platform quota, or "
         "initial_recruitment_size if you set none, or fewer if PsyNet can tell "
-        "exactly how many are needed. If nobody is needed, recruitment is "
-        "not opened, and PsyNet does not open it later."
+        "exactly how many are needed. If nobody is needed, or "
+        "initial_recruitment_size is 0, recruitment is not opened, and PsyNet "
+        "does not open it later."
     )
 
 

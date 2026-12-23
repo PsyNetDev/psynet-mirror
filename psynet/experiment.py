@@ -3973,11 +3973,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             self.ensure_soft_max_experiment_payment_email_sent()
             return 0
 
-        overridden = (
-            type(self).need_more_participants is not Experiment.need_more_participants
-        )
-        if overridden and not self.need_more_participants:
-            return 0
+        if type(self).need_more_participants is not Experiment.need_more_participants:
+            # The override decides, so don't run criteria it may bypass.
+            return None if self.need_more_participants else 0
 
         needed = []
         for criterion in self.recruitment_criteria:
@@ -3992,9 +3990,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         if not needed:
             return None
-        if not overridden and set(needed) == {0}:
+        if set(needed) == {0}:
             return 0
-        if overridden or None in needed or self.timeline.has_barriers:
+        if None in needed or self.timeline.has_barriers:
             return None
         return max(needed)
 

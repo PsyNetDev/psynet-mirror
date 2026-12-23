@@ -11,7 +11,7 @@ from dallinger.config import Configuration
 from psynet.command_line import _warn_archive_redeploy_recruitment
 from psynet.dashboard.lucid import report_lucid
 from psynet.experiment import Experiment, get_experiment
-from psynet.lucid import LucidService
+from psynet.lucid import DevLucidService, LucidService
 from psynet.participant import Participant
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.recruiters import (
@@ -325,6 +325,21 @@ class TestArchiveInitialRecruitmentSize:
             exp_cls=CustomExperiment,
         )
         assert exp._archive_initial_recruitment_size() == 5
+
+    def test_overridden_need_more_participants_true_does_not_run_criteria(self):
+        class CustomExperiment(_FakeExperiment):
+            @property
+            def need_more_participants(self):
+                return True
+
+        criterion_fn = MagicMock(side_effect=RuntimeError("bypassed criterion"))
+        exp = _make_experiment(
+            initial_recruitment_size=5,
+            criteria=[RecruitmentCriterion("bypassed", criterion_fn)],
+            exp_cls=CustomExperiment,
+        )
+        assert exp._archive_initial_recruitment_size() == 5
+        criterion_fn.assert_not_called()
 
     def test_non_overridden_evaluates_custom_criterion_only_once(self):
         criterion_fn = MagicMock(return_value=False)
@@ -767,12 +782,33 @@ def test_empty_recruitment_status_is_not_announced(status, n_notifications):
     assert experiment.notifier.notify.call_count == n_notifications
 
 
+@pytest.mark.parametrize(
+    ("survey", "expected"), [({"Quota": 100}, 40), ({"Quota": 20}, 20), ({}, 10)]
+)
+def test_simulated_lucid_survey_logs_the_quota_that_production_sends(survey, expected):
+    open_recruitment = TestArchiveExplicitPlatformQuotaCap._open
+
+    recruiter, _, requested_places, explicit_config = _lucid_with_explicit_quota(100)
+    explicit_config()["survey"] = {"CountryLanguageID": 1, **survey}
+    open_recruitment(recruiter, return_value=40)
+    assert requested_places() == [expected]
+
+    simulated, *_ = _lucid_with_explicit_quota(100)
+    simulated.lucidservice = DevLucidService(explicit_config(), exp_config={})
+    with patch.object(DevLucidService, "log") as log:
+        open_recruitment(simulated, return_value=40)
+    created = [c.args[0] for c in log.mock_calls if "Create survey" in c.args[0]]
+    assert len(created) == 1
+    assert f"with quota {expected}," in created[0]
+
+
 def test_warn_archive_redeploy_recruitment_output(capsys):
     _warn_archive_redeploy_recruitment()
     captured = capsys.readouterr()
     assert "Redis recruiter state" in captured.out
     assert "initial_recruitment_size" in captured.out
     assert "explicit platform quota" in captured.out
+    assert "initial_recruitment_size is 0" in captured.out
     assert "new study or survey" in captured.out
 
 
