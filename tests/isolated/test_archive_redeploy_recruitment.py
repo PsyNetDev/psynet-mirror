@@ -772,6 +772,7 @@ def test_warn_archive_redeploy_recruitment_output(capsys):
     captured = capsys.readouterr()
     assert "Redis recruiter state" in captured.out
     assert "initial_recruitment_size" in captured.out
+    assert "explicit platform quota" in captured.out
     assert "new study or survey" in captured.out
 
 

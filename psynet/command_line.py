@@ -2167,8 +2167,9 @@ def _warn_archive_redeploy_recruitment() -> None:
         "state (such as a previous Prolific study ID or Lucid survey number), "
         "so an earlier study or survey cannot be resumed. If participants are "
         "still needed, Prolific and Lucid deployments open a new study or "
-        "survey with initial_recruitment_size places, or fewer if PsyNet can "
-        "tell exactly how many are needed. If nobody is needed, recruitment is "
+        "survey. It has as many places as your explicit platform quota, or "
+        "initial_recruitment_size if you set none, or fewer if PsyNet can tell "
+        "exactly how many are needed. If nobody is needed, recruitment is "
         "not opened, and PsyNet does not open it later."
     )
 

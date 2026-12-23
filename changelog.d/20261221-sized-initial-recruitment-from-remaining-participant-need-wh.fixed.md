@@ -1,1 +1,1 @@
-Sized initial recruitment from remaining participant need when redeploying from an archive, and opened no study or survey if nobody is needed.
+When redeploying from an archive, PsyNet now lowers the first recruitment batch to the number of participants still needed if that number is certain, and opens no Prolific study or Lucid survey if nobody is needed. Prolific and Lucid also open nothing if `initial_recruitment_size` is 0 or less.
