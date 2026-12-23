@@ -54,6 +54,7 @@ import hmac
 import json
 import re
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import ceil
@@ -376,6 +377,30 @@ def _abandon_overdue_participants(participants):
     for participant in participants:
         participant.status = "abandoned"
     db.session.commit()
+
+
+def _skip_opening_recruitment() -> dict:
+    """Return the ``open_recruitment`` payload for a launch that needs nobody."""
+    logger.warning(
+        "Recruitment was not opened, because no new participants are required: "
+        "either initial_recruitment_size is 0, or the experiment was redeployed "
+        "from an archive that needs nobody. No study or survey was created, and "
+        "PsyNet will not open one later. To recruit participants, redeploy."
+    )
+    return {
+        "items": [],
+        "message": "No new participants required; recruitment was not opened.",
+    }
+
+
+def _is_redeploying_from_archive() -> bool:
+    """Return whether this deployment is redeploying from an exported archive."""
+    from . import deployment_info
+
+    try:
+        return bool(deployment_info.read("redeploying_from_archive"))
+    except (FileNotFoundError, KeyError):
+        return False
 
 
 class PsyNetRecruiterMixin:
@@ -892,6 +917,22 @@ class PsyNetRecruiterMixin:
         if not view.supported:
             return None
         return view.bonus
+
+    @staticmethod
+    def _archive_remaining_participants(experiment=None) -> int | None:
+        """Return how many participants an archive redeploy still needs.
+
+        Returns ``None`` on other launches, or when the need cannot be
+        counted. ``0`` means that nothing should be opened. Errors propagate,
+        so that a failed calculation never opens paid recruitment.
+        """
+        if not _is_redeploying_from_archive():
+            return None
+        if experiment is None:
+            from .experiment import get_experiment
+
+            experiment = get_experiment()
+        return experiment._archive_remaining_participants_needed()
 
 
 class PsyNetExitPageMixin:
@@ -1697,6 +1738,26 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                     exc_info=True,
                 )
 
+    @contextmanager
+    def _cap_prolific_recruitment_config(self, cap: int | None):
+        """Temporarily lower an explicit ``total_available_places`` to ``cap``."""
+        raw = cap is not None and self.config.get("prolific_recruitment_config", None)
+        explicit = json.loads(raw) if raw else {}
+        places = explicit.get("total_available_places")
+        if places is None or int(places) <= cap:
+            yield
+            return
+
+        logger.warning(
+            "Redeploying from archive: capping explicit "
+            "prolific_recruitment_config['total_available_places'] from %s to %i.",
+            places,
+            cap,
+        )
+        capped = json.dumps({**explicit, "total_available_places": cap})
+        with self.config.override({"prolific_recruitment_config": capped}, strict=True):
+            yield
+
     def open_recruitment(self, n: int = 1) -> dict:
         """Create the Prolific study, adding guidance when creation fails
         while screen-out payment is enabled.
@@ -1706,21 +1767,24 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
         PsyNet, so a workspace lacking the gate would fail here with an
         otherwise cryptic Prolific error.
         """
+        if n <= 0 or (remaining := self._archive_remaining_participants()) == 0:
+            return _skip_opening_recruitment()
+
         from .experiment import _set_pending_places
 
-        if (
-            getattr(self, "store", None) is not None
-            and getattr(self, "config", None) is not None
-            and self.is_in_progress
-        ):
+        if getattr(self, "store", None) is not None and self.is_in_progress:
+            # Dallinger refuses to open a second study, so leave the count alone.
             return super().open_recruitment(n=n)
 
         _check_external_call_allowed()
-        n_places = max(0, self._initial_places_requested(n))
-        _set_pending_places(n_places)
-        _commit_external_call_state()
+        n_places = 0
         try:
-            return super().open_recruitment(n=n)
+            with self._cap_prolific_recruitment_config(remaining):
+                # Count what is requested from Prolific, after any archive cap.
+                n_places = max(0, self._initial_places_requested(n))
+                _set_pending_places(n_places)
+                _commit_external_call_state()
+                return super().open_recruitment(n=n)
         except Exception as exc:
             if n_places > 0:
                 self._release_pending_places(n_places)
@@ -1739,9 +1803,18 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
             raise
 
     def recruit(self, n: int = 1):
-        """Request ``n`` more places on Prolific and tally them as pending."""
+        """Request ``n`` more places and count them as pending.
+
+        Does nothing if launch opened no study to add places to.
+        """
         if not self.config.get("auto_recruit"):
             return super().recruit(n=n)
+        if not self.is_in_progress:
+            logger.warning(
+                "Not recruiting: this deployment has no Prolific study. "
+                "To recruit more participants, redeploy the experiment."
+            )
+            return []
         from .experiment import _adjust_pending_places
 
         _check_external_call_allowed()
@@ -2243,6 +2316,8 @@ class ProlificRecruiter(
 ):
     def open_recruitment(self, n: int = 1) -> dict:
         response = super().open_recruitment(n)
+        if not self.current_study_id:
+            return response
 
         from .experiment import get_experiment
 
@@ -2261,6 +2336,8 @@ class ProlificRecruiter(
 
     def run_checks(self):
         super().run_checks()
+        if not self.current_study_id:
+            return
         logger.info("Polling Prolific API to check for unread messages")
         unread_messages = self.prolificservice.get_unread_messages()
         relevant_messages = []
@@ -2319,6 +2396,8 @@ class DevProlificRecruiter(
     def open_recruitment(self, n: int = 1) -> dict:
         """Open a simulated Prolific study, saying that nothing was created."""
         response = super().open_recruitment(n=n)
+        if not response["items"]:
+            return response
         response["message"] = (
             "Prolific study simulated in debug mode; nothing was created on Prolific"
         )
@@ -2702,7 +2781,7 @@ class LucidIdentifierMismatch(Exception):
 @dataclass
 class LucidRecruitmentStatus(RecruitmentStatus):
     survey_sid: str
-    survey_number: int
+    survey_number: int | None
     total_completes: int
     total_entrants: int
     total_screens: int
@@ -2869,8 +2948,38 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
         return []
 
     def get_status(self, submissions=None) -> LucidRecruitmentStatus:
-        recruitment_config = json.loads(self.config.get("lucid_recruitment_config"))
+        raw_config = self.config.get("lucid_recruitment_config")
+        recruitment_config = json.loads(raw_config) if raw_config else {}
         survey_number = self.current_survey_number()
+        if survey_number is None:
+            logger.info(
+                "Skipping Lucid status check because no current survey number is recorded."
+            )
+            return LucidRecruitmentStatus(
+                recruiter_name=self.nickname,
+                participant_status_counts={},
+                study_id="",
+                study_status="",
+                study_cost=0,
+                currency="",
+                survey_sid="",
+                survey_number=None,
+                total_completes=0,
+                total_entrants=0,
+                total_screens=0,
+                completion_loi=0,
+                drop_off_rate=0,
+                conversion_rate=0,
+                incidence_rate=0,
+                cost_per_survey=0,
+                payment_per_hour=0,
+                earnings_per_click=0,
+                system_conversion=0,
+                termination_loi=0,
+                last_complete_date=None,
+                exchange_rate=0,
+                config=recruitment_config,
+            )
         summary = self.lucidservice.get_summary(survey_number)
         cost = summary["cost"]
         total_completes = summary["total_completes"]
@@ -2967,9 +3076,11 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
 
     def run_checks(self):
         self._recheck_paused_entry()
+        survey_number = self.current_survey_number()
+        if survey_number is None:
+            return
         logger.info("Polling Lucid API to count entry_df")
 
-        survey_number = self.current_survey_number()
         submissions = self.lucidservice.get_submissions(survey_number)
         if submissions is None or len(submissions) == 0:
             return
@@ -3004,6 +3115,13 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
                         if getattr(entrant, field) != row[api_field]:
                             setattr(entrant, field, row[api_field])
                             changed = True
+                    if (
+                        row.client_status == LucidService.COMPLETE_CLIENT_STATUS
+                        and entrant.completed_at is None
+                        and entrant.terminated_at is None
+                    ):
+                        entrant.completed_at = datetime.now()
+                        changed = True
                     if changed:
                         db.session.add(entrant)
                 else:
@@ -3018,6 +3136,11 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
                         lucid_panelist_id=row.panelist_id,
                         lucid_respondent_id=row.respondent_id,
                         lucid_supplier_id=row.supplier_id,
+                        completed_at=(
+                            datetime.now()
+                            if row.client_status == LucidService.COMPLETE_CLIENT_STATUS
+                            else None
+                        ),
                     )
                     db.session.add(entrant)
                 lucid_entrants.append(entrant)
@@ -3155,10 +3278,37 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
         """
         return self.store.get(self.get_survey_storage_key("survey_sid"))
 
+    @contextmanager
+    def _cap_lucid_recruitment_config(self, cap: int | None):
+        """Temporarily lower an explicit ``survey['Quota']`` to ``cap``."""
+        original = self.lucidservice.recruitment_config
+        quota = original["survey"].get("Quota") if cap is not None else None
+        if quota is None or int(quota) <= cap:
+            yield
+            return
+
+        logger.warning(
+            "Redeploying from archive: capping explicit "
+            "lucid_recruitment_config['survey']['Quota'] from %s to %i.",
+            quota,
+            cap,
+        )
+        self.lucidservice.recruitment_config = {
+            **original,
+            "survey": {**original["survey"], "Quota": cap},
+        }
+        try:
+            yield
+        finally:
+            self.lucidservice.recruitment_config = original
+
     def open_recruitment(self, n=1):
         """Open a connection to Lucid and create a survey."""
         from .experiment import get_experiment
         from .utils import get_config
+
+        if n <= 0:
+            return _skip_opening_recruitment()
 
         self.lucidservice.log(f"Opening initial recruitment for {n} participants.")
         if self.in_progress:
@@ -3167,6 +3317,9 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
             )
 
         experiment = get_experiment()
+        remaining = self._archive_remaining_participants(experiment)
+        if remaining == 0:
+            return _skip_opening_recruitment()
         wage_per_hour = get_config().get("wage_per_hour")
         estimated_duration = experiment.estimated_completion_time(wage_per_hour)
         create_survey_request_params = {
@@ -3180,9 +3333,10 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
             ),
         }
 
-        survey_info = self.lucidservice.create_survey(
-            self.config.get("publish_experiment"), **create_survey_request_params
-        )
+        with self._cap_lucid_recruitment_config(remaining):
+            survey_info = self.lucidservice.create_survey(
+                self.config.get("publish_experiment"), **create_survey_request_params
+            )
         self._record_current_survey_number(survey_info["SurveyNumber"])
         self._record_survey_sid(survey_info["SurveySID"])
 
@@ -3784,6 +3938,10 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
     def change_lucid_status(self, status):
         _check_external_call_allowed()
         survey_number = self.current_survey_number()
+        if survey_number is None:
+            raise LucidRecruiterException(
+                "Cannot change the Lucid status: this deployment has no Lucid survey."
+            )
         self.lucidservice.change_status(survey_number, status)
         latest_status = LucidStatus.query.order_by(LucidStatus.id.desc()).first()
         if latest_status is not None:
@@ -3814,6 +3972,8 @@ class DevLucidRecruiter(DevRecruiter, BaseLucidRecruiter):
     def open_recruitment(self, n=1):
         """Open a simulated Lucid survey, saying that nothing was created."""
         response = super().open_recruitment(n=n)
+        if not response["items"]:
+            return response
         response["message"] = "Lucid survey simulated; nothing was created on Lucid"
         return response
 

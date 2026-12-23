@@ -1685,6 +1685,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         if not deployment_info.read("redeploying_from_archive"):
             self.on_first_launch()
         self.on_every_launch()
+        if deployment_info.read("redeploying_from_archive"):
+            self._adjust_initial_recruitment_size_for_archive()
 
         if self._websocket_message_handlers:
             from dallinger.experiment_server import sockets
@@ -1872,7 +1874,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @staticmethod
     def notify_recruiter_status_change(current_recruitment_status):
-        if current_recruitment_status is not None:
+        # The status is empty when no study or survey was opened.
+        if current_recruitment_status:
             old_recruitment_status = redis_vars.get("recruitment_study_status", None)
             if old_recruitment_status != current_recruitment_status:
                 redis_vars.set("recruitment_study_status", current_recruitment_status)
@@ -4035,6 +4038,107 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             if res:
                 need_more = True
         return need_more
+
+    @staticmethod
+    def _is_standard_trial_maker_criterion(owner, fn) -> bool:
+        """Return whether ``fn`` is an unmodified built-in ``TrialMaker`` criterion."""
+        from .trial.main import TrialMaker
+
+        if not isinstance(owner, TrialMaker):
+            return False
+        if getattr(fn, "__name__", None) != "selected_recruit_criterion":
+            return False
+        if (
+            type(owner).selected_recruit_criterion
+            is not TrialMaker.selected_recruit_criterion
+        ):
+            return False
+        mode = getattr(owner, "recruit_mode", None)
+        if mode not in TrialMaker.recruit_criteria:
+            return False
+        return owner.recruit_criteria.get(mode) is TrialMaker.recruit_criteria[mode]
+
+    def _archive_remaining_participants_needed(self) -> int | None:
+        """Return how many participants an archive redeploy still needs, if certain.
+
+        Returns ``0`` when the restored database satisfies all recruitment
+        criteria or has reached ``soft_max_experiment_payment``. Returns
+        ``None`` when more participants may be needed but it isn't certain how
+        many. That includes timelines with barriers, where a batch that is too
+        small could leave participants waiting for partners.
+
+        Restored ``working`` participants are not counted, because they were
+        mid-session on the previous deployment and typically cannot finish on
+        the new one.
+        """
+        if self.amount_spent() >= self.var.soft_max_experiment_payment:
+            self.ensure_soft_max_experiment_payment_email_sent()
+            return 0
+
+        if type(self).need_more_participants is not Experiment.need_more_participants:
+            # The override decides, so don't run criteria it may bypass.
+            return None if self.need_more_participants else 0
+
+        needed = []
+        for criterion in self.recruitment_criteria:
+            owner = getattr(criterion.function, "__self__", None)
+            if self._is_standard_trial_maker_criterion(owner, criterion.function):
+                if owner.recruit_mode is not None:
+                    needed.append(owner._n_participants_needed())
+            else:
+                need_more = call_function(criterion.function, experiment=self)
+                assert isinstance(need_more, bool)
+                needed.append(None if need_more else 0)
+
+        if not needed:
+            return None
+        if set(needed) == {0}:
+            return 0
+        if None in needed or self.timeline.has_barriers:
+            return None
+        return max(needed)
+
+    def _archive_initial_recruitment_size(self) -> int:
+        """Return the first batch size for an archive redeploy.
+
+        This is ``initial_recruitment_size``, or the remaining need if that is
+        certain and smaller. It is ``0`` when nobody is needed.
+        """
+        configured = self.initial_recruitment_size
+        if configured <= 0:
+            return 0
+
+        remaining = self._archive_remaining_participants_needed()
+        if remaining is None:
+            return configured
+
+        return min(configured, remaining)
+
+    def _adjust_initial_recruitment_size_for_archive(self) -> None:
+        """Adjust ``initial_recruitment_size`` on this launch after an archive restore."""
+        # Untaken places in the archive belong to the previous deployment's study.
+        _set_pending_places(0)
+        configured = self.initial_recruitment_size
+        adjusted = self._archive_initial_recruitment_size()
+        self.initial_recruitment_size = adjusted
+        if adjusted == 0 and configured > 0:
+            logger.info(
+                "Redeploying from archive: experiment needs no more participants; "
+                "skipping initial recruitment (configured initial_recruitment_size=%i).",
+                configured,
+            )
+        elif adjusted < configured:
+            logger.info(
+                "Redeploying from archive: reducing initial_recruitment_size from %i to %i "
+                "based on restored database state.",
+                configured,
+                adjusted,
+            )
+        else:
+            logger.info(
+                "Redeploying from archive: keeping initial_recruitment_size=%i.",
+                configured,
+            )
 
     def ensure_hard_max_experiment_payment_email_sent(self):
         if not self.var.hard_max_experiment_payment_email_sent:

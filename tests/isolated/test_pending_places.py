@@ -248,6 +248,57 @@ class TestPendingPlaces:
         db.session.commit()
         assert experiment.num_pending_places == 2
 
+    def test_archive_redeploy_discards_places_of_the_previous_study(self, db_session):
+        experiment = get_experiment()
+        _setup_dev_prolific(experiment)
+        trial_maker = _make_trial_maker(target_n_participants=3)
+        ExperimentConfig.query.get(1).pending_places = 3
+        db.session.commit()
+
+        with (
+            # A custom criterion, which archive sizing calls as it is.
+            patch.object(
+                experiment,
+                "recruitment_criteria",
+                [
+                    RecruitmentCriterion(
+                        "quota",
+                        lambda experiment: trial_maker.n_participants_criterion(
+                            experiment
+                        ),
+                    )
+                ],
+            ),
+            patch.object(experiment, "initial_recruitment_size", 2),
+        ):
+            experiment._adjust_initial_recruitment_size_for_archive()
+            assert experiment.initial_recruitment_size == 2
+        assert experiment.num_pending_places == 0
+
+    def test_archive_redeploy_counts_places_after_the_cap(self, db_session):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(
+            experiment, recruitment_config={"total_available_places": 10}
+        )
+        with (
+            patch.object(recruiter, "_archive_remaining_participants", return_value=2),
+            patch.object(
+                recruiter.prolificservice,
+                "create_study",
+                wraps=recruiter.prolificservice.create_study,
+            ) as create_study,
+        ):
+            recruiter.open_recruitment(n=5)
+        assert create_study.call_args.kwargs["total_available_places"] == 2
+        assert experiment.num_pending_places == 2
+
+    def test_recruit_without_a_study_counts_no_places(self, db_session):
+        experiment = get_experiment()
+        recruiter = _setup_dev_prolific(experiment)
+        assert recruiter.open_recruitment(n=0)["items"] == []
+        assert recruiter.recruit(n=1) == []
+        assert experiment.num_pending_places == 0
+
     def test_failed_recruit_call_does_not_tally_pending_place(self, db_session):
         experiment = get_experiment()
         recruiter = _setup_dev_prolific(experiment, auto_recruit=True)
