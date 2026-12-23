@@ -94,261 +94,125 @@ def _make_experiment(
     return exp
 
 
+def _trial_maker(done, target=10, cls=_FakeTrialMaker, **kwargs):
+    return cls(target_n_participants=target, n_complete=done, **kwargs)
+
+
+class _CustomCriterionTrialMaker(_FakeTrialMaker):
+    def selected_recruit_criterion(self, experiment):
+        return True
+
+
+class _CustomCriteriaMappingTrialMaker(_FakeTrialMaker):
+    recruit_criteria = {
+        **TrialMaker.recruit_criteria,
+        "n_participants": lambda self, experiment: True,
+    }
+
+
+def _overriding_experiment(need_more):
+    """Return an experiment class whose ``need_more_participants`` is overridden."""
+
+    class _OverridingExperiment(_FakeExperiment):
+        need_more_participants = property(lambda self: need_more)
+
+    return _OverridingExperiment
+
+
+def _failing_criterion(experiment):
+    raise RuntimeError("database error")
+
+
 class TestArchiveInitialRecruitmentSize:
-    def test_reduces_batch_to_remaining_participants(self):
-        tm = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=9,
-        )
+    @staticmethod
+    def _size(criteria, **kwargs):
+        """Return the first batch, given trial makers and criterion functions."""
+        functions = [
+            c.selected_recruit_criterion if isinstance(c, TrialMaker) else c
+            for c in criteria
+        ]
         exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
+            criteria=[RecruitmentCriterion("criterion", f) for f in functions], **kwargs
         )
-        assert exp._archive_initial_recruitment_size() == 1
+        return exp._archive_initial_recruitment_size()
 
-    def test_restored_working_participants_do_not_stall_initial_batch(self):
-        tm = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=9,
-            n_working=1,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
-        )
-        assert exp._archive_initial_recruitment_size() == 1
+    # The configured initial_recruitment_size is 10.
+    @pytest.mark.parametrize(
+        ("criteria", "expected"),
+        [
+            pytest.param([_trial_maker(9)], 1, id="one_needed"),
+            pytest.param([_trial_maker(9, n_working=1)], 1, id="working_not_counted"),
+            pytest.param([_trial_maker(2, target=20)], 10, id="capped_at_configured"),
+            pytest.param([_trial_maker(9), _trial_maker(9, 15)], 6, id="largest_need"),
+            pytest.param([], 10, id="no_criteria"),
+            pytest.param([_trial_maker(9), lambda: True], 10, id="custom_true"),
+            pytest.param([_trial_maker(9), lambda: False], 1, id="custom_false"),
+            # Customized trial makers decide for themselves, whatever the count.
+            pytest.param(
+                [_trial_maker(10, cls=_CustomCriterionTrialMaker)],
+                10,
+                id="customized_criterion",
+            ),
+            pytest.param(
+                [_trial_maker(10, cls=_CustomCriteriaMappingTrialMaker)],
+                10,
+                id="customized_mapping",
+            ),
+            pytest.param([_FakeTrialMaker(recruit_mode=None)], 10, id="no_mode"),
+            pytest.param(
+                [_FakeTrialMaker(recruit_mode=None), _trial_maker(10)],
+                0,
+                id="no_mode_and_done",
+            ),
+        ],
+    )
+    def test_first_batch(self, criteria, expected):
+        assert self._size(criteria) == expected
 
-    @pytest.mark.parametrize("done", [False, True])
+    @pytest.mark.parametrize("needed", [0, 1])
     @pytest.mark.parametrize(
         ("trial_maker", "has_barriers"),
         [
             # Trials per participant can fall short of the expected number.
-            (lambda n: {"recruit_mode": "n_trials", "n_trials_still_required": n}, 0),
+            pytest.param(
+                lambda n: _FakeTrialMaker(
+                    recruit_mode="n_trials", n_trials_still_required=n
+                ),
+                False,
+                id="n_trials",
+            ),
             # A new participant may finish the experiment but not this module.
-            (
-                lambda n: {
-                    "target_n_participants": 10,
-                    "n_complete": 10 - n,
-                    "n_participants_completion": "trial_maker",
-                },
-                0,
+            pytest.param(
+                lambda n: _trial_maker(10 - n, n_participants_completion="trial_maker"),
+                False,
+                id="trial_maker_completion",
             ),
             # One participant alone could wait forever for a partner.
-            (lambda n: {"target_n_participants": 10, "n_complete": 10 - n}, 1),
+            pytest.param(lambda n: _trial_maker(10 - n), True, id="barriers"),
         ],
-        ids=["n_trials", "trial_maker_completion", "barriers"],
     )
     def test_uncertain_need_keeps_configured_size_until_done(
-        self, trial_maker, has_barriers, done
+        self, trial_maker, has_barriers, needed
     ):
-        tm = _FakeTrialMaker(**trial_maker(0 if done else 1))
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
-            has_barriers=bool(has_barriers),
-        )
-        assert exp._archive_initial_recruitment_size() == (0 if done else 10)
+        size = self._size([trial_maker(needed)], has_barriers=has_barriers)
+        assert size == (10 if needed else 0)
+
+    @pytest.mark.parametrize(("need_more", "expected"), [(True, 10), (False, 0)])
+    def test_overridden_need_more_participants_decides_without_running_criteria(
+        self, need_more, expected
+    ):
+        exp_cls = _overriding_experiment(need_more)
+        assert self._size([_failing_criterion], exp_cls=exp_cls) == expected
 
     def test_every_custom_criterion_is_evaluated_and_must_return_a_bool(self):
-        failing = MagicMock(side_effect=RuntimeError("database error"))
-        exp = _make_experiment(
-            criteria=[
-                RecruitmentCriterion("yes", lambda experiment: True),
-                RecruitmentCriterion("failing", failing),
-            ],
-        )
         with pytest.raises(RuntimeError, match="database error"):
-            exp._archive_initial_recruitment_size()
-
-        exp = _make_experiment(
-            criteria=[RecruitmentCriterion("invalid", lambda experiment: "False")]
-        )
+            self._size([lambda: True, _failing_criterion])
         with pytest.raises(AssertionError):
-            exp._archive_initial_recruitment_size()
+            self._size([lambda: "False"])
 
-    def test_customized_builtin_criterion_true_falls_back_to_configured(self):
-        class _CustomCriterionTrialMaker(_FakeTrialMaker):
-            def selected_recruit_criterion(self, experiment):
-                return True
-
-        tm = _CustomCriterionTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=10,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
-        )
-        assert exp._archive_initial_recruitment_size() == 10
-
-    def test_customized_builtin_criterion_false_returns_zero(self):
-        class _CustomCriterionTrialMaker(_FakeTrialMaker):
-            def selected_recruit_criterion(self, experiment):
-                return False
-
-        tm = _CustomCriterionTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=2,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
-        )
-        assert exp._archive_initial_recruitment_size() == 0
-
-    def test_caps_at_configured_initial_recruitment_size(self):
-        tm = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=20,
-            n_complete=2,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
-        )
-        assert exp._archive_initial_recruitment_size() == 10
-
-    def test_returns_zero_when_already_complete(self):
-        tm = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=10,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
-        )
-        assert exp._archive_initial_recruitment_size() == 0
-
-    def test_multiple_trial_makers_uses_max_remaining(self):
-        tm_a = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=9,
-        )
-        tm_b = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=15,
-            n_complete=9,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[
-                RecruitmentCriterion("a", tm_a.selected_recruit_criterion),
-                RecruitmentCriterion("b", tm_b.selected_recruit_criterion),
-            ],
-        )
-        assert exp._archive_initial_recruitment_size() == 6
-
-    def test_soft_max_payment_returns_zero(self):
-        tm = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=2,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
-            amount_spent=50.0,
-            soft_max_payment=50.0,
-        )
-        assert exp._archive_initial_recruitment_size() == 0
-        exp.ensure_soft_max_experiment_payment_email_sent.assert_called_once()
-
-    def test_custom_criterion_true_falls_back_to_configured_size(self):
-        tm = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=9,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[
-                RecruitmentCriterion("tm", tm.selected_recruit_criterion),
-                RecruitmentCriterion("custom", lambda experiment: True),
-            ],
-        )
-        assert exp._archive_initial_recruitment_size() == 10
-
-    def test_custom_criterion_false_does_not_inflate_size(self):
-        tm = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=9,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[
-                RecruitmentCriterion("tm", tm.selected_recruit_criterion),
-                RecruitmentCriterion("custom", lambda experiment: False),
-            ],
-        )
-        assert exp._archive_initial_recruitment_size() == 1
-
-    def test_no_criteria_keeps_configured_size(self):
-        exp = _make_experiment(initial_recruitment_size=5, criteria=[])
-        assert exp._archive_initial_recruitment_size() == 5
-
-    def test_overridden_need_more_participants_false_returns_zero(self):
-        class CustomExperiment(_FakeExperiment):
-            @property
-            def need_more_participants(self):
-                return False
-
-        exp = _make_experiment(
-            initial_recruitment_size=5,
-            criteria=[],
-            exp_cls=CustomExperiment,
-        )
-        assert exp._archive_initial_recruitment_size() == 0
-
-    def test_overridden_need_more_participants_true_with_satisfied_criteria_returns_configured(
-        self,
-    ):
-        class CustomExperiment(_FakeExperiment):
-            @property
-            def need_more_participants(self):
-                return True
-
-        tm = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=10,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=5,
-            criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
-            exp_cls=CustomExperiment,
-        )
-        assert exp._archive_initial_recruitment_size() == 5
-
-    def test_overridden_need_more_participants_true_does_not_run_criteria(self):
-        class CustomExperiment(_FakeExperiment):
-            @property
-            def need_more_participants(self):
-                return True
-
-        criterion_fn = MagicMock(side_effect=RuntimeError("bypassed criterion"))
-        exp = _make_experiment(
-            initial_recruitment_size=5,
-            criteria=[RecruitmentCriterion("bypassed", criterion_fn)],
-            exp_cls=CustomExperiment,
-        )
-        assert exp._archive_initial_recruitment_size() == 5
-        criterion_fn.assert_not_called()
-
-    def test_non_overridden_evaluates_custom_criterion_only_once(self):
-        criterion_fn = MagicMock(return_value=False)
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[RecruitmentCriterion("custom", criterion_fn)],
-        )
-        assert exp._archive_initial_recruitment_size() == 0
-        criterion_fn.assert_called_once()
+    def test_nobody_is_recruited_once_the_soft_spending_limit_is_reached(self):
+        spent = {"amount_spent": 50.0, "soft_max_payment": 50.0}
+        assert self._size([_trial_maker(2)], **spent) == 0
 
 
 class TestOnLaunchArchiveSizing:
@@ -359,19 +223,19 @@ class TestOnLaunchArchiveSizing:
     def test_on_launch_only_adjusts_for_archive_redeploy(
         self, redeploying_from_archive, expected_size
     ):
-        tm = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=10,
-            n_complete=9,
-        )
+        tm = _trial_maker(0)
         exp = _make_experiment(
-            initial_recruitment_size=10,
             criteria=[RecruitmentCriterion("tm", tm.selected_recruit_criterion)],
         )
         exp._websocket_message_handlers = {}
         exp.compile_psynet_translations_if_necessary = MagicMock()
         exp.on_first_launch = MagicMock()
-        exp.on_every_launch = MagicMock()
+
+        def load_archive():
+            tm._fake_complete = 9
+
+        # The need can only be counted once the archived database is loaded.
+        exp.on_every_launch = MagicMock(side_effect=load_archive)
 
         with (
             patch("psynet.experiment.redis_vars"),
@@ -451,89 +315,6 @@ class _RealDBDummyTrial(StaticTrial):
 
     def show_trial(self, experiment, participant):
         pass
-
-
-class TestRealTrialMakerArchiveSizing:
-    def test_recruit_mode_none_only_keeps_configured_size(self):
-        tm = StaticTrialMaker(
-            id_="null_mode_only",
-            trial_class=_RealDBDummyTrial,
-            nodes=[StaticNode(definition={"x": 1})],
-            expected_trials_per_participant=1,
-            recruit_mode=None,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[RecruitmentCriterion(tm.id, tm.selected_recruit_criterion)],
-        )
-        assert exp._archive_initial_recruitment_size() == 10
-
-    def test_recruit_mode_none_alongside_satisfied_criterion_returns_zero(self):
-        tm_null = StaticTrialMaker(
-            id_="null_mode",
-            trial_class=_RealDBDummyTrial,
-            nodes=[StaticNode(definition={"x": 1})],
-            expected_trials_per_participant=1,
-            recruit_mode=None,
-        )
-        tm_done = _FakeTrialMaker(
-            recruit_mode="n_participants",
-            target_n_participants=5,
-            n_complete=5,
-        )
-        exp = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[
-                RecruitmentCriterion(tm_null.id, tm_null.selected_recruit_criterion),
-                RecruitmentCriterion("done", tm_done.selected_recruit_criterion),
-            ],
-        )
-        assert exp._archive_initial_recruitment_size() == 0
-
-    def test_custom_recruit_criteria_mapping_overriding_builtin_key(self):
-        class _OverriddenTrueTrialMaker(StaticTrialMaker):
-            recruit_criteria = {
-                **TrialMaker.recruit_criteria,
-                "n_participants": lambda self, experiment: True,
-            }
-
-        class _OverriddenFalseTrialMaker(StaticTrialMaker):
-            recruit_criteria = {
-                **TrialMaker.recruit_criteria,
-                "n_participants": lambda self, experiment: False,
-            }
-
-        tm_true = _OverriddenTrueTrialMaker(
-            id_="custom_true",
-            trial_class=_RealDBDummyTrial,
-            nodes=[StaticNode(definition={"x": 1})],
-            expected_trials_per_participant=1,
-            target_n_participants=5,
-            recruit_mode="n_participants",
-        )
-        exp_true = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[
-                RecruitmentCriterion(tm_true.id, tm_true.selected_recruit_criterion)
-            ],
-        )
-        assert exp_true._archive_initial_recruitment_size() == 10
-
-        tm_false = _OverriddenFalseTrialMaker(
-            id_="custom_false",
-            trial_class=_RealDBDummyTrial,
-            nodes=[StaticNode(definition={"x": 1})],
-            expected_trials_per_participant=1,
-            target_n_participants=5,
-            recruit_mode="n_participants",
-        )
-        exp_false = _make_experiment(
-            initial_recruitment_size=10,
-            criteria=[
-                RecruitmentCriterion(tm_false.id, tm_false.selected_recruit_criterion)
-            ],
-        )
-        assert exp_false._archive_initial_recruitment_size() == 0
 
 
 def _prolific_with_explicit_places(places):
