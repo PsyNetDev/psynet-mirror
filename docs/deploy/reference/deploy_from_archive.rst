@@ -57,19 +57,19 @@ as filled places when sizing that initial batch, because they were in progress
 on the previous deployment and typically cannot resume on the new one:
 
 - If the restored experiment already needs no more participants (or has reached
-  ``soft_max_experiment_payment``), PsyNet skips opening recruitment instead of
-  creating a new study or survey and marks recruitment as deferred. If
-  ``auto_recruit`` is enabled and participants later become needed (for example
-  after raising ``soft_max_experiment_payment`` or after participants fail),
-  PsyNet opens a new study or survey automatically on the next recruitment
-  check, sized to the current remaining need (capped at
-  ``initial_recruitment_size``). If ``auto_recruit`` is disabled, deferred
-  recruitment does not open automatically. If a deferred attempt to open
-  recruitment fails (for example due to a platform API or balance error),
-  automatic deferred retries are disabled so periodic checks do not create
-  duplicate studies or surveys.
+  ``soft_max_experiment_payment``), PsyNet does not create a study or survey,
+  and it does not open one later. To recruit more participants afterwards,
+  raise the target in your experiment code and redeploy. If the payment limit
+  was the reason, raise it on the dashboard and then export and redeploy: the
+  limit is stored in the database, so the archive restores the exported value.
 - If fewer than ``initial_recruitment_size`` participants are still needed,
   only that remaining number of places is requested.
+- With ``recruit_mode="n_trials"``, the remaining number of participants is an
+  estimate based on ``expected_trials_per_participant``. Prolific studies gain
+  places later if the estimate was too low. PsyNet does not raise a Lucid
+  survey's quota, so on Lucid the first batch stays at
+  ``initial_recruitment_size``, and PsyNet closes entry once enough trials have
+  been collected.
 - If the experiment has no PsyNet recruitment criteria, or uses a custom
   :class:`~psynet.timeline.RecruitmentCriterion` whose remaining participant
   count cannot be inferred, PsyNet falls back to ``initial_recruitment_size``.

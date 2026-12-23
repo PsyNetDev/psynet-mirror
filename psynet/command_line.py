@@ -2164,11 +2164,14 @@ def _warn_archive_redeploy_recruitment() -> None:
     """Explain how recruitment behaves when redeploying from an archive."""
     click.echo(
         "Note: Redeploying from an archive does not restore Redis recruiter "
-        "state (such as a previous Prolific study ID or Lucid survey number). "
-        "On launch, PsyNet sizes the initial recruitment batch from the "
-        "experiment's remaining need (capped at initial_recruitment_size) and "
-        "skips opening recruitment if no more participants are needed. If more "
-        "participants are still needed, a new study or survey will be opened."
+        "state (such as a previous Prolific study ID or Lucid survey number), "
+        "so an earlier study or survey cannot be resumed. If participants are "
+        "still needed, Prolific and Lucid deployments open a new study or "
+        "survey, with a first batch of at most initial_recruitment_size, or the "
+        "remaining need if that is smaller and can be counted. An explicit "
+        "quota in the recruiter configuration is limited to the remaining need "
+        "instead. If nobody is needed, recruitment is not opened, "
+        "and PsyNet does not open it later."
     )
 
 

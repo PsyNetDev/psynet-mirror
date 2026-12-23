@@ -971,7 +971,6 @@ def test_retry_unpaid_platform_bases_retries_each_flagged_participant():
 def test_run_checks_retries_unpaid_bases():
     recruiter = make_prolific_recruiter(make_config())
     recruiter.store = MagicMock()
-    recruiter.store.get.return_value = "study-1"
     recruiter.prolificservice = MagicMock()
     recruiter.prolificservice.get_unread_messages.return_value = []
     with patch.object(recruiter, "retry_unpaid_platform_bases") as retry:
@@ -981,8 +980,6 @@ def test_run_checks_retries_unpaid_bases():
 
 def test_dev_run_checks_retries_unpaid_bases():
     recruiter = object.__new__(DevProlificRecruiter)
-    recruiter.store = _FakeRedisStore()
-    recruiter.config = {"id": "exp-1"}
     with patch.object(recruiter, "retry_unpaid_platform_bases") as retry:
         recruiter.run_checks()
     retry.assert_called_once()
@@ -1001,7 +998,6 @@ def test_approve_hit_does_not_notify_when_submission_status_cannot_be_read():
 
 def test_dev_prolific_open_recruitment_says_study_is_simulated():
     recruiter = object.__new__(DevProlificRecruiter)
-    recruiter.store = _FakeRedisStore()
     created = {"items": ["https://example.com/ad"], "message": "Study created"}
     with patch.object(
         dallinger.recruiters.ProlificRecruiter, "open_recruitment", return_value=created

@@ -3962,7 +3962,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         recruitment criteria (or has reached ``soft_max_experiment_payment``),
         a positive integer when the remaining need can be computed from
         standard trial-maker criteria, or ``None`` when the remaining
-        participant count cannot be inferred.
+        participant count cannot be inferred. An ``n_trials`` estimate counts
+        as unknown for recruiters that cannot add places after opening.
 
         Restored ``working`` participants and their pending trials are excluded
         because they were mid-session on the previous deployment and typically
@@ -3991,6 +3992,16 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 has_effective_criterion = True
                 needed = owner.n_participants_still_needed(count_working=False)
                 if needed is None:
+                    return None
+                if (
+                    needed > 0
+                    and owner.recruit_mode == "n_trials"
+                    and not getattr(
+                        self.recruiter_class, "adds_places_after_opening", True
+                    )
+                ):
+                    # Trials per participant are only an estimate, and this
+                    # recruiter could not make up for one that is too low.
                     return None
                 max_needed = max(max_needed, needed)
             else:

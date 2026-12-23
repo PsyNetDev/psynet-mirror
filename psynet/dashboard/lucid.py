@@ -99,7 +99,10 @@ def report_lucid():
 
     params["survey_number"] = experiment.recruiter.current_survey_number()
     params["survey_sid"] = experiment.recruiter.current_survey_sid()
-    title += f" (Survey {params['survey_number']})"
+    if params["survey_number"] is None:
+        title += " (no survey on this deployment)"
+    else:
+        title += f" (Survey {params['survey_number']})"
 
     query = LucidStatus.query.order_by(LucidStatus.id.desc())
     earnings_per_click = 0
