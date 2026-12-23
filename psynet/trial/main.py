@@ -2808,6 +2808,21 @@ class TrialMaker(Module):
         "n_trials": n_trials_criterion,
     }
 
+    def _n_participants_needed(self) -> Optional[int]:
+        """Return how many more participants this trial maker needs, if certain.
+
+        Participants who are still working don't count. Returns ``None`` when
+        somebody is needed but it isn't certain how many: with a trial target,
+        or when participants count only once they finish this trial maker, a
+        new participant may contribute less than expected.
+        """
+        if self.recruit_mode == "n_trials":
+            return None if self.n_trials_still_required > 0 else 0
+        needed = max(0, self.target_n_participants - self.n_complete_participants)
+        if needed > 0 and self.n_participants_completion != "experiment":
+            return None
+        return needed
+
     give_end_feedback_passed = False
 
     def get_end_feedback_passed_page(self, score):

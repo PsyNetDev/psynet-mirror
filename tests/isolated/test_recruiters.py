@@ -970,6 +970,7 @@ def test_retry_unpaid_platform_bases_retries_each_flagged_participant():
 
 def test_run_checks_retries_unpaid_bases():
     recruiter = make_prolific_recruiter(make_config())
+    recruiter.store = MagicMock()
     recruiter.prolificservice = MagicMock()
     recruiter.prolificservice.get_unread_messages.return_value = []
     with patch.object(recruiter, "retry_unpaid_platform_bases") as retry:
