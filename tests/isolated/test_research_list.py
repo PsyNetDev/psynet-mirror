@@ -44,3 +44,45 @@ def test_example_publication_labels_urls_and_order(tmp_path):
     assert module._paper_url(source["new"]) == "https://example.org/new"
     assert module._keys_for_tag(source, "rating") == ["new", "old"]
     assert module._keys_for_tag(source, "groups") == []
+
+
+def test_gallery_cards_show_highlighted_papers_first(tmp_path):
+    pytest.importorskip("citeproc", reason="citeproc-py is a docs-only dependency")
+    module = _load_research_list()
+    entry = "@article{{p{0},\n  author = {{Smith, Ann}}, title = {{T}}, year = {{{0}}}, keywords = {{rating}},{1}\n}}\n"
+    bib = tmp_path / "research.bib"
+    bib.write_text(
+        "".join(
+            entry.format(year, " highlight = {1}," if year == 2020 else "")
+            for year in range(2020, 2025)
+        ),
+        encoding="utf-8",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        source = module._BibTeX(str(bib), encoding="utf-8")
+
+    assert module._examples_for_tag(source, "rating") == ["p2020", "p2024", "p2023"]
+
+
+def test_theses_name_their_university_and_come_last_on_gallery_cards(tmp_path):
+    pytest.importorskip("citeproc", reason="citeproc-py is a docs-only dependency")
+    module = _load_research_list()
+    bib = tmp_path / "research.bib"
+    bib.write_text(
+        """@phdthesis{thesis,
+  author = {Smith, Ann}, title = {T}, year = {2026}, type = {PhD thesis},
+  school = {University of Somewhere}, url = {https://example.org/t},
+  keywords = {chains},
+}
+"""
+        + BIB,
+        encoding="utf-8",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        source = module._BibTeX(str(bib), encoding="utf-8")
+
+    assert module._examples_for_tag(source, "chains") == ["new", "thesis"]
+    reference = module._format(source, ["thesis"])
+    assert "<i>T</i> [PhD thesis, University of Somewhere]. " in reference

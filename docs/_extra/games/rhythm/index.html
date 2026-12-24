@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="../../_static/images/logo.svg">
+<title>Rhythm telephone</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../../_static/fonts/inter.css">
+<link rel="stylesheet" href="../shared/kit.css">
+<script type="importmap">{"imports":{"three":"../../_static/home/vendor/three.module.min.js"}}</script>
+<style>
+body{background:#fff;-webkit-user-select:none;user-select:none}#stage{cursor:pointer}#stage:focus-visible{outline:none}
+#tri{width:100%;height:auto;margin-top:16px;display:block}#tri text{font:600 13px Inter,sans-serif;fill:#1b1b1d}.card.end{width:min(500px,calc(100vw - 56px))}@media(max-width:700px){.card.end{width:auto}}
+</style></head><body>
+<canvas id="stage" tabindex="0" role="button" aria-label="Tap here, or press the space bar, along with the rhythm"></canvas>
+<div class="hud" id="hud" hidden><div class="pill" id="say" aria-live="polite"></div></div>
+<main class="card" id="card"><a class="back" href="../index.html">All games</a><h1>Rhythm telephone</h1><p>You hear a random rhythm of three beats, again and again. Tap along with it.</p><p>Your taps become the next rhythm. After five rounds, see what your mind made of it.</p><div class="acts"><button class="btn" id="go">Start with sound on</button></div><p class="fine">Tap anywhere, or press the space bar. About one minute. On an iPhone, turn silent mode off.</p></main>
+<script type="module" src="game.js"></script>
+</body></html>

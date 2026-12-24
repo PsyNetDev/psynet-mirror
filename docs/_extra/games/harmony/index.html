@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="../../_static/images/logo.svg">
+<title>Landscape of harmony</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../../_static/fonts/inter.css">
+<link rel="stylesheet" href="../shared/kit.css">
+<script type="importmap">{"imports":{"three":"../../_static/home/vendor/three.module.min.js"}}</script>
+<style>
+.tag{position:absolute;left:0;top:0;font-size:14px;font-weight:600;color:#1b1b1d;background:#ffffffe0;border-radius:11px;padding:1px 9px;white-space:nowrap}
+#dock{display:grid;gap:14px}.row{display:flex;justify-content:space-between;align-items:center;gap:12px}#name{font-size:21px;font-weight:600;letter-spacing:-.02em;line-height:1.2}#gaps,#source{font-size:14px;color:var(--soft)}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);background:var(--pale);border-radius:23px;padding:4px}.seg button{min-height:44px;border-radius:20px;font-size:15px;font-weight:500}.seg button[aria-pressed=true]{background:#fff;box-shadow:0 2px 8px #0002}
+@media(max-width:700px){.tag{font-size:12px;padding:0 7px}#flag{padding:0 16px;flex:none}}</style></head><body>
+<canvas id="stage" tabindex="0" aria-label="Landscape of chords. Drag, or use the arrow keys, to move."></canvas><div id="over"></div>
+<div class="hud" id="hud" hidden><div class="pill" id="msg">Drag across the land to hear it</div></div>
+<div class="dock" id="dock" hidden><div class="row"><div aria-live="polite"><div id="name"></div><div id="gaps"></div></div><button class="btn" id="flag">Plant flag 1 of 3</button></div><div class="seg" role="group" aria-label="Sound"><button data-g="2" aria-pressed="true">Natural</button><button data-g="2.1" aria-pressed="false">Stretched</button><button data-g="1.9" aria-pressed="false">Squeezed</button></div><div id="source" aria-live="polite"></div></div>
+<main class="card" id="card"><a class="back" href="../index.html">All games</a><h1>Landscape of harmony</h1><p>Every point here is a chord of three notes. Walk around and listen. The land is high where people in an experiment liked the sound. Plant three flags where it sounds best to you.</p><div class="acts"><button class="btn" id="go">Start with sound on</button></div><p class="fine">Left to right changes the gap between the two lower notes, front to back the gap between the two upper notes. On an iPhone, turn silent mode off.</p></main>
+<script type="module" src="game.js"></script>
+</body></html>

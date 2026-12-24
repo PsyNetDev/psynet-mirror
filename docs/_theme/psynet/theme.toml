@@ -1,0 +1,11 @@
+[theme]
+inherit = "basic"
+stylesheets = ["site.css", "docs.css"]
+sidebars = []
+
+# The code colours live in docs.css, where they follow the light and dark mode.
+[theme.pygments_style]
+default = "none"
+
+[options]
+nosidebar = false

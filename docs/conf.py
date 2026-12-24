@@ -55,6 +55,8 @@ extensions = [
     "sphinx_reredirects",
     "demo_carousel",
     "research_list",
+    "home_page",
+    "site_theme",
     "lab_note",
     "myst_parser",
     "skill_pages",
@@ -149,7 +151,8 @@ copybutton_prompt_text = r">>> |\.\.\. |\$ |# "
 copybutton_prompt_is_regexp = True
 
 # Add any paths that contain templates here, relative to this directory.
-templates_path = ["_templates"]
+# The homepage shares its header and footer with docs/_theme/psynet.
+templates_path = ["_templates", "_theme/psynet"]
 
 # The suffix(es) of source filenames.
 # You can specify multiple suffix as a list of string:
@@ -201,8 +204,8 @@ linkcheck_ignore = [
     # ColorBlindnessTest media prefix. Listing the prefix is forbidden;
     # the plate files under it (e.g. ishihara-1.jpg) are public.
     r"https://s3\.amazonaws\.com/ishihara-eye-test/jpg/?$",
-    # PNAS answers automated requests with 403; the DOI resolves in a browser.
-    r"https://doi\.org/10\.1073/pnas\.2420179123$",
+    # PNAS answers automated requests with 403; the DOIs resolve in a browser.
+    r"https://doi\.org/10\.1073/pnas\.\d+$",
     # Citation in format_timedelta; Stack Overflow blocks automated checkers.
     r"https://stackoverflow\.com/questions/538666/format-timedelta-to-string/?$",
     # Official Docutils pages; SourceForge blocks automated checkers.
@@ -252,7 +255,9 @@ html_short_title = html_title
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
-html_static_path = ["_static"]
+html_static_path = ["_static", "_theme/psynet/static"]
+# The games live outside the Sphinx sources and are served as they are, at games/.
+html_extra_path = ["_extra"]
 html_favicon = "_static/images/psynet.ico"
 
 # These paths are either relative to html_static_path
@@ -357,6 +362,13 @@ html_sidebars = {
 }
 
 html_context = {
+    "version_match": version_match,
+    "version_label": (
+        re.sub(r"^v(?=\d)", "", version_match)
+        if version_match != "latest"
+        else "Latest"
+    ),
+    "version_json": version_switcher_json_url,
     "gitlab_user": "PsyNetDev",
     "gitlab_repo": "PsyNet",
     "gitlab_version": "master",

@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="../../_static/images/logo.svg">
+<title>The fishing lake</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../../_static/fonts/inter.css">
+<link rel="stylesheet" href="../shared/kit.css">
+<script type="importmap">{"imports":{"three":"../../_static/home/vendor/three.module.min.js"}}</script>
+<style>
+.spot{position:absolute;left:0;top:0;pointer-events:auto;width:58px;height:58px;margin:-29px;display:grid;place-items:center}.spot span{width:36px;height:36px;border-radius:50%;background:#fff;box-shadow:0 4px 14px #0003;display:grid;place-items:center;font-weight:600;transition:transform .2s,background .2s}.spot:hover span{transform:scale(1.12)}.spot.on span{background:var(--ink);color:#fff}
+.spot small{position:absolute;top:50px;font-size:13px;font-weight:600;color:#fff;background:#1b1b1db8;border-radius:9px;padding:0 7px;line-height:19px;white-space:nowrap}.spot small:empty{display:none}
+.plus{position:absolute;left:0;top:0;font-weight:700;font-size:22px;color:#fff;-webkit-text-stroke:5px var(--c);paint-order:stroke fill;letter-spacing:-.02em}
+.score{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 14px;align-items:center;font-variant-numeric:tabular-nums}.score i{display:inline-block;width:13px;height:13px;border-radius:50%;margin-right:7px;vertical-align:-1px}.clock{width:64px;height:7px;border-radius:4px;background:#dcdcde;overflow:hidden}.clock i{display:block;height:100%;margin:0;width:100%;border-radius:4px;background:var(--ink)}
+</style></head><body>
+<canvas id="stage" aria-label="A lake with eight fishing spots"></canvas><div id="over"></div>
+<div class="hud" id="hud" hidden><div class="pill score" id="score"></div></div>
+<main class="card" id="card"><a class="back" href="../index.html">All games</a><h1>The fishing lake</h1><p>Eight fishing spots. Some are far better than others, and every catch is partly luck. Fish as much as you can in 40 seconds.</p><p><b>Round 1:</b> you are alone on the lake.</p><div class="acts"><button class="btn" id="go">Start fishing</button></div><p class="fine">Tap a spot to sail there, or press its letter.</p></main>
+<script type="module" src="game.js"></script>
+</body></html>
