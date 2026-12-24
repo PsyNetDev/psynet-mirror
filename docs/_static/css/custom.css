@@ -1,100 +1,8 @@
-/* a:visited {
-    color: inherit;
-} */
-
-/* Accent and header colours from PsyNet's participant pages
-   (psynet/resources/css/participant.css). */
-html[data-theme="light"] {
-  --pst-color-primary: #3070c8;
-  --pst-color-primary-bg: #eaf1fb;
-  --pst-color-link: #3070c8;
-  --pst-color-link-hover: #275ba4;
-  --pst-color-link-higher-contrast: #275ba4;
-}
-
-html[data-theme="dark"] {
-  --pst-color-primary: #5b9bea;
-  --pst-color-primary-bg: #253449;
-  --pst-color-link: #5b9bea;
-  --pst-color-link-hover: #7db2f2;
-  --pst-color-link-higher-contrast: #7db2f2;
-}
-
-/* Every link hovers to the same colour; the theme uses its secondary
-   (purple) for the navbar and dropdowns. */
-.bd-header ul.navbar-nav > li.nav-item > .nav-link:hover,
-html .pst-navbar-icon:hover,
-.bd-header .dropdown-menu a:hover,
-.bd-header .dropdown-menu a:focus,
-.prev-next-area a:hover,
-.prev-next-area a:hover p,
-a.headerlink,
-a.headerlink:hover {
-  color: var(--pst-color-link-hover);
-}
-
-.bd-header ul.navbar-nav > li.nav-item > .nav-link:hover::before,
-html .pst-navbar-icon:hover::before {
-  border-bottom-color: var(--pst-color-link-hover);
-}
-
-button.btn.version-switcher__button:hover {
-  box-shadow: 0 0 0 0.1875rem var(--pst-color-link-hover);
-}
-
-#pst-back-to-top:hover {
-  background-color: var(--pst-color-link-hover);
-  color: #fff;
-}
-
-html[data-theme="light"] .bd-header {
-  background-color: #eef1f6 !important;
-}
-
-html[data-theme="dark"] .bd-header {
-  background-color: #1a2029 !important;
-}
-
-.icon-home {
-    color: #fcfcfc !important;
-}
-
-h2 {
-  font-size: 1.5rem;
-}
-
-h3 {
-  font-size: 1.25rem;
-}
-
-h4 {
-  font-size: 1.1rem;
-}
-
-/* Keep top-nav dropdowns usable on short viewports. */
-.navbar .dropdown-menu {
-  max-height: calc(100vh - 5rem);
-  overflow-y: auto;
-}
-
-/* Keep short nav section labels (e.g., "Quickstart") on one line. */
-.navbar .dropdown-item,
-.bd-sidenav .nav-link,
-.toctree-wrapper p.caption {
-  white-space: nowrap;
-}
-
-/* Keep the inline title logo visually transparent in all themes. */
-h1 img[alt="PsyNet logo"] {
-  background: transparent !important;
-  box-shadow: none !important;
-  vertical-align: middle;
-  margin: 0;
-}
+/* Styles for particular pages. The theme (docs/_theme/psynet) styles everything else. */
 
 .research-list {
-  list-style: none;
-  padding-left: 0;
+  list-style: none !important;
+  padding-left: 0 !important;
 }
 
 .research-list li {
@@ -104,59 +12,88 @@ h1 img[alt="PsyNet logo"] {
   overflow-wrap: anywhere;
 }
 
-
-
-/* "What's it like" steps: a vertical line joins the numbered steps. */
-section.study-step {
-  position: relative;
-  margin-left: 0.6rem;
-  padding: 0 0 1.5rem 1.6rem;
-  border-left: 2px solid var(--pst-color-border);
-}
-
-section.study-step:last-of-type {
-  border-left-color: transparent;
-}
-
-section.study-step > h2 {
-  font-size: 1.25rem;
-  margin-top: 0;
-}
-
-section.study-step > h2::before {
-  content: "";
-  position: absolute;
-  left: -0.45rem;
-  top: 0.45rem;
-  width: 0.8rem;
-  height: 0.8rem;
-  border-radius: 50%;
-  background: var(--pst-color-primary);
-}
-
-section.study-step img {
-  width: 100%;
-  max-width: 22rem;
-  border-radius: 0.6rem;
-}
-
-section.study-step img.study-step-phone {
+/* Drawings from the illustration directive (_ext/illustration.py). */
+.illustration svg {
   display: block;
-  width: 9.5rem;
-  margin: 0 auto;
-  border-radius: 0.6rem;
+  width: 100%;
+  max-width: 26rem;
+  height: auto;
 }
 
-/* Lab-specific notes (the lab-note directive in _ext/lab_note.py). */
-.admonition.lab-note {
-  border-color: var(--pst-color-secondary);
+/* The list of games (games/index.rst). */
+.doc .games {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(36px, 4vw, 56px) clamp(20px, 2.4vw, 32px);
+  margin: clamp(32px, 4vw, 52px) 0 0;
+  padding: 0;
+  list-style: none;
 }
 
-.admonition.lab-note > .admonition-title {
-  background-color: var(--pst-color-secondary-bg);
+.doc .games li {
+  margin: 0;
 }
 
-.admonition.lab-note > .admonition-title::after {
-  color: var(--pst-color-secondary);
-  content: "\f19c"; /* Font Awesome "building-columns" */
+.doc .games a {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+.games .scene {
+  display: block;
+  aspect-ratio: 3 / 2;
+  margin-bottom: 18px;
+  overflow: hidden;
+  border-radius: 22px;
+  background: var(--pale);
+}
+
+.games img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  object-fit: cover;
+  transition: transform 0.5s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+.games a:hover img {
+  transform: scale(1.025);
+}
+
+[data-theme="dark"] .games img {
+  filter: brightness(0.88);
+}
+
+.games b {
+  display: block;
+  font-size: clamp(23px, 2vw, 28px);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.022em;
+}
+
+.games .what,
+.games small {
+  display: block;
+  margin-top: 6px;
+  color: var(--soft);
+  font-size: 18px;
+}
+
+.games small {
+  font-size: 15px;
+}
+
+@media (max-width: 700px) {
+  .doc .games {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .games img {
+    transition: none;
+  }
 }

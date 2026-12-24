@@ -16,6 +16,12 @@ It prints a folder with the demos' code for the installed PsyNet version.
 Release installs leave out the demos' media files and vendored libraries, so
 to run a demo that uses them, take it from the repository instead.
 
+.. raw:: html
+
+   <p>To see what such experiments can feel like for a participant, play the
+   <a href="../games/index.html">four short games</a>. They run in the browser
+   with simulated players.</p>
+
 .. _demos_catalog_pipelines:
 
 Pipelines

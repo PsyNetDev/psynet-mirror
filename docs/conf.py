@@ -51,11 +51,13 @@ extensions = [
     "sphinx.ext.viewcode",
     "sphinx_copybutton",
     "sphinx_design",
-    "sphinx_inline_tabs",  # TODO: remove once we migrate to PyData Sphinx theme
     "sphinx_reredirects",
     "demo_carousel",
+    "demo_gallery",
     "research_list",
     "home_page",
+    "illustration",
+    "page_blocks",
     "site_theme",
     "lab_note",
     "myst_parser",
@@ -151,8 +153,7 @@ copybutton_prompt_text = r">>> |\.\.\. |\$ |# "
 copybutton_prompt_is_regexp = True
 
 # Add any paths that contain templates here, relative to this directory.
-# The homepage shares its header and footer with docs/_theme/psynet.
-templates_path = ["_templates", "_theme/psynet"]
+templates_path = ["_templates"]
 
 # The suffix(es) of source filenames.
 # You can specify multiple suffix as a list of string:
@@ -171,7 +172,7 @@ project = "PsyNet"
 copyright = "2026, Peter Harrison"
 author = "Peter Harrison"
 
-# The visible docs version is shown by the theme's version switcher.
+# The visible docs version is shown by the version menu in the header.
 version = ""
 release = ""
 
@@ -231,7 +232,8 @@ linkcheck_retries = 3
 linkcheck_exclude_documents = [r"introduction/team"]
 
 # The name of the Pygments (syntax highlighting) style to use.
-pygments_style = "sphinx"
+# "none": the theme's docs.css colours the code, in light and dark mode.
+pygments_style = "none"
 
 # If true, `todo` and `todoList` produce output, else they produce nothing.
 todo_include_todos = False
@@ -242,7 +244,7 @@ todo_include_todos = False
 # a list of builtin themes.
 #
 # html_theme = 'alabaster'
-html_theme = "pydata_sphinx_theme"
+html_theme = "psynet"  # docs/_theme/psynet, registered by _ext/site_theme.py
 html_title = "PsyNet documentation"
 html_short_title = html_title
 
@@ -255,7 +257,7 @@ html_short_title = html_title
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
-html_static_path = ["_static", "_theme/psynet/static"]
+html_static_path = ["_static"]
 # The games live outside the Sphinx sources and are served as they are, at games/.
 html_extra_path = ["_extra"]
 html_favicon = "_static/images/psynet.ico"
@@ -263,11 +265,8 @@ html_favicon = "_static/images/psynet.ico"
 # These paths are either relative to html_static_path
 # or fully qualified paths (eg. https://...)
 html_css_files = [
+    "fonts/inter.css",
     "css/custom.css",
-]
-
-html_js_files = [
-    "js/custom.js",
 ]
 
 # Prevent Sphinx from wrapping scaled images in links; this avoids
@@ -326,41 +325,11 @@ texinfo_documents = [
     ),
 ]
 
-# This creates an 'Edit in GitLab' button on each documentation page.
-# This will take the user to a web IDE where they can propose changes
-# to the documentation page.
+# The version menu in the header. On the published site every version reads the
+# same, most recent list of versions.
 version_match = os.environ.get(
     "DOCS_VERSION", os.environ.get("CI_COMMIT_TAG", "latest")
 )
-version_switcher_json_url = os.environ.get(
-    "DOCS_VERSION_SWITCHER_JSON", "_static/version_switcher.json"
-)
-
-html_theme_options = {
-    "github_url": "https://gitlab.com/PsyNetDev/PsyNet/",
-    "use_edit_page_button": True,
-    "header_links_before_dropdown": 11,
-    "footer_start": ["sphinx-version"],
-    # Keep page TOC available in the right sidebar as well.
-    "secondary_sidebar_items": ["page-toc", "edit-this-page"],
-    # Include top-level page sections in section navigation.
-    "show_toc_level": 1,
-    # Expand more levels in the left navigation tree.
-    "show_nav_level": 2,
-    # Enable the version selector in the header for multi-version docs.
-    "switcher": {
-        "json_url": version_switcher_json_url,
-        "version_match": version_match,
-    },
-    "check_switcher": False,
-    "navbar_end": ["theme-switcher", "version-switcher", "navbar-icon-links"],
-}
-
-html_sidebars = {
-    "**": ["search-field", "sidebar-nav-bs"],
-    "index": [],
-}
-
 html_context = {
     "version_match": version_match,
     "version_label": (
@@ -368,11 +337,9 @@ html_context = {
         if version_match != "latest"
         else "Latest"
     ),
-    "version_json": version_switcher_json_url,
-    "gitlab_user": "PsyNetDev",
-    "gitlab_repo": "PsyNet",
-    "gitlab_version": "master",
-    "doc_path": "docs",
+    "version_json": os.environ.get(
+        "DOCS_VERSION_SWITCHER_JSON", "_static/version_switcher.json"
+    ),
 }
 
 language_dict = get_language_dict("en")

@@ -147,7 +147,7 @@ def _strip_v_prefix(value):
     """Return ``value`` without a leading ``v`` (e.g. ``v13.0.5`` -> ``13.0.5``).
 
     Used purely for the user-facing ``name`` field in the switcher; the
-    ``version`` field that pydata-sphinx-theme matches against keeps the
+    ``version`` field that the docs' version menu matches against keeps the
     raw tag form so internal version matching is unaffected.
     """
     return value[1:] if value.startswith("v") else value
@@ -190,10 +190,8 @@ def build_entries(base_url, tags, alpha_version, latest_rc_tag=None):
     ``tags`` is expected to be sorted descending by ``(major, minor)`` (as
     returned by :func:`select_recent_patch_tags`), so ``tags[0]`` is the
     highest stable release. That entry gets ``preferred: true``, which
-    pydata-sphinx-theme treats as the canonical/recommended version: the
-    switcher highlights it as the default stable, and pages on alpha, rc,
-    or older stable subdirs render a "you're not on the latest stable,
-    switch to vX.Y" banner pointing back at it.
+    pydata-sphinx-theme treats as the canonical/recommended version. Older
+    versions of the docs use that theme and read the same list.
     """
     base_url = base_url.rstrip("/")
 

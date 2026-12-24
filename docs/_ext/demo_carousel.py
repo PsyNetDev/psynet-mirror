@@ -1,4 +1,4 @@
-"""Sphinx directive that shows demo screenshots as a phone-sized carousel.
+"""Sphinx directive that shows demo screenshots as slides.
 
 Each line of the directive body is a demo path relative to ``demos/``::
 
@@ -9,7 +9,8 @@ Each line of the directive body is a demo path relative to ``demos/``::
 
 A demo's screenshot is ``_static/images/gallery/<path with / replaced by __>.png``.
 Demos without a screenshot show a placeholder. Each slide links to the demo's
-source on GitLab. Hover captions come from ``CAPTIONS`` below.
+source on GitLab. Titles come from ``CAPTIONS`` below. The slides look and move
+like those of the ``slides`` directive (``page_blocks.py``), only narrower.
 """
 
 import html
@@ -23,8 +24,8 @@ DEMO_URL = "https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/{}"
 GALLERY_DIR = Path("_static") / "images" / "gallery"
 PLACEHOLDER = "phone_placeholder.svg"
 
-# Hover labels for gallery demos. Name the paradigm rather than the folder, and
-# keep them short enough to read in the overlay.
+# Titles of the slides. Name the paradigm rather than the folder, and keep them
+# short enough for two lines.
 CAPTIONS = {
     "pipelines/simple_rating": "Rating sounds (adjectives)",
     "pipelines/similarity": "Rating sounds (similarity)",
@@ -41,7 +42,23 @@ CAPTIONS = {
     "experiments/create_and_rate/robot_voice": "Create and rate (voices)",
     "experiments/create_and_rate/picnic": "Create and rate (rules)",
     "experiments/chatroom_simple": "Chatroom",
-    "experiments/rock_paper_scissors": "Rock paper scissors",
+    "experiments/rock_paper_scissors_live": "Rock paper scissors",
+    "experiments/static": "Rating pictures",
+    "features/dense_color": "Rating colors",
+    "features/rapid_ratings_built_in": "Rapid ratings",
+    "features/staircase_on_one_page": "Adaptive brightness task",
+    "experiments/gibbs_within": "Shaping a 3D creature",
+    "experiments/gibbs_image": "Shaping a flower",
+    "experiments/gibbs_audio": "Shaping a voice",
+    "experiments/imitation_chain_video": "Passing on a gesture",
+    "experiments/graph": "Coloring necklaces",
+    "experiments/static_audio": "Repeating a spoken word",
+    "experiments/create_rate_sync": "Create and rate (in a group)",
+    "experiments/microsociety_live": "Fishing on a shared lake",
+    "experiments/shared_canvas_live": "Collecting coins on an island",
+    "experiments/bargaining_live": "Bargaining over coins",
+    "experiments/public_goods_live": "Public goods game",
+    "experiments/vocabulary_test": "Vocabulary tests",
     "experiments/unity_autoplay": "Unity game",
     "experiments/translation": "Translation",
     "experiments/language_tests": "Language tests",
@@ -49,7 +66,7 @@ CAPTIONS = {
 
 
 class DemoCarousel(SphinxDirective):
-    """Render the listed demos as a horizontally scrolling carousel."""
+    """Render the listed demos as a row of slides."""
 
     has_content = True
 
@@ -59,25 +76,14 @@ class DemoCarousel(SphinxDirective):
             "_static", posixpath.dirname(self.env.docname) or "."
         )
         slides = "".join(self._slide(demo, static_root) for demo in demos)
-        dots = "".join(
-            '<button class="demo-carousel-dot" type="button" '
-            f'aria-label="Show demo {i + 1}"></button>'
-            for i in range(len(demos))
-        )
-        controls = (
-            '<div class="demo-carousel-controls">'
-            '<button class="demo-carousel-prev" type="button" aria-label="Previous demo">&#8249;</button>'
-            f"{dots}"
-            '<button class="demo-carousel-next" type="button" aria-label="Next demo">&#8250;</button>'
-            "</div>"
-            if len(demos) > 1
-            else ""
-        )
-        markup = (
-            '<div class="demo-carousel">'
-            f'<div class="demo-carousel-track">{slides}</div>{controls}</div>'
-        )
-        return [nodes.raw("", markup, format="html")]
+        return [
+            nodes.raw(
+                "",
+                '<div class="slides-frame slides-demos" role="group" aria-label="Demos">'
+                f'<div class="slides">{slides}</div></div>',
+                format="html",
+            )
+        ]
 
     def _slide(self, demo, static_root):
         if not (Path(self.env.srcdir).parent / "demos" / demo).is_dir():
@@ -90,19 +96,16 @@ class DemoCarousel(SphinxDirective):
         caption = CAPTIONS.get(demo)
         if caption is None:
             raise self.error(
-                f"Demo {demo!r} has no gallery caption. Add one to CAPTIONS "
+                f"Demo {demo!r} has no title. Add one to CAPTIONS "
                 "in docs/_ext/demo_carousel.py."
             )
-        label = html.escape(caption)
         return (
-            f'<a class="demo-carousel-slide" href="{DEMO_URL.format(demo)}">'
-            f'<img class="demo-phone" src="{src}" alt="Screenshot: {label}" loading="lazy">'
-            f'<span class="demo-carousel-caption">{label}</span></a>'
+            f'<a class="slide" href="{DEMO_URL.format(demo)}">'
+            f'<span class="slide-picture slide-phone"><img src="{src}" alt="" loading="lazy"></span>'
+            f'<span class="slide-text"><b class="slide-title">{html.escape(caption)}</b></span></a>'
         )
 
 
 def setup(app):
     app.add_directive("demo-carousel", DemoCarousel)
-    app.add_css_file("css/demo_carousel.css")
-    app.add_js_file("js/demo_carousel.js")
     return {"parallel_read_safe": True, "parallel_write_safe": True}

@@ -149,20 +149,43 @@ the page. Gallery cards that mention papers use
 ``.. example-publications:: <tag>``, which lists each paper as an author–year
 link to its URL or DOI.
 
+Theme and menu
+--------------
+
+The docs use PsyNet's own Sphinx theme, in ``docs/_theme/psynet``. Its
+``static/site.css`` holds the colors for light and dark mode, the header and the
+footer, which the homepage shares; ``static/docs.css`` styles ordinary pages. Use
+the color variables from ``site.css``, such as ``var(--ink)``, in any new CSS, so
+that it works in both modes. ``docs/_ext/site_theme.py`` works out the navigation.
+
+The main menu is the table of contents in ``docs/index.rst``. Its first six
+entries stand in the header. ``docs/learn.rst``, ``docs/build.rst`` and
+``docs/run.rst`` group the pages below them, so add a new page to the table of
+contents of one of those or of a page under them.
+
+To put a drawing into a page, save it as an SVG that uses the same variables
+and add it with ``.. illustration::``, described in ``docs/_ext/illustration.py``.
+:doc:`page_blocks` shows the elements of the homepage that any page can use, such as
+slides, cards, games and moving lists.
+
 Gallery screenshots
 -------------------
 
-The demo carousels on :doc:`/introduction/applications` show phone-sized
-screenshots from ``docs/_static/images/gallery/``. Each carousel lists demo
-paths, and a demo without a screenshot shows a placeholder. Hover captions
+The demo catalog (:doc:`/demos/index`) and the slides on
+:doc:`/introduction/applications` show phone-sized screenshots from
+``docs/_static/images/gallery/``. In the catalog, a demo without a screenshot
+shows only text. Each ``demo-carousel`` lists demo paths, and a demo without a
+screenshot shows a placeholder. The titles
 come from ``CAPTIONS`` in ``docs/_ext/demo_carousel.py``. To add or refresh
 screenshots, add a step for the demo to
-``docs/scripts/gallery_screenshots/gallery.spec.js``, add a caption, and run:
+``docs/scripts/gallery_screenshots/gallery.spec.js``, add a title, and run:
 
 .. code-block:: console
 
   npx playwright test -c docs/scripts/gallery_screenshots --grep <demo>
 
+The script covers the demos in the slides. For any other demo, save a phone
+screenshot of 390 by 760 pixels, or a multiple of it, under the demo's name.
 The script launches each demo with ``psynet debug local``, so a demo that no
 longer displays well on a phone shows up in its screenshot.
 

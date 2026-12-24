@@ -6,9 +6,9 @@ Usage::
 
        Ask your lab administrator for the shared Prolific workspace.
 
-Renders as an admonition titled "In a lab", styled by ``.admonition.lab-note``
-in ``_static/css/custom.css``. Use it for details that only apply when a lab
-provides shared accounts, servers or conventions, so other readers can skip it.
+Renders as an admonition titled "In a lab". Use it for details that only apply
+when a lab provides shared accounts, servers or conventions, so other readers
+can skip it.
 """
 
 from docutils import nodes

@@ -36,8 +36,8 @@ undocumented ``psynet.nextPagePending`` is now
 Page configuration
 ------------------
 
-**``js_vars`` is now ``page_config``.** A page's JavaScript gets three kinds
-of data, each with its own name:
+``js_vars`` is now ``page_config``. A page's JavaScript gets three kinds of
+data, each with its own name:
 
 - ``page_config``, read as ``psynet.pageConfig``, configures the page, such as
   a task's timings or a slider's range. It is the same for every trial the

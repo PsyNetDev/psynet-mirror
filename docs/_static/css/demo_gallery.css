@@ -1,0 +1,210 @@
+/* The demo catalog as cards (_ext/demo_gallery.py). */
+.demo-filter {
+  position: sticky;
+  z-index: 5;
+  top: var(--bar);
+  margin: 34px 0 0;
+  padding: 12px 0;
+  background: var(--page);
+}
+
+.demo-filter .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.demo-filter button {
+  min-height: 42px;
+  padding: 0 17px;
+  border-radius: 21px;
+  background: var(--button);
+  font-size: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.demo-filter button:hover {
+  background: var(--button-hover);
+}
+
+.demo-filter [aria-pressed="true"] {
+  background: var(--ink) !important;
+  color: var(--on-ink);
+}
+
+.demo-filter .row {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-bottom: 14px;
+}
+
+.demo-filter input {
+  flex: 0 1 420px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 24px;
+  background: var(--pale);
+  color: var(--ink);
+  font: inherit;
+}
+
+.demo-filter input::placeholder {
+  color: var(--soft);
+  opacity: 1;
+}
+
+.demo-filter .row p {
+  margin: 0;
+  color: var(--soft);
+  font-size: 16px;
+}
+
+.demo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 38px 26px;
+  margin: 26px 0 0;
+}
+
+.demo-grid .demo {
+  position: relative;
+  color: var(--soft);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.demo-grid .shot {
+  aspect-ratio: 4 / 5;
+  margin-bottom: 14px;
+  overflow: hidden;
+  border-radius: 20px;
+  background: var(--pale);
+  position: relative;
+}
+
+.demo-grid .shot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--rule);
+  border-radius: inherit;
+}
+
+.demo-grid .shot img {
+  display: block;
+  width: 100%;
+  border-radius: 0;
+  transition: transform 0.5s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+.demo-grid .demo:hover .shot img {
+  transform: scale(1.025);
+}
+
+[data-theme="dark"] .demo-grid .shot img {
+  filter: brightness(0.88);
+}
+
+.demo-grid .shot.none {
+  display: none;
+}
+
+.demo-grid .name {
+  margin: 0;
+  color: var(--ink);
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.018em;
+}
+
+.demo-grid .name a {
+  text-decoration: none;
+}
+
+.demo-grid .demo:hover .name a {
+  text-decoration: underline;
+}
+
+/* The whole picture opens the demo; links in the description stay links. */
+.demo-grid .name a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.demo-grid .demo p:not(.name) a {
+  position: relative;
+  z-index: 1;
+}
+
+.demo-grid .path {
+  margin: 3px 0 8px;
+  font: 13px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.demo-grid .demo > p:last-child {
+  margin-bottom: 0;
+}
+
+@media (max-width: 700px) {
+  .demo-filter {
+    position: static;
+  }
+
+  .demo-filter .chips {
+    flex-wrap: nowrap;
+    margin-inline: -18px;
+    padding-inline: 18px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .demo-filter button {
+    flex: none;
+  }
+
+  .demo-filter .row p {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .demo-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 30px 14px;
+  }
+
+  .demo-grid .demo {
+    font-size: 15px;
+  }
+
+  .demo-grid .name {
+    font-size: 17px;
+  }
+
+  .demo-grid .path {
+    font-size: 12px;
+  }
+}
+
+/* The filters do the job of the list of headings on the right. */
+.frame.wide:has(.demo-grid, .games) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.frame:has(.demo-grid, .games) .onpage {
+  display: none;
+}
+
+.doc:has(.demo-grid, .games) > section > p {
+  max-width: 48em;
+}
+
+.doc section:has(> .demo-grid) {
+  scroll-margin-top: calc(var(--bar) + 130px);
+}
