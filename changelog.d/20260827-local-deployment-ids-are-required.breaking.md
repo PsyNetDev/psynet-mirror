@@ -1,1 +1,1 @@
-Local live deployments now require ``--id``; use ``psynet debug local`` for disposable development runs. Managed local snapshots do not support ``--docker``.
+`psynet deploy local` now requires `--id`, a name for the deployment such as `psynet deploy local --id gibbs`, and no longer accepts `--docker`. For a run whose data you don't need, use `psynet debug local`.

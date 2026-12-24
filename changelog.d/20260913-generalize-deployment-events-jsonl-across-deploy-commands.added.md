@@ -1,5 +1,1 @@
-Added a shared deployment event history for live deploy, sandbox, export, and
-destroy commands, including optional ``--comment``, free-floating
-``psynet comment`` notes, full command ``argv`` capture, failure reasons, and
-a Textual ``psynet history`` browser with a static Rich fallback for
-``data/deployment-events.jsonl``.
+PsyNet now records each `psynet deploy`, `psynet export` and `psynet destroy`, and each `psynet debug ssh` or `psynet debug heroku`, in `data/deployment-events.jsonl`, with the command, its outcome and any error; credentials such as `--password` are left out. Browse the record with `psynet history`, explain a command with `--comment "..."`, and add a note at any time with `psynet comment "Changed headphones."`.
