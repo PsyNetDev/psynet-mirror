@@ -62,7 +62,7 @@ class ChatroomPage(Page):
         super().__init__(
             label="chatroom",
             template_fragment_path="templates/chatroom-page.html",
-            js_vars={
+            page_config={
                 "chatroom_room_id": room_id,
                 "chatroom_global_channel": global_channel,
                 "chatroom_room_label": self.room_label,
@@ -85,7 +85,7 @@ class RoomSelectionPage(Page):
             label="choose_chatroom",
             time_estimate=15,
             template_fragment_path="templates/room-selection.html",
-            js_vars={
+            page_config={
                 "num_chatrooms": config.get("num_chatrooms", 3),
                 "max_occupancy": config.get("chatroom_max_occupancy", None),
                 "chatroom_global_channel": GLOBAL_CHANNEL,
@@ -183,6 +183,13 @@ class Exp(psynet.experiment.Experiment):
         events, this method additionally calls _broadcast_occupancy() to push an
         authoritative occupancy snapshot to all clients (both the room-selection
         page and chatroom participant sidebars).
+
+        This low-level pattern is not secure. ``participant`` is whoever the
+        frame's ``sender`` field names, so any page can post as anyone, and
+        every subscriber to the channel reads every room. For real experiments,
+        use :class:`~psynet.chatroom.ChatRoom` with
+        :class:`~psynet.chatroom.EnableChatrooms`, which check the sender and
+        send each room's messages to its members only.
         """
         try:
             msg = json.loads(message)

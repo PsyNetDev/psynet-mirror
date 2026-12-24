@@ -5,6 +5,8 @@ Consent
 Every timeline needs at least one consent page, or
 :class:`~psynet.consent.NoConsent` if the study needs none; deployment fails
 without one. Put the consent page at the start of the timeline.
+``psynet debug local`` doesn't check this. ``psynet debug ssh`` and
+``psynet debug heroku`` do, unless you pass ``--no-consent``.
 
 Built-in consent forms
 ----------------------
@@ -75,7 +77,6 @@ sends those who decline to the rejected-consent ending:
         return join(
             StudyConsentPage(),
             conditional(
-                "consent_declined",
                 lambda participant: participant.answer != "agree",
                 RejectedConsentPage(failure_tags=["consent_declined"]),
             ),

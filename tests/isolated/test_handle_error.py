@@ -7,6 +7,7 @@ import pytest
 from dallinger import db
 from dallinger.utils import attach_json_logger
 
+from psynet.async_job import WorkerAsyncJob
 from psynet.error import ErrorRecord
 from psynet.exit import (
     EarlyExitConfirmation,
@@ -18,7 +19,6 @@ from psynet.exit import (
     PaymentState,
 )
 from psynet.experiment import Experiment
-from psynet.process import WorkerAsyncProcess
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.recruiters import DevLucidRecruiter
 
@@ -290,6 +290,8 @@ def test_prepare_commits_with_the_policy_recruiter():
     )
     participant = SimpleNamespace(
         id=42,
+        page_count=0,
+        unique_id="worker-1:assignment-1",
         complete=False,
         failed=True,
         early_exited=False,
@@ -560,6 +562,8 @@ def test_fatal_response_failure_returns_json_and_prepares_tracked_recovery():
     )
     event = MagicMock()
     event.is_timeline_hold = False
+    event._time_limit_seconds_to_wait.return_value = None
+    event.check_ready_for_response.return_value = None
     event.process_response.side_effect = ValueError("boom")
     experiment = MagicMock()
     experiment.HandledError = Experiment.HandledError
@@ -802,14 +806,14 @@ def test_handle_error_rollback_and_record(db_session, launched_experiment, trial
     "experiment_directory", [path_to_test_experiment("static")], indirect=True
 )
 @pytest.mark.usefixtures("launched_experiment")
-def test_handle_error_async_process(db_session, launched_experiment, trial):
-    process = WorkerAsyncProcess(function=task, trial=trial)
+def test_handle_error_async_job(db_session, launched_experiment, trial):
+    job = WorkerAsyncJob(function=task, trial=trial, cpu_heavy=False).enqueue()
     db.session.commit()
 
     time.sleep(1)
 
-    assert process.failed
+    assert job.failed
 
     error_record = ErrorRecord.query.one()
-    assert error_record.process_id == process.id
+    assert error_record.async_job_id == job.id
     assert error_record.trial_id == trial.id

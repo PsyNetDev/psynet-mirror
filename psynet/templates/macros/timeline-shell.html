@@ -5,24 +5,28 @@
     {# Shared bootstrap payload for both full-page loads and inplace fragment swaps. #}
     <script id="psynet-template-data" type="application/json">
         {{ {
-            "jsVars": js_vars,
+            "pageConfig": page_config,
+            "pageState": page_state,
             "legacyJsLinks": legacy_js_links,
             "legacyScripts": legacy_scripts,
             "jsDependencies": js_dependencies,
             "jsPageCode": js_page_code,
             "jsPageModules": js_page_modules,
-            "page": page.__json__(participant),
+            "page": page.__json__(participant, full_page_layout_key or none),
+            "upcomingPages": upcoming_pages,
+            "previousPage": previous_page,
             "events": events,
             "mediaRequests": page.media.data,
             "trialProgressDisplayConfig": trial_progress_display_config,
             "assignmentId": participant.assignment_id,
             "participantId": participant.id,
             "uniqueId": participant.unique_id,
+            "websocketScope": participant.websocket_scope,
             "routes": {
                 "participantOpenedDevtools": "/participant_opened_devtools/" ~ unique_id
             },
             "flags": {
-                "dynamicallyUpdateProgressBarAndReward": js_vars["dynamicallyUpdateProgressBarAndReward"],
+                "dynamicallyUpdateProgressBarAndReward": page_state["dynamicallyUpdateProgressBarAndReward"],
                 "checkParticipantOpenedDevtools": config.check_participant_opened_devtools,
                 "lucidRecruitment": experiment.with_lucid_recruitment(),
                 "inplaceTimelineTransitions": inplace_timeline_transitions,
@@ -65,11 +69,13 @@
 
 {% macro timeline_hold_region() %}
     <div id="timeline-hold-region">
-        {% if page.is_timeline_hold %}
+        {# Keyed off the hold attributes, which a waiting screen shares with its hold. #}
+        {% set hold = attributes(participant).get("timeline_hold") %}
+        {% if hold %}
             <div id="psynet-timeline-hold-indicator"
                  role="status" aria-live="polite">
                 <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
-                <span class="psynet-timeline-hold-message">{{ page.overlay_html(participant) | safe }}</span>
+                <span class="psynet-timeline-hold-message">{{ hold.message }}</span>
             </div>
         {% endif %}
     </div>

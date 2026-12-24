@@ -26,7 +26,7 @@ class RateTrial(Trial):
 
         return ModularPage(
             "rate_trial",
-            Markup(f"How happy is the following word: <strong>{word}</strong>"),
+            Markup("How happy is the following word: <strong>{}</strong>").format(word),
             PushButtonControl(
                 ["Not at all", "A little", "Very much"],
             ),
@@ -35,8 +35,8 @@ class RateTrial(Trial):
 
 word_ratings = Module(
     "word_ratings",
+    # Randomly sample three words from the word list.
     for_loop(
-        label="Randomly sample three words from the word list",
         iterate_over=lambda: random.sample(WORDS, 3),
         logic=lambda word: RateTrial.cue(
             {

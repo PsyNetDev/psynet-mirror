@@ -1,6 +1,8 @@
 import configparser
+import hmac
 import inspect
 import json
+import logging
 import os
 import re
 import shutil
@@ -13,9 +15,9 @@ import traceback
 import uuid
 import zipfile
 from collections import Counter, OrderedDict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
-from functools import cache, cached_property, partial
+from functools import cache, lru_cache, partial
 from importlib import resources
 from os.path import abspath, dirname, exists
 from os.path import join as join_path
@@ -24,8 +26,9 @@ from platform import python_version
 from smtplib import SMTPAuthenticationError
 from statistics import median
 from typing import Any, List, Optional, Type, Union
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
+import dallinger.config
 import dallinger.experiment
 import dallinger.models
 import flask
@@ -55,6 +58,7 @@ from dallinger.utils import classproperty
 from dallinger.utils import get_base_url as dallinger_get_base_url
 from dallinger.version import __version__ as dallinger_version
 from flask import (
+    current_app,
     flash,
     has_request_context,
     jsonify,
@@ -67,14 +71,15 @@ from flask import (
 )
 from flask import g as flask_app_globals
 from flask_login import login_required
+from jinja2.utils import htmlsafe_json_dumps
 from markupsafe import escape
-from sqlalchemy import Column, Float, ForeignKey, Integer, String, func, select, text
+from sqlalchemy import Column, Float, Integer, String, func, select, text
 from sqlalchemy import inspect as sqlalchemy_inspect
 from sqlalchemy.orm import lazyload, load_only
+from sqlalchemy.orm.exc import DetachedInstanceError
 
 from psynet import __version__
 from psynet.artifact import LocalArtifactStorage
-from psynet.perf_test import run_parallel_test
 from psynet.utils import (
     format_bytes,
     get_config,
@@ -84,9 +89,17 @@ from psynet.utils import (
 
 from . import deployment_info
 from . import exit as exit_domain
-from .asset import Asset, AssetRegistry, LocalStorage, OnDemandAsset, S3Storage
+from .asset import Asset, AssetRegistry, LocalStorage, S3Storage
+from .async_job import AsyncJob
 from .bot import Bot, BotDriver, BotResponse
-from .command_line import export_launch_data
+from .capacity import (
+    count_active_participants,
+    is_valid_participant_limit,
+    recruiter_supports_participant_limits,
+    refuse_new_participant_if_full,
+    usable_participant_limit,
+)
+from .command_line import DEFAULT_DEVELOP_PARENT, export_launch_data
 from .data import SQLBase, SQLMixin, ingest_zip, register_table
 from .db import (
     _call_after_commit,
@@ -106,7 +119,7 @@ from .error import ErrorRecord
 from .field import ImmutableVarStore, PythonDict
 from .graphics import PsyNetLogo
 from .notifier import Notifier
-from .page import InfoPage
+from .page import InfoPage, WaitPage
 from .participant import (
     BONUS_PAY_IN_PROGRESS,
     BONUS_STATUS_CAPPED,
@@ -115,6 +128,9 @@ from .participant import (
     BONUS_STATUS_UNCONFIRMED,
     NO_BONUS_ATTEMPT_RESULT,
     Participant,
+    _load_participant_for_update,
+    _lock_and_load_participant,
+    _unique_ids_allowed_to_fail,
     bonus_is_settled,
     bonus_needs_review,
     bonus_transfer_already_claimed,
@@ -122,19 +138,23 @@ from .participant import (
     record_platform_base_unpaid,
     review_bonus_pay_in_progress,
 )
+from .pseudonym import PseudonymScheme
 from .recruiters import (  # noqa: F401
     BaseLucidRecruiter,
     CapRecruiter,  # noqa: F401  # Backward compatibility alias
     DevLucidRecruiter,
     LabRecruiter,
+    LucidIdentifierMismatch,
     LucidRecruiter,
     PsyNetProlificRecruiterMixin,
     StagingCapRecruiter,  # noqa: F401  # Backward compatibility alias
     StagingLabRecruiter,
     configured_recruiter_class,
+    named_recruiter_class,
 )
 from .redis import redis_vars
 from .serialize import serialize, unserialize
+from .server_logs import recorded_dozzle_url
 from .static_resources import (
     apply_versioned_static_cache_headers,
     get_static_package_extra_files,
@@ -144,15 +164,19 @@ from .timeline import (
     DatabaseCheck,
     FailedValidation,
     ModuleState,
+    Page,
     ParticipantFailRoutine,
     PreDeployRoutine,
     RecruitmentCriterion,
     Response,
+    ResponseNotReady,
     Timeline,
     WebSocketElt,
+    _ending_released_pass,
     _is_timeline_hold,
     _timeline_step_name,
-    new_page_uuid,
+    _trial_owning_page,
+    make_page_uuid,
 )
 from .translation.check import check_translations
 from .translation.translate import create_pot
@@ -163,6 +187,7 @@ from .trial.record import (  # noqa -- this is to make sure the SQLAlchemy class
 )
 from .utils import (
     NoArgumentProvided,
+    as_plain_text,
     call_function,
     call_function_with_context,
     disable_logger,
@@ -171,7 +196,7 @@ from .utils import (
     get_authenticated_session,
     get_logger,
     get_translator,
-    is_in_repo_experiment,
+    keep_alive_session,
     loading_experiment_classes,
     log_time_taken,
     render_template_with_translations,
@@ -183,12 +208,77 @@ from .utils import (
 
 logger = get_logger()
 
+try:
+    from dallinger.dev_logging import hide_requests
+except ImportError:  # Dallinger releases before the development console.
+    pass
+else:
+    # Assets, the browser's log messages and polling would bury the pages
+    # participants take in the development server's console.
+    hide_requests(
+        "/asset/",
+        "/log/",
+        "/timeline/arrival_notice",
+        "/timeline/group_prompt",
+        "/timeline/waiting_status",
+        "/live_game/players",
+        "/timeline/progress_and_reward",
+        "/dashboard/module/progress_info",
+        "/dashboard/module/tooltip",
+        "/participant_status/",
+        "/get_participant_info_for_debug_mode",
+        "/request_statistics",
+        "/async_job_cpu_time",
+    )
+
+# Requests at least this slow log their phase timings at INFO; faster ones at DEBUG.
+_SLOW_REQUEST_MS = 1000
+
+
+def _request_timing_log_level(total_ms):
+    """Return the log level for a request timing line that took ``total_ms``."""
+    return logging.INFO if total_ms >= _SLOW_REQUEST_MS else logging.DEBUG
+
 
 database_template_path = ".deploy/database_template.zip"
 
 
 DEFAULT_LOCALE = "en"
 INITIAL_RECRUITMENT_SIZE = 1
+
+BROWSER_CAPABILITY_TOKENS = frozenset(
+    {
+        "microphone",
+        "camera",
+        "screen_capture",
+        "video_recording",
+        "audio_playback",
+    }
+)
+
+PERMISSION_CAPABILITY_TOKENS = frozenset({"microphone", "camera"})
+
+
+def validate_browser_capabilities(capabilities):
+    """Return ``capabilities`` as a frozenset, raising ValueError for invalid tokens."""
+    if capabilities is None:
+        raise ValueError(
+            "browser_capabilities must be a set of tokens, not None. "
+            "Use an empty set if the experiment has no requirements."
+        )
+    if isinstance(capabilities, str):
+        raise ValueError(
+            "browser_capabilities must be a set of tokens, not a string. "
+            f"Did you mean: {{{capabilities!r}}}"
+        )
+    capabilities = frozenset(capabilities)
+    unknown = capabilities - BROWSER_CAPABILITY_TOKENS
+    if unknown:
+        raise ValueError(
+            f"Unknown browser_capabilities token(s): {sorted(unknown)}. "
+            f"Valid tokens: {sorted(BROWSER_CAPABILITY_TOKENS)}"
+        )
+    return capabilities
 
 
 @dataclass
@@ -199,6 +289,7 @@ class ResponseResult:
     page: Optional[Any] = None
     flask_response: Optional[Any] = None
     skip_write: bool = False
+    recording_response_id: Optional[int] = None
 
 
 @dataclass
@@ -227,6 +318,43 @@ def error_response(*args, **kwargs):
         return dallinger_error_response(*args, **kwargs)
 
 
+def _recording_receipts(payload):
+    """Return the upload receipts an approved recording submission must deliver."""
+    return {
+        key: payload[key]
+        for key in ("recording_uploads", "recording_upload_server_time")
+        if key in payload
+    }
+
+
+_FORWARDING_HEADERS = ("X-Forwarded-For", "Forwarded", "X-Real-IP", "CF-Connecting-IP")
+
+
+def _is_direct_local_request():
+    """Return whether the request comes from this machine rather than through a proxy.
+
+    Tunnels such as cloudflared also connect from a loopback address, but
+    they add forwarding headers.
+    """
+    return request.remote_addr in ("127.0.0.1", "::1") and not any(
+        header in request.headers for header in _FORWARDING_HEADERS
+    )
+
+
+def _request_carries_unique_id(participant):
+    """Return whether the request's ``unique_id`` parameter is ``participant``'s, warning if not."""
+    supplied = request.values.get("unique_id", "")
+    if hmac.compare_digest(supplied.encode(), participant.unique_id.encode()):
+        return True
+    logger.warning(
+        "Refused %s for participant_id=%s: its unique_id is missing or "
+        "belongs to another participant.",
+        request.path,
+        participant.id,
+    )
+    return False
+
+
 def is_experiment_launched():
     """
     Return ``True`` once :meth:`Experiment.on_launch` has finished.
@@ -234,6 +362,318 @@ def is_experiment_launched():
     Useful as a guard in scheduled tasks that should not run before launch.
     """
     return redis_vars.get("launch_finished", default=False)
+
+
+_PARTICIPANT_ACTIVITY_REDIS_KEY = "psynet:last_participant_activity"
+_BARRIER_WORK_REDIS_KEY = "psynet:clock_feature:barriers"
+_FAST_FINALIZE_REDIS_KEY = "psynet:fast_finalize"
+_PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS = 10.0
+_CLOCK_HINT_WRITE_TIMEOUT_SECONDS = 0.1
+_CLOCK_IDLE_THRESHOLD_SECONDS = 300.0
+_CLOCK_IDLE_POLL_INTERVAL_SECONDS = 30.0
+_CLOCK_FEATURE_PROBE_INTERVAL_SECONDS = 2.0
+_CLOCK_FEATURE_IDLE_PROBE_INTERVAL_SECONDS = 60.0
+_CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS = 10.0
+_FINALIZE_BACKSTOP_INTERVAL_SECONDS = 5.0
+_BARRIER_ACTIVATION_TTL_SECONDS = 30
+_FAST_FINALIZE_WINDOW_SECONDS = 30
+_REDIS_READ_ERROR = object()
+_PARTICIPANT_ACTIVITY_EXACT_PATHS = frozenset(
+    {
+        "/ad",
+        "/consent",
+        "/start",
+        "/timeline",
+        "/response",
+        "/error-page",
+        "/terminate_participant",
+    }
+)
+_PARTICIPANT_ACTIVITY_PATH_PREFIXES = (
+    "/timeline/",
+    "/media-upload/",
+    "/asset/",
+    "/live_game/",
+    "/api/",
+    "/prepare_early_exit_plan/",
+    "/execute_early_exit_plan/",
+    "/participant_status/",
+    "/log/",
+)
+# Per-process monotonic times of throttled clock actions, keyed by action.
+_clock_last = {}
+_clock_feature_enabled = set()
+_barriers_had_pending_work = False
+_running_live_games = False
+
+
+def _clock_redis_get(key, label):
+    """Read a UTF-8 Redis string, returning ``None`` if absent or ``_REDIS_READ_ERROR`` on failure."""
+    try:
+        raw = db.redis_conn.get(key)
+        return raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    except Exception:
+        logger.warning("Could not read %s from Redis.", label, exc_info=True)
+        return _REDIS_READ_ERROR
+
+
+def _clock_redis_set(key, value, label, **kwargs):
+    """Write a best-effort clock hint without waiting on the shared Redis pool."""
+    try:
+        _clock_hint_client(db.redis_conn).set(key, value, **kwargs)
+    except Exception:
+        logger.warning("Could not write %s in Redis.", label, exc_info=True)
+
+
+def _seconds_since(action):
+    """Return seconds since *action* was last recorded in this process."""
+    return time.monotonic() - _clock_last.get(action, float("-inf"))
+
+
+def _clock_throttle(action, interval, force=False):
+    """Return True and record *action* unless it was recorded in the last *interval* seconds.
+
+    Recording happens before the caller's I/O, so concurrent callers coalesce
+    and a Redis outage stays rate-limited.
+    """
+    if not force and _seconds_since(action) < interval:
+        return False
+    _clock_last[action] = time.monotonic()
+    return True
+
+
+def _is_participant_activity_path(path):
+    """Return True if *path* represents participant traffic rather than health/admin checks."""
+    return bool(path) and (
+        path in _PARTICIPANT_ACTIVITY_EXACT_PATHS
+        or path.startswith(_PARTICIPANT_ACTIVITY_PATH_PREFIXES)
+    )
+
+
+@lru_cache(maxsize=1)
+def _clock_hint_client(shared_client):
+    """Keep optional writes from requests and callbacks off Dallinger's waiting pool."""
+    from redis import ConnectionPool, Redis
+    from redis.backoff import NoBackoff
+    from redis.retry import Retry
+
+    shared_pool = shared_client.connection_pool
+    options = {
+        **shared_pool.connection_kwargs,
+        "socket_connect_timeout": _CLOCK_HINT_WRITE_TIMEOUT_SECONDS,
+        "socket_timeout": _CLOCK_HINT_WRITE_TIMEOUT_SECONDS,
+        "retry": Retry(NoBackoff(), 0),
+    }
+    return Redis.from_pool(
+        ConnectionPool(
+            connection_class=shared_pool.connection_class, max_connections=4, **options
+        )
+    )
+
+
+def _record_participant_activity(force=False):
+    """Record a throttled last-activity wall-clock timestamp in Redis."""
+    if not _clock_throttle(
+        "activity", _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS, force
+    ):
+        return
+    _clock_redis_set(
+        _PARTICIPANT_ACTIVITY_REDIS_KEY,
+        str(time.time()),
+        "participant activity timestamp",
+    )
+
+
+def _has_running_live_games():
+    """Return True if any LiveGame or listed RealtimeGame session is currently running.
+
+    Live-game frames bypass ``Experiment.handle_websocket_message``. Check the
+    same Redis set the runner reads: a stale PostgreSQL row may still say
+    ``running`` after the runner has no session to play.
+    """
+    global _running_live_games
+    from .live_game import live_game_classes
+
+    if not (getattr(get_experiment(), "realtime_games", None) or live_game_classes()):
+        return False
+    if _clock_throttle("live_games", _CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS):
+        from dallinger.realtime.store import running_sessions
+
+        try:
+            _running_live_games = bool(running_sessions())
+        except Exception:
+            _running_live_games = True
+            logger.warning(
+                "Could not read running game sessions from Redis.", exc_info=True
+            )
+    return _running_live_games
+
+
+def _is_clock_idle():
+    """Return True when the experiment has had no participant traffic past the idle threshold."""
+    label = "participant activity timestamp"
+    raw = _clock_redis_get(_PARTICIPANT_ACTIVITY_REDIS_KEY, label)
+    if raw is _REDIS_READ_ERROR:
+        return False
+    if raw is None:
+        # In-place --update skips on_launch(); seed NX so the app backs off after the threshold.
+        _clock_redis_set(
+            _PARTICIPANT_ACTIVITY_REDIS_KEY, str(time.time()), label, nx=True
+        )
+        return False
+    try:
+        last_activity = float(raw)
+    except ValueError:
+        logger.warning("Invalid participant activity timestamp in Redis: %r", raw)
+        return False
+    if (time.time() - last_activity) < _CLOCK_IDLE_THRESHOLD_SECONDS:
+        return False
+    return not _has_running_live_games()
+
+
+def _should_run_clock_poller(name, interval=0.0):
+    """Return whether poller *name* is due: every *interval* seconds, or every 30 s when idle."""
+    elapsed = _seconds_since(name)
+    if elapsed < interval or (
+        elapsed < _CLOCK_IDLE_POLL_INTERVAL_SECONDS and _is_clock_idle()
+    ):
+        return False
+    _clock_last[name] = time.monotonic()
+    return True
+
+
+def _open_fast_finalize_window():
+    """Run the finalize backstop every tick for a while, after a finalize re-check gave up."""
+    _clock_redis_set(
+        _FAST_FINALIZE_REDIS_KEY,
+        "1",
+        "fast finalize window",
+        ex=_FAST_FINALIZE_WINDOW_SECONDS,
+    )
+
+
+def _signal_clock_barrier_arrival():
+    """Let the clock discover the first committed arrival without waiting for a probe."""
+    if _clock_throttle("barrier_arrival", _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS):
+        # Only the clock needs to remember activation once it has seen the hint.
+        _clock_redis_set(
+            _BARRIER_WORK_REDIS_KEY,
+            "1",
+            "clock barrier activation",
+            ex=_BARRIER_ACTIVATION_TTL_SECONDS,
+        )
+
+
+def _has_used_clock_feature(feature_name, static_present, db_probe):
+    """Return True if *feature_name* is declared in the timeline or has been used at runtime.
+
+    Runtime use (for example a grouper inside a ``for_loop``) is found by
+    *db_probe*, run at most every 2 s (60 s while idle). Once found, the
+    feature stays enabled for the life of the clock process.
+    """
+    if static_present or feature_name in _clock_feature_enabled:
+        return True
+    interval = (
+        _CLOCK_FEATURE_IDLE_PROBE_INTERVAL_SECONDS
+        if _is_clock_idle()
+        else _CLOCK_FEATURE_PROBE_INTERVAL_SECONDS
+    )
+    if not _clock_throttle(f"probe:{feature_name}", interval) or not db_probe():
+        return False
+    _clock_feature_enabled.add(feature_name)
+    return True
+
+
+def _has_active_barrier_work():
+    """Return True if any working barrier waiter or active sync group exists."""
+    from .sync import ParticipantLinkBarrier
+
+    with transaction(commit=False):
+        has_waiter = (
+            db.session.query(ParticipantLinkBarrier.id)
+            .join(Participant, Participant.id == ParticipantLinkBarrier.participant_id)
+            .filter(
+                ~ParticipantLinkBarrier.released,
+                ~Participant.failed,
+                Participant.status == "working",
+            )
+            .first()
+            is not None
+        )
+        return has_waiter or _has_active_sync_groups()
+
+
+def _has_active_sync_groups():
+    """Return True if any active SyncGroup exists."""
+    from .sync import SyncGroup
+
+    with transaction(commit=False):
+        return db.session.query(SyncGroup.id).filter_by(active=True).first() is not None
+
+
+def _has_active_recording_uploads():
+    """Return True if any in-flight Recording upload or receipt file exists."""
+    from .media_upload import _upload_directory
+
+    directory = _upload_directory()
+    if directory.exists() and any(directory.glob("psynet-upload-*")):
+        return True
+    with transaction(commit=False):
+        return (
+            db.session.query(Recording.id)
+            .filter(
+                Recording.upload_status.in_(
+                    ("pending", "received", "queued", "processing")
+                )
+            )
+            .first()
+            is not None
+        )
+
+
+def _reset_clock_poller_state():
+    """Clear in-process clock poller and activity-throttle state (used in tests)."""
+    global _barriers_had_pending_work, _running_live_games
+    _barriers_had_pending_work = _running_live_games = False
+    _clock_last.clear()
+    _clock_feature_enabled.clear()
+
+
+def _should_poll_grow_networks(exp):
+    """Return True if *exp* needs periodic network growth polling."""
+    return (
+        not isinstance(exp, Experiment)
+        or type(exp).grow_networks is not Experiment.grow_networks
+        or exp.timeline.has_growable_trial_makers
+    )
+
+
+def _should_poll_barriers(exp):
+    """Return True if *exp* defines or has created any barriers or dissolving groups."""
+    if not isinstance(exp, Experiment) or exp.timeline.has_barriers:
+        return True
+    if "barriers" not in _clock_feature_enabled and (
+        _clock_redis_get(_BARRIER_WORK_REDIS_KEY, "clock barrier activation") == "1"
+    ):
+        _clock_feature_enabled.add("barriers")
+    return _has_used_clock_feature("barriers", False, _has_active_barrier_work)
+
+
+def _should_poll_sync_groups(exp):
+    """Return True if *exp* needs periodic sync-group maintenance polling."""
+    if (
+        not isinstance(exp, Experiment)
+        or type(exp).check_sync_groups is not Experiment.check_sync_groups
+    ):
+        return True
+    return _has_used_clock_feature(
+        "sync_groups", exp.timeline.has_sync_groups, _has_active_sync_groups
+    )
+
+
+def _should_poll_recording_uploads():
+    """Return True if any recording upload has been created or is pending."""
+    return _has_used_clock_feature("recordings", False, _has_active_recording_uploads)
 
 
 def json_serial(obj):
@@ -269,6 +709,19 @@ def _reject_overridden_fail_participant(cls):
         )
 
 
+class _RealtimeGames:
+    """The experiment's ``realtime_games``: the games it lists, then every
+    :class:`~psynet.live_game.LiveGame` with a ``name``. Worked out
+    each time it's read, so a game can be defined anywhere in
+    ``experiment.py``, before or after the experiment class."""
+
+    def __get__(self, instance, owner):
+        from .live_game import live_game_classes
+
+        listed = owner._listed_realtime_games
+        return list(dict.fromkeys([*listed, *live_game_classes()]))
+
+
 class ExperimentMeta(type):
     def __init__(cls, name, bases, dct):
         cls.assets = AssetRegistry(storage=cls.asset_storage)
@@ -277,6 +730,10 @@ class ExperimentMeta(type):
         # inadvertently altering the base class.
         cls.css = cls.css.copy()
         cls.css_links = cls.css_links.copy()
+
+        listed = dct.get("realtime_games", getattr(cls, "_listed_realtime_games", []))
+        cls._listed_realtime_games = list(listed)
+        cls.realtime_games = _RealtimeGames()
 
         if hasattr(cls, "test_create_bots"):
             raise RuntimeError(
@@ -315,6 +772,91 @@ def __init__(self, session=None):
 
         _reject_overridden_fail_participant(cls)
 
+        capabilities = validate_browser_capabilities(cls.browser_capabilities)
+        # Assigning inherited values here would hide capabilities that a later
+        # base class contributes to subclasses with multiple inheritance.
+        if "browser_capabilities" in dct:
+            cls.browser_capabilities = capabilities
+        _process_browser_capability_check(cls)
+
+
+def _browser_check_spec(cls):
+    """Return what determines the browser check that ``cls`` would insert."""
+    return (
+        validate_browser_capabilities(cls.browser_capabilities),
+        getattr(
+            cls.get_browser_capability_check,
+            "__func__",
+            cls.get_browser_capability_check,
+        ),
+    )
+
+
+def _process_browser_capability_check(cls):
+    """Give ``cls.timeline`` its browser check, once per Timeline object.
+
+    The first class to see a Timeline claims it and inserts its check, whether
+    the timeline was defined on the class, a mixin or a base class. Any later
+    class using the same Timeline must have the same effective
+    ``browser_capabilities`` and ``get_browser_capability_check``. The
+    placeholder timeline is never claimed, so that base classes can declare
+    capabilities for subclasses that define ``timeline``.
+    """
+    timeline = cls.timeline
+    if not isinstance(timeline, Timeline) or timeline is _PLACEHOLDER_TIMELINE:
+        return
+
+    owner = timeline.experiment_class
+    if owner is None:
+        _insert_browser_capability_check(cls)
+        timeline.experiment_class = cls
+    elif _browser_check_spec(cls) != _browser_check_spec(owner):
+        if issubclass(cls, owner):
+            raise ValueError(
+                f"{cls.__name__} inherits its timeline from {owner.__name__} but "
+                "has different browser_capabilities or "
+                "get_browser_capability_check, and the browser check is already "
+                f"inserted. Define timeline on {cls.__name__} as well."
+            )
+        raise ValueError(
+            f"{cls.__name__} uses the same Timeline object as {owner.__name__} "
+            "but has a different browser check. Give each experiment class its "
+            "own Timeline."
+        )
+
+
+def _insert_browser_capability_check(cls):
+    """Insert ``cls.get_browser_capability_check()`` at the start of ``cls.timeline``."""
+    check = cls.get_browser_capability_check()
+    if check is None and not cls.browser_capabilities:
+        return
+
+    from .prescreen import BrowserCapabilityCheck
+
+    has_manual_check = any(
+        isinstance(m, BrowserCapabilityCheck) for m in cls.timeline.module_list
+    )
+    if check is None:
+        if not has_manual_check:
+            logger.warning(
+                f"{cls.__name__} declares browser_capabilities, but "
+                "get_browser_capability_check returns None and the timeline "
+                "contains no BrowserCapabilityCheck, so participants are not "
+                "screened for them."
+            )
+        return
+    if has_manual_check:
+        raise ValueError(
+            f"{cls.__name__}'s timeline already contains a BrowserCapabilityCheck. "
+            "PsyNet inserts the module returned by get_browser_capability_check "
+            "(by default, a BrowserCapabilityCheck whenever browser_capabilities "
+            "is set) at the start of the timeline, so please remove "
+            "BrowserCapabilityCheck from your timeline. To customize the check, override "
+            "Experiment.get_browser_capability_check; to place it yourself, make "
+            "that method return None."
+        )
+    cls.timeline.insert_at_start(check)
+
 
 @register_table
 class Request(SQLBase, SQLMixin):
@@ -327,7 +869,9 @@ class Request(SQLBase, SQLMixin):
     vars = None
 
     id = Column(Integer, primary_key=True)
-    unique_id = Column(String, ForeignKey("participant.unique_id"))
+    # Not a foreign key: the value comes from the request's query string,
+    # which may name no participant.
+    unique_id = Column(String)
     duration = Column(Float)
     method = Column(String)
     endpoint = Column(String)
@@ -356,13 +900,29 @@ def _redacted_asset_request_path(path: str) -> str:
     return path
 
 
-def _send_file_then_delete_dir(path: str, cleanup_dir: str, mimetype: str):
-    """Return a Flask file response and delete ``cleanup_dir`` after it is sent.
+def _send_file_then_delete_dir(
+    path: str, cleanup_dir: str, mimetype: str, download_name: Optional[str] = None
+):
+    """Return a Flask download response and delete ``cleanup_dir`` after it is sent.
 
-    Cleanup is registered on the response with ``call_on_close`` so the file
-    remains on disk until Flask finishes streaming it.
+    The file is sent as an attachment, so browsers save it rather than display
+    it. Cleanup is registered on the response with ``call_on_close`` so the
+    file remains on disk until Flask finishes streaming it.
+
+    Parameters
+    ----------
+    path : str
+        File to send.
+    cleanup_dir : str
+        Directory to delete once the response is closed.
+    mimetype : str
+        Content type of the file.
+    download_name : str, optional
+        File name the browser saves; defaults to the base name of ``path``.
     """
-    response = send_file(path, mimetype=mimetype)
+    response = send_file(
+        path, mimetype=mimetype, as_attachment=True, download_name=download_name
+    )
     response.call_on_close(lambda: shutil.rmtree(cleanup_dir, ignore_errors=True))
     return response
 
@@ -422,6 +982,61 @@ def _deployment_label_slug(label):
     return re.sub(r"[\W_]+", "-", label.lower()).strip("-") or "experiment"
 
 
+_UNSAFE_HTTP_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _is_cross_site_request(req):
+    """Return whether the browser says ``req`` was sent by another site.
+
+    ``Sec-Fetch-Site`` is set by the browser and survives reverse proxies, so
+    it is checked first. Older browsers fall back to ``Origin`` or ``Referer``,
+    whose scheme and host are compared with the request's scheme and ``Host``
+    header. A header that is present but empty counts as cross-site.
+    Browsers send ``Origin`` with every cross-site POST, so requests with none
+    of these headers come from scripts such as the PsyNet CLI and bots, which
+    are allowed.
+    """
+    fetch_site = req.headers.get("Sec-Fetch-Site")
+    if fetch_site is not None:
+        return fetch_site not in ("same-origin", "none")
+    source = req.headers.get("Origin")
+    if source is None:
+        source = req.headers.get("Referer")
+    if source is None:
+        return False
+    source = urlsplit(source)
+    return (source.scheme, source.netloc) != (req.scheme, req.host)
+
+
+def _refuse_cross_site_dashboard_request():
+    """Refuse state-changing dashboard requests sent from another site.
+
+    This protects against cross-site request forgery (CSRF): another site
+    cannot make a logged-in researcher's browser fail nodes, pay bonuses or
+    archive deployments. It applies to dashboard routes and to every request
+    authenticated as the dashboard user, including Dallinger's routes.
+    """
+    from flask_login import current_user
+
+    if request.method not in _UNSAFE_HTTP_METHODS:
+        return None
+    if not _is_cross_site_request(request):
+        return None
+    if not (request.path.startswith("/dashboard") or current_user.is_authenticated):
+        return None
+    logger.warning(
+        "Refused cross-site %s request to %s (Origin: %s).",
+        request.method,
+        request.path,
+        request.headers.get("Origin"),
+    )
+    return error_response(
+        error_text="Cross-site requests to the dashboard are not allowed.",
+        status=403,
+        simple=True,
+    )
+
+
 def _is_replacement_gunicorn_worker(worker):
     """Return whether gunicorn spawned this worker after the initial boot.
 
@@ -429,6 +1044,24 @@ def _is_replacement_gunicorn_worker(worker):
     ``cfg.workers`` spawns are the initial boot.
     """
     return worker.age > worker.cfg.workers
+
+
+def _keep_json_key_order(state):
+    """Stop Flask's JSON responses and Jinja's ``tojson`` from sorting keys.
+
+    Sorting raises ``TypeError`` for a dictionary whose keys cannot be
+    compared, such as ``{12: "rock", "round": 1}``, which stored dictionaries
+    can now hold.
+    """
+    state.app.json.sort_keys = False
+    state.app.jinja_env.policies["json.dumps_kwargs"] = {"sort_keys": False}
+
+
+# Dallinger's server registers this blueprint on its Flask app for PsyNet's routes.
+dallinger.experiment.Experiment.experiment_routes.record_once(_keep_json_key_order)
+
+
+_PLACEHOLDER_TIMELINE = Timeline(InfoPage("Placeholder timeline", time_estimate=5))
 
 
 class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
@@ -504,6 +1137,13 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     big_base_payment : `bool`
         Set this to `True` if you REALLY want to set `base_payment` to a value > 20.
 
+    max_concurrent_participants : `int` or `None`
+        The maximum number of participants taking the study at once; newcomers
+        over the limit wait on the start page until there is space (see
+        :meth:`is_at_capacity`). Only supported with the ``generic`` and
+        ``hotair`` recruiters. ``0`` admits nobody new. Default: `None` (no
+        limit).
+
     There are also a few experiment variables that are set automatically and that should,
     in general, not be changed manually:
 
@@ -528,10 +1168,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
 
     In addition to the config variables in Dallinger, PsyNet adds the following:
-
-    min_browser_version : `str`
-        The minimum version of Chrome a participant needs to take a study.
-        Default: `105.0`.
 
     wage_per_hour : `float`
         The payment in currency the participant gets per hour. Default: `9.0`.
@@ -609,9 +1245,15 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         Default: ``'[]'``.
 
     force_google_chrome : ``bool``
-        Forces the user to use the Google Chrome browser. If another browser is used, it will give detailed instructions
-        on how to install Google Chrome.
-        Default: ``True``.
+        *Deprecated.* Forces the user to use a Chromium-based browser (Chrome, Edge, Brave,
+        Opera). If another browser is used, participants see instructions to install Chrome.
+        Default: ``False``.
+
+        Note: when used with Lucid recruitment, the Lucid qualification (QuestionID 1035)
+        gates on the Chrome brand only, so Edge/Brave/Opera participants are excluded at
+        the recruitment stage even though PsyNet would admit them. This mismatch cannot be
+        resolved until Lucid exposes Chromium-based precodes. Prefer ``browser_capabilities``
+        for feature requirements; leave this unset to admit all modern browsers.
 
     leave_comments_on_every_page : ``bool``
         Allows the user to leave comments on every page.
@@ -640,6 +1282,39 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         ``Experiment.config`` if finish-time snapshots are too costly. See
         :doc:`/deploy/local`.
 
+    debug_ssh_app : ``bool``
+        Marks an SSH app as one that ``psynet debug ssh`` (or ``psynet
+        performance-test ssh``) deployed, which sets it. When ``psynet
+        destroy ssh`` cannot check such an app for pending async jobs, it
+        destroys the app instead of refusing. When the check runs, pending
+        jobs are handled as for any other app. Don't set it yourself.
+        Default: ``False``.
+
+    performance_test_app : ``bool``
+        Marks an SSH app as one that ``psynet performance-test ssh`` may load,
+        reset and pre-fill, which means that its data is disposable.
+        ``performance-test ssh`` sets it when it deploys an app for its tests,
+        and refuses to run on apps without it. Setting it yourself declares
+        that the app's data may be deleted.
+        Default: ``False``.
+
+    performance_test_local_packages : ``str``
+        The packages, ``psynet`` and/or ``dallinger`` separated by commas, that
+        ``psynet performance-test ssh`` built into the app's image from local
+        checkouts (``--use-local-psynet``, ``--use-local-dallinger``). It sets
+        this when it deploys the app, and later updates of the app build them
+        in again. Don't set it yourself.
+        Default: unset.
+
+    realtime_games : ``list``
+        The game types of the experiment's live games (see
+        :mod:`psynet.live_game`). PsyNet adds every
+        :class:`~psynet.live_game.LiveGame` with a ``name``, whichever
+        module defines it, so list only other game types the experiment
+        plays.
+        Default: ``[]``.
+
+
     Parameters
     ----------
 
@@ -654,13 +1329,26 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     initial_recruitment_size = INITIAL_RECRUITMENT_SIZE
     logos = []
     max_allowed_base_payment = 30
+    browser_capabilities: frozenset = frozenset()
+    """Browser features the experiment requires, such as ``{"microphone"}``.
 
-    timeline = Timeline(InfoPage("Placeholder timeline", time_estimate=5))
+    PsyNet screens participants for these at the start of the timeline; see
+    :meth:`get_browser_capability_check` and :doc:`/reference/configuration`.
+    """
+
+    timeline = _PLACEHOLDER_TIMELINE
 
     asset_storage = LocalStorage()
     artifact_storage = LocalArtifactStorage()
     css = []
     css_links = []
+
+    pseudonym_scheme = PseudonymScheme()
+    """How participants are named to each other in groups and chat rooms.
+
+    See :class:`~psynet.pseudonym.PseudonymScheme` and
+    :doc:`/code/multiplayer/pseudonyms`.
+    """
 
     variables = {}
 
@@ -721,7 +1409,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 "in your Experiment class. For example, you might write: label = 'GSP experiment with faces'"
             )
 
-        self.database_checks = []
+        self.database_checks = [
+            DatabaseCheck("async_job_timeouts", AsyncJob.check_timeouts)
+        ]
         self.participant_fail_routines = []
         self.recruitment_criteria = []
         self._websocket_message_handlers = {}
@@ -748,9 +1438,16 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         self.process_timeline()
 
-    @cached_property
+    @property
     def authenticated_session(self):
-        return get_authenticated_session(self.base_url)
+        """Return a dashboard-authenticated session for the current thread.
+
+        ``requests.Session`` is not thread-safe, so each thread keeps its own
+        session. The process logs in once per server and every thread's
+        session reuses that login's cookies, so bots running in threads don't
+        each log in.
+        """
+        return _thread_dashboard_session(self.base_url)
 
     @classmethod
     def get_index_html(cls):
@@ -789,6 +1486,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "dashboard.dashboard_mturk",
             "dashboard.dashboard_lucid",
             "dashboard.dashboard_lifecycle",
+            # The deployment monitor finds no deployments on docker-ssh servers;
+            # its page is still served at /dashboard/deployments.
+            "dashboard.dashboard_deployments",
         ]
         if not (is_local_deployment or is_ssh_deployment):
             optional_tabs.remove(
@@ -838,6 +1538,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "dashboard.dashboard_monitoring",
             "dashboard.dashboard_timeline",
             "dashboard.dashboard_resources",
+            "dashboard.dashboard_recordings",
             "dashboard.dashboard_sync_groups",
             "dashboard.dashboard_participants",
             "dashboard.dashboard_logger",
@@ -860,7 +1561,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             return tab_list + [group]
 
         new_tab_list = [route2tab["dashboard.dashboard_index"]]
-        new_tab_list += [route2tab["dashboard.dashboard_deployments"]]
         new_tab_list = insert_group(new_tab_list, "Server", server_children)
         new_tab_list = insert_group(new_tab_list, "Recruiter", recruiter_children)
         new_tab_list = insert_group(new_tab_list, "Monitor", monitor_children)
@@ -987,6 +1687,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         if not deployment_info.read("redeploying_from_archive"):
             self.on_first_launch()
         self.on_every_launch()
+        if deployment_info.read("redeploying_from_archive"):
+            self._adjust_initial_recruitment_size_for_archive()
 
         if self._websocket_message_handlers:
             from dallinger.experiment_server import sockets
@@ -996,10 +1698,33 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         db.session.commit()
         redis_vars.set("launch_finished", True)
+        _record_participant_activity(force=True)
         self.notifier.on_launch()
 
         # This log message is used by the testing logic to identify when the experiment has been launched
         logger.info("Experiment launch complete!")
+
+    def log(self, text, key="?????", force=False):
+        """Log ``text`` at INFO on the ``psynet`` logger, after ``key``.
+
+        Replaces Dallinger's version, which prints to stdout, so that messages
+        such as recruiter notifications get the server's log format and level.
+
+        Parameters
+        ----------
+        text : str
+            The message.
+        key : str
+            A short tag shown before the message. Tags without letters or
+            digits, such as Dallinger's ``-----`` and ``?????``, are left out.
+        force : bool
+            Log even if ``self.verbose`` is false.
+        """
+        if force or self.verbose:
+            if any(c.isalnum() for c in key):
+                logger.info("%s %s", key, text)
+            else:
+                logger.info("%s", text)
 
     @classproperty
     def creation_time(cls):  # noqa
@@ -1060,20 +1785,37 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             self.var.local_experiment_path = info.get("local_experiment_path")
         self.var.git_commit_sha = info.get("git_commit_sha")
         self.var.git_dirty = info.get("git_dirty")
+        self.var.git_dirty_paths = info.get("git_dirty_paths")
         return local_deployment_id
+
+    @property
+    def protected_routes(self):
+        """Dallinger routes PsyNet always protects, plus any the config adds."""
+        return [*_protected_routes, *super().protected_routes]
 
     @staticmethod
     def before_request():
         flask_app_globals.request_start_time = time.monotonic()
+        if _is_participant_activity_path(request.path):
+            _record_participant_activity()
+        return (
+            _refuse_cross_site_dashboard_request() or refuse_new_participant_if_full()
+        )
 
     @staticmethod
     def after_request(request, response):
-        diff = time.monotonic() - flask_app_globals.request_start_time
+        # Participant URLs carry ?unique_id=, which must not reach other origins
+        # through Referer. Embeds such as YouTube still need the bare origin.
+        response.headers.setdefault(
+            "Referrer-Policy", "strict-origin-when-cross-origin"
+        )
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        start_time = getattr(flask_app_globals, "request_start_time", None)
         response = apply_versioned_static_cache_headers(response)
         relevant_endpoints = [
             "/ad",
             "/consent",
-            "/on-demand-asset",
             "/response",
             "/start",
             "/timeline",
@@ -1098,8 +1840,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         params = dict(request.args)
         request_obj = Request(
-            unique_id=params.get("unique_id", None),
-            duration=diff,
+            unique_id=params.get("unique_id"),
+            duration=None if start_time is None else time.monotonic() - start_time,
             method=request.method,
             endpoint=endpoint,
             params=params,
@@ -1158,7 +1900,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @staticmethod
     def notify_recruiter_status_change(current_recruitment_status):
-        if current_recruitment_status is not None:
+        # The status is empty when no study or survey was opened.
+        if current_recruitment_status:
             old_recruitment_status = redis_vars.get("recruitment_study_status", None)
             if old_recruitment_status != current_recruitment_status:
                 redis_vars.set("recruitment_study_status", current_recruitment_status)
@@ -1233,11 +1976,17 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         for resource_type, pct in resources.items():
             if pct > resource_danger_pct:
                 cls.notifier.resource_usage_notification(
-                    resource_type, mute_same_warning_for_n_hours, level="danger"
+                    resource_type,
+                    mute_same_warning_for_n_hours,
+                    level="danger",
+                    usage_pct=pct,
                 )
             elif pct > resource_warning_pct:
                 cls.notifier.resource_usage_notification(
-                    resource_type, mute_same_warning_for_n_hours, level="warning"
+                    resource_type,
+                    mute_same_warning_for_n_hours,
+                    level="warning",
+                    usage_pct=pct,
                 )
 
         minimal_disk_space_warning_gb = config.get("minimal_disk_space_warning_gb")
@@ -1322,7 +2071,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         logs_url = None
         if is_ssh_deployment:
-            logs_url = "https://logs." + deployment_information.get("server")
+            logs_url = recorded_dozzle_url(deployment_information)
 
         def unpack_export(deployment_id):
             exp = get_experiment()
@@ -1734,14 +2483,16 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @staticmethod
     def request_contains_valid_dashboard_credentials(request):
-        params = dict(request.args)
-        username = params.get("dashboard_user", None)
-        password = params.get("dashboard_password", None)
         config = get_config()
-        return (
-            config.get("dashboard_user") == username
-            and config.get("dashboard_password") == password
-        )
+
+        def matches(key):
+            expected = config.get(key, None)
+            supplied = request.args.get(key)
+            return bool(expected) and hmac.compare_digest(
+                (supplied or "").encode(), str(expected).encode()
+            )
+
+        return matches("dashboard_user") and matches("dashboard_password")
 
     @experiment_route("/health", methods=["GET"])
     @nocache
@@ -1877,16 +2628,17 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         if self.test_mode == "serial" or self.test_n_bots == 1:
             self._test_experiment_serial()
         elif self.test_mode == "parallel":
-            run_parallel_test(
+            _run_parallel_test(
                 n_bots=self.test_n_bots,
                 time_factor=self.test_time_factor,
                 stagger_interval_s=self.test_parallel_stagger_interval_s,
-                check_bots=self.test_check_bots,
+                check_bots=self._check_bots,
             )
         else:
             raise ValueError(f"Invalid test mode: {self.test_mode}")
 
         self._report_request_statistics()
+        self._report_async_job_cpu_time()
 
     def _check_static_spa_contracts(self):
         """Fail fast on static timeline pages that are not SPA-compatible.
@@ -1899,10 +2651,25 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         config = get_config()
         inplace = config.get("inplace_timeline_transitions")
-        for elt in self.timeline.all_elts:
-            if not isinstance(elt, Page):
-                continue
-            elt._check_spa_template_contract(inplace_timeline_transitions=inplace)
+        pages = [elt for elt in self.timeline.all_elts if isinstance(elt, Page)]
+        for page in pages:
+            page._check_spa_template_contract(inplace_timeline_transitions=inplace)
+        self._check_background_recording_pages()
+
+    def _check_background_recording_pages(self):
+        """Check static background-recording pages before launch.
+
+        Runs in the pre-launch checks of ``psynet debug`` and deployments, and
+        in bot tests. Pages generated by a ``PageMaker`` are checked when
+        rendered.
+        """
+        from .background_recording import _check_consent_order, _check_environment
+        from .timeline import Page
+
+        pages = [elt for elt in self.timeline.all_elts if isinstance(elt, Page)]
+        for page in pages:
+            _check_environment(page, self)
+        _check_consent_order(pages, self)
 
     # This is how many seconds to wait between invoking parallel bots
     test_parallel_stagger_interval_s = 0.1
@@ -1940,6 +2707,59 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "total_requests": total_requests,
         }
 
+    def _report_async_job_cpu_time(self):
+        """Log the CPU and wall time of the async jobs that ran.
+
+        Rows are grouped by where the jobs ran, label, priority and ``cpu_heavy``
+        declaration.
+        """
+        from .async_job import _format_cpu_time_summary
+
+        response = self.authenticated_session.get(self.base_url + "/async_job_cpu_time")
+        response.raise_for_status()
+        logger.info(_format_cpu_time_summary(response.json()))
+
+    @experiment_route("/async_job_cpu_time", methods=["GET"])
+    @classmethod
+    @login_required
+    @with_transaction
+    def async_job_cpu_time(cls):
+        from .async_job import _get_cpu_time_summary
+
+        return _get_cpu_time_summary()
+
+    def reason_to_stay_awake(self):
+        """Keep a docker-ssh app awake while jobs are pending or trials can finalize.
+
+        Idle hibernation stops the clock, workers and web process, so pending
+        :class:`~psynet.async_job.WorkerAsyncJob` and
+        :class:`~psynet.async_job.LocalAsyncJob` jobs and trials waiting for
+        the finalization backstop would not finish.
+
+        Returns
+        -------
+        str or None
+            A short reason for the deploy logs, or ``None`` to allow sleep.
+        """
+        parent = getattr(super(), "reason_to_stay_awake", None)
+        reason = parent() if parent else None
+        if reason:
+            return reason
+        from .async_job import _describe_pending_jobs, _get_pending_job_summary
+
+        summary = _get_pending_job_summary()
+        if summary["total"]:
+            return _describe_pending_jobs(summary, precise=False)
+
+        # Match the backstop's candidates without locking rows. An unowned
+        # trial cannot be finalized by the backstop.
+        ready = Trial.ready_to_finalize_id_select().where(
+            Trial.participant_id.is_not(None)
+        )
+        if db.session.query(ready.exists()).scalar():
+            return "trials are ready to finalize"
+        return None
+
     def _test_experiment_serial(self):
         logger.info(f"Testing experiment with {self.test_n_bots} serial bot(s)...")
 
@@ -1950,12 +2770,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         # rather than the BotDriver instances.
         with transaction():
             bots = Bot.query.all()
-            self.test_check_bots(bots)
+            self._check_bots(bots)
 
     def test_serial_run_bots(self, bots: List[BotDriver]):
         """
-        Defines the logic for testing the experiment in a serial process
-        (i.e. not running bots in parallel processes).
+        Defines the logic for testing the experiment serially
+        (i.e. not running bots in parallel).
         This is useful for testing specific experiment logic,
         but less useful for load-testing.
 
@@ -1985,12 +2805,32 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         bot.take_experiment(render_pages, time_factor)
 
+    def _check_bots(self, bots: List[Bot]):
+        """Run the experiment's bot checks, then PsyNet's own, which can't be overridden."""
+        self.test_check_bots(bots)
+        for trial_maker in self.timeline.trial_makers.values():
+            if getattr(trial_maker, "prepare_trials_in_advance", False):
+                for bot in bots:
+                    trial_maker._check_trials_shown_in_advance(bot)
+
     def test_check_bots(self, bots: List[Bot]):
         for b in bots:
             self.test_check_bot(b)
 
     def test_check_bot(self, bot: Bot, **kwargs):
-        assert not bot.failed
+        """Check one bot at the end of the test.
+
+        By default, the bot must not have failed, unless it dropped out with
+        :meth:`~psynet.participant.ParticipantDriver.drop_out` or the test
+        called :meth:`~psynet.participant.ParticipantDriver.allow_failure`
+        for it, for example for group members failed because a partner
+        dropped out. Override this for other checks.
+        """
+        assert (
+            not bot.failed
+            or bot.status == "returned"
+            or bot.unique_id in _unique_ids_allowed_to_fail
+        ), f"Bot {bot.id} failed (failure tags: {bot.failure_tags})."
 
     @classmethod
     def error_page(
@@ -2168,12 +3008,16 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @scheduled_task("interval", seconds=2, max_instances=1)
     @log_time_taken
     @staticmethod
-    @with_transaction
     def _grow_networks():
         if not is_experiment_launched():
             return
         exp = get_experiment()
-        exp.grow_networks()
+        if not _should_poll_grow_networks(exp):
+            return
+        if not _should_run_clock_poller("grow_networks"):
+            return
+        with transaction():
+            exp.grow_networks()
 
     @staticmethod
     def _fail_grown_network(network):
@@ -2186,7 +3030,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @staticmethod
     def grow_networks():
-        from psynet.trial.chain import ChainTrialMaker
+        from psynet.timeline import _is_growable_trial_maker
 
         # The poller is the authoritative growth backstop for both across- and
         # within-chain networks. Within-chain trial finalization still attempts
@@ -2198,7 +3042,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         networks = []
         exp = get_experiment()
         for trial_maker in exp.timeline.trial_makers.values():
-            if isinstance(trial_maker, ChainTrialMaker):
+            if _is_growable_trial_maker(trial_maker):
                 networks.extend(trial_maker.get_networks_ready_to_grow())
 
         if len(networks) > 0:
@@ -2216,26 +3060,60 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
             logger.info("Finished growing networks.")
 
+    @scheduled_task("interval", seconds=2, max_instances=1)
+    @staticmethod
+    def _check_recording_uploads():
+        """Resolve received and missing recordings without relying on the browser."""
+        if not is_experiment_launched():
+            return
+        if not _should_poll_recording_uploads():
+            return
+        if not _should_run_clock_poller("check_recording_uploads"):
+            return
+        from .media_upload import _expire_recordings, _queue_received_recordings
+
+        _expire_recordings()
+        _queue_received_recordings()
+
     @scheduled_task("interval", seconds=0.5, max_instances=1)
     @log_time_taken
     @staticmethod
-    @with_transaction
     def _finalize_pending_trials():
         if not is_experiment_launched():
             return
         # Event-driven finalize checks remain the fast path. This poller only
-        # recovers trials that became ready without those callbacks running.
-        Trial.finalize_pending_trials()
+        # recovers trials that became ready without those callbacks running:
+        # every 5 s, or every tick while a re-check that gave up has opened
+        # the fast window.
+        fast = _clock_redis_get(_FAST_FINALIZE_REDIS_KEY, "fast finalize window")
+        if fast is None and not _should_run_clock_poller(
+            "finalize_pending_trials", _FINALIZE_BACKSTOP_INTERVAL_SECONDS
+        ):
+            return
+        with transaction():
+            Trial.finalize_pending_trials()
 
     @scheduled_task("interval", seconds=0.5, max_instances=1)
     @log_time_taken
     @staticmethod
     def _check_barriers():
+        global _barriers_had_pending_work
         if not is_experiment_launched():
+            return
+        exp = get_experiment()
+        was_enabled = "barriers" in _clock_feature_enabled
+        if not _should_poll_barriers(exp):
+            return
+        newly_activated = not was_enabled and "barriers" in _clock_feature_enabled
+        if (
+            not _barriers_had_pending_work
+            and not newly_activated
+            and not _should_run_clock_poller("check_barriers")
+        ):
             return
         from .sync import check_barriers
 
-        check_barriers()
+        _barriers_had_pending_work = bool(check_barriers())
 
     @scheduled_task("interval", seconds=2.5, max_instances=1)
     @log_time_taken
@@ -2243,7 +3121,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     def _check_sync_groups():
         if not is_experiment_launched():
             return
-        get_experiment().check_sync_groups()
+        exp = get_experiment()
+        if not _should_poll_sync_groups(exp):
+            return
+        if not _should_run_clock_poller("check_sync_groups"):
+            return
+        exp.check_sync_groups()
 
     @staticmethod
     def check_sync_groups():
@@ -2398,7 +3281,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "check_dallinger_version": False,
             "clock_on": True,
             "color_mode": "light",
+            # Recording analyses run there; see WorkerAsyncJob's cpu_heavy.
+            "cpu_processes_per_worker": 1,
             "currency": "$",
+            # Not Dallinger's /tmp/dallinger_develop: Flask's reloader watches
+            # every .py file in the development folder's parent.
+            "dallinger_develop_directory": f"{DEFAULT_DEVELOP_PARENT}/dallinger_develop",
             "default_translator": "chat_gpt",
             "disable_browser_autotranslate": True,
             "disable_when_duration_exceeded": False,
@@ -2407,27 +3295,21 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "docker_volumes": "${HOME}/psynet-data/assets:/psynet-data/assets",
             "duration": 100000000.0,
             "experimenter_name": cls.get_username(),
-            "force_google_chrome": True,
+            "force_google_chrome": False,
             "notifier": "logger",
             "leave_comments_on_every_page": False,
             "force_incognito_mode": False,
-            "openai_default_model": "gpt-4o",
-            "openai_default_temperature": 0,
+            "openai_default_model": "gpt-6-luna",
             "host": "0.0.0.0",
             "initial_recruitment_size": INITIAL_RECRUITMENT_SIZE,
             "label": cls.get_experiment_folder_name(),
-            "lock_table_when_creating_participant": False,
             "loglevel": 1,
             "loglevel_worker": 1,
             "min_reward_for_paid_early_exit": 0.20,
-            # Chrome 105 is the first release with CSS :has(), which the default
-            # participant theme uses for selected-option styling.
-            "min_browser_version": "105.0",
             "prolific_is_custom_screening": False,
             "prolific_enable_return_for_bonus": True,
             "prolific_pay_unsuccessful": True,
             "prolific_unsuccessful_topup": True,
-            "protected_routes": json.dumps(_protected_routes),
             "show_early_exit_button": False,
             "show_footer": True,
             "show_progress_bar": True,
@@ -2439,6 +3321,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "needs_internet_access": True,
             "snapshot_on_participant_finish": True,
             "check_participant_opened_devtools": False,
+            "performance_test_app": False,
+            "debug_ssh_app": False,
             "supported_locales": "[]",
             "wage_per_hour": 9.0,
             "window_height": 768,
@@ -2481,7 +3365,15 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 # We should probably update this behavior in the future.
                 value = serialize(value)
 
-            expected_type = config_types[key]
+            expected_type = config_types.get(key)
+            if expected_type is None:
+                message = f"{key} is not a valid configuration key."
+                if key in cls.config:
+                    message += (
+                        f" Remove it from {cls.__name__}.config, or use its new "
+                        "name if it was renamed."
+                    )
+                raise KeyError(message)
             value = expected_type(value)
 
             config[key] = value
@@ -2499,6 +3391,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "hard_max_experiment_payment": 1100.0,
             "soft_max_experiment_payment": 1000.0,
             "max_participant_payment": 25.0,
+            "max_concurrent_participants": None,
         }
 
     @experiment_route("/api/<endpoint>", methods=["GET", "POST"])
@@ -2521,8 +3414,11 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             return error_response(
                 error_text=f"Unsupported request method {request.method}", simple=True
             )
-        function = EXPOSED_FUNCTIONS[endpoint]
-        return function(**data)
+        result = EXPOSED_FUNCTIONS[endpoint](**data)
+        if isinstance(result, str):
+            # As text/html, a string that echoes its arguments would be reflected XSS.
+            return make_response(result, {"Content-Type": "text/plain; charset=utf-8"})
+        return result
 
     @property
     def psynet_logo(self):
@@ -2603,6 +3499,25 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                     elt.handle_message
                 )
 
+    def send(self, raw_message):
+        """Relay ``/chat`` WebSocket frames and record participant activity."""
+        if isinstance(raw_message, str) and ":" in raw_message:
+            _, message_string = raw_message.split(":", 1)
+            try:
+                payload = json.loads(message_string)
+            except Exception:
+                payload = None
+            if isinstance(payload, dict) and (
+                payload.get("sender")
+                or payload.get("participant_id")
+                or (
+                    isinstance(payload.get("client"), dict)
+                    and payload["client"].get("participant_id")
+                )
+            ):
+                _record_participant_activity()
+        return super().send(raw_message)
+
     def receive_message(
         self, message, channel_name=None, participant=None, node=None, receive_time=None
     ):
@@ -2614,11 +3529,119 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         name, so each Elt only receives messages from its own channel.
         """
         for handler in self._websocket_message_handlers.get(channel_name, []):
+            if handler.__self__.requires_checked_connection:
+                logger.warning(
+                    "Ignored a message on WebSocket channel %s that did not come "
+                    "through /experiment-socket.",
+                    channel_name,
+                )
+                continue
             handler(
                 message,
                 channel_name=channel_name,
                 participant=participant,
                 node=node,
+                receive_time=receive_time,
+                experiment=self,
+            )
+
+    def publish_to_participants(self, payload, participant_ids, scope=None):
+        """Send a payload to specific participants' WebSocket connections.
+
+        Behaves like Dallinger's
+        :meth:`~dallinger.experiment.Experiment.publish_to_participants`, but
+        refuses payloads whose ``type`` is one that PsyNet's own pages trust,
+        such as ``"timeline_hold_wake"``. Wrap forwarded participant content
+        in a message with your own fixed ``type`` instead of forwarding a
+        participant's payload unchanged.
+
+        Parameters
+        ----------
+        payload : object
+            The JSON-serializable message to deliver.
+        participant_ids : list of int or str, or int or str
+            The participants to deliver to.
+        scope : str or None
+            Deliver only to connections that supplied this scope.
+
+        Raises
+        ------
+        ValueError
+            If ``payload`` is a dict whose ``type`` is reserved by PsyNet.
+        """
+        from .timeline_hold import RESERVED_DIRECT_MESSAGE_TYPES
+
+        message_type = payload.get("type") if isinstance(payload, dict) else None
+        if isinstance(message_type, str) and (
+            message_type in RESERVED_DIRECT_MESSAGE_TYPES
+        ):
+            raise ValueError(
+                f"Message type {message_type!r} is reserved for PsyNet's own "
+                "directed messages."
+            )
+        super().publish_to_participants(payload, participant_ids, scope=scope)
+
+    def accept_websocket_connection(self, participant_id, scope):
+        """Accept a websocket connection only from one of the participant's own pages.
+
+        PsyNet's pages send :attr:`~psynet.participant.Participant.websocket_scope`
+        as the connection's scope. A live game's page adds a ``.``
+        and a name for its connection, of up to 64 letters, digits and
+        dots, since Dallinger's real-time engine tells a player's open pages
+        apart by their scope. PsyNet's own messages to a participant go to
+        the connections whose scope is the token alone.
+        """
+        participant = Participant.query.get(int(participant_id))
+        if participant is None or not isinstance(scope, str):
+            return False
+        token, dot, name = scope.partition(".")
+        if dot and not re.fullmatch(r"[A-Za-z0-9.]{1,64}", name):
+            return False
+        accepted = hmac.compare_digest(
+            token.encode(), participant.websocket_scope.encode()
+        )
+        if accepted:
+            _record_participant_activity()
+        return accepted
+
+    def handle_websocket_message(
+        self,
+        message,
+        *,
+        channel_name,
+        participant_id=None,
+        scope=None,
+        receive_time=None,
+    ):
+        """Pass ``/experiment-socket`` messages to the channel's ``WebSocketElt`` handlers.
+
+        Handlers with ``requires_checked_connection`` run here, on the web
+        process holding the socket, with the participant the connection was
+        checked for. If a channel has any such handler, its other handlers
+        don't receive ``/experiment-socket`` messages. Messages on other
+        channels go to ``receive_message`` as Dallinger's default does.
+        """
+        _record_participant_activity()
+        handlers = [
+            handler
+            for handler in self._websocket_message_handlers.get(channel_name, [])
+            if handler.__self__.requires_checked_connection
+        ]
+        if not handlers:
+            return super().handle_websocket_message(
+                message,
+                channel_name=channel_name,
+                participant_id=participant_id,
+                scope=scope,
+                receive_time=receive_time,
+            )
+        participant = Participant.query.get(int(participant_id))
+        for handler in handlers:
+            handler(
+                message,
+                channel_name=channel_name,
+                participant=participant,
+                node=None,
                 receive_time=receive_time,
                 experiment=self,
             )
@@ -2729,6 +3752,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         config = get_config()
 
         cls.check_recruiter_support(config)
+        cls.check_max_concurrent_participants_support(config)
 
         if not config.get("clock_on"):
             # We force the clock to be on because it's necessary for the check_networks functionality.
@@ -2762,6 +3786,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         cls.check_stale_ad_page_override()
         cls.check_unused_dallinger_quality_checks()
         cls.check_stale_bonus_override()
+        cls.check_live_games()
         PsyNetProlificRecruiterMixin.check_screen_out_config(config)
 
         parser = configparser.ConfigParser()
@@ -2779,6 +3804,124 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 )
 
         cls._warn_about_overridden_experiment_config(config)
+
+        if config.get("force_google_chrome"):
+            logger.warning(
+                "force_google_chrome is deprecated and will be removed in a future release. "
+                "It still works, but consider migrating: use browser_capabilities for "
+                "feature-specific requirements (e.g. microphone, screen_capture), or leave "
+                "force_google_chrome unset to admit all modern browsers that support CSS :has()."
+            )
+
+    @classmethod
+    def get_browser_capability_check(cls):
+        """Return the module that screens participants' browsers.
+
+        PsyNet inserts the returned module at the very start of the timeline,
+        before any consent pages, when the experiment class is defined. The
+        default checks
+        :attr:`browser_capabilities` and returns ``None`` (no check) if that set
+        is empty. Override this method to customize the check, or return
+        ``None`` to place :class:`~psynet.prescreen.BrowserCapabilityCheck`
+        in the timeline yourself.
+
+        The insertion happens once per timeline, on the first experiment class
+        that uses it, even if the timeline comes from a mixin. A subclass whose
+        effective :attr:`browser_capabilities` or method differs from its
+        parent's, for example through a second base class, must therefore
+        define its own ``timeline``.
+
+        Returns
+        -------
+        Module or None
+            The browser-check module, or ``None`` to skip automatic insertion.
+        """
+        if not cls.browser_capabilities:
+            return None
+        from .prescreen import BrowserCapabilityCheck
+
+        return BrowserCapabilityCheck(capabilities=cls.browser_capabilities)
+
+    @classmethod
+    def check_max_concurrent_participants_support(cls, config):
+        """Reject participant limits for recruiters that send paid participants.
+
+        Raises
+        ------
+        ValueError
+            If the class sets an invalid ``max_concurrent_participants``.
+        RuntimeError
+            If the recruiter named in the configuration (ignoring the
+            debug-mode stand-in) is missing, unknown or doesn't support
+            participant limits.
+        """
+        limit = cls.variables.get("max_concurrent_participants")
+        if not is_valid_participant_limit(limit):
+            raise ValueError(
+                "max_concurrent_participants must be a whole number of at least 0, "
+                f"or None for no limit, not {limit!r}."
+            )
+        limits_participants = (
+            limit is not None or cls.is_at_capacity is not Experiment.is_at_capacity
+        )
+        if not limits_participants:
+            return
+        # The named recruiter, not the debug-mode stand-in, decides: deploy
+        # commands run this check while the config is still in debug mode.
+        if not recruiter_supports_participant_limits(named_recruiter_class(config)):
+            recruiter = config.get("recruiter", None)
+            if not recruiter:
+                raise RuntimeError(
+                    "max_concurrent_participants and is_at_capacity need a named "
+                    "recruiter that supports them: set recruiter = generic (or "
+                    "hotair) in config.txt or Experiment.config."
+                )
+            raise RuntimeError(
+                f"The {recruiter!r} recruiter doesn't support "
+                "max_concurrent_participants or is_at_capacity: only generic and "
+                "hotair do, because other recruiters send participants who have "
+                "accepted a place and should not be kept waiting. Remove "
+                "max_concurrent_participants from Experiment.variables (or set it "
+                "to None) and remove any is_at_capacity override. With Prolific, "
+                "limit simultaneous participants through initial_recruitment_size "
+                "instead."
+            )
+
+    def is_at_capacity(self):
+        """Return whether the study is too busy to admit a newcomer right now.
+
+        While this returns ``True``, newcomers wait on the start page, which
+        tells them that many people are taking part and retries every 20 to
+        40 seconds. It is called before each new participant is created,
+        including those retries, so keep it cheap; after it returns ``True``,
+        each web process skips it for 2 seconds. Returning participants are
+        never refused. Use it only for load: the waiting message and retries
+        don't suit closing the study (for example outside certain hours).
+
+        By default, the study is at capacity once the experiment variable
+        ``max_concurrent_participants`` participants are active (see
+        :func:`psynet.capacity.count_active_participants`). Because it is an
+        experiment variable, the limit can change while the study runs, for
+        example ``experiment.var.max_concurrent_participants = 80``. Override
+        this method to measure load differently, for example to count
+        participants as active for 30 minutes after their last page::
+
+            from psynet.capacity import count_active_participants
+
+            def is_at_capacity(self):
+                limit = self.var.max_concurrent_participants
+                return limit is not None and count_active_participants(1800) >= limit
+
+        Only supported with the ``generic`` and ``hotair`` recruiters.
+
+        Returns
+        -------
+        bool
+        """
+        limit = usable_participant_limit(
+            self.var.get("max_concurrent_participants", None)
+        )
+        return limit is not None and count_active_participants() >= limit
 
     @staticmethod
     def check_recruiter_support(config):
@@ -2924,6 +4067,41 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             )
 
     @classmethod
+    def check_live_games(cls):
+        """Fail fast on mistakes in the experiment's live games: two
+        :class:`~psynet.live_game.PlayLiveGame` steps in the timeline with
+        one id, which would share a wait, and bots that ``psynet test``
+        would run one at a time, so that a group's bots never meet."""
+        from .live_game import live_game_classes
+        from .live_game.play import _LiveGameBarrier
+
+        # Each barrier, by identity: the timeline's elements link back to the
+        # barrier they were resolved from.
+        barriers = {}
+        for elt in cls.timeline.all_elts:
+            barrier = (getattr(elt, "links", None) or {}).get("barrier")
+            if isinstance(barrier, _LiveGameBarrier):
+                barriers[id(barrier)] = barrier
+        ids = [barrier.id for barrier in barriers.values()]
+        repeated = sorted({id_ for id_ in ids if ids.count(id_) > 1})
+        if repeated:
+            raise RuntimeError(
+                f"The timeline has more than one PlayLiveGame with the id "
+                f"{repeated[0]!r}, so they would share one wait. Give each an "
+                f"id_ of its own, such as id_={repeated[0] + '_main'!r}."
+            )
+        serial = cls.test_mode != "parallel" and not cls._subclass_overridden_names(
+            "test_serial_run_bots"
+        )
+        if live_game_classes() and cls.test_n_bots > 1 and serial:
+            raise RuntimeError(
+                "The experiment plays live games, whose bots have to play "
+                "together, but psynet test runs its bots one at a time. Set "
+                'test_mode = "parallel", or drive the bots yourself in '
+                "test_serial_run_bots."
+            )
+
+    @classmethod
     def check_stale_bonus_override(cls):
         """Fail fast when an experiment overrides removed payment methods.
 
@@ -2957,11 +4135,21 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         return Participant.query.filter_by(status="working", failed=False).count()
 
     def recruit(self):
+        # The local debug console shows a conclusion once, not again for every
+        # participant who finishes, until it changes. Recruiting also ends the
+        # repeats of Dallinger's "Recruitment closed." (its "recruitment" topic).
+        topic = "psynet recruitment conclusion"
         if self.need_more_participants:
-            logger.info("Conclusion: recruiting another participant.")
+            logger.info(
+                "Conclusion: recruiting another participant.",
+                extra={"dallinger_console_topic": (topic, "recruitment")},
+            )
             self.recruiter.recruit(n=1)
         else:
-            logger.info("Conclusion: no recruitment required.")
+            logger.info(
+                "Conclusion: no recruitment required.",
+                extra={"dallinger_console_topic": topic},
+            )
             self.recruiter.close_recruitment()
 
     @property
@@ -2972,15 +4160,15 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         need_more = False
         for i, criterion in enumerate(self.recruitment_criteria):
-            logger.info(
+            logger.debug(
                 "Evaluating recruitment criterion %i/%i...",
                 i + 1,
                 len(self.recruitment_criteria),
             )
             res = call_function(criterion.function, experiment=self)
             assert isinstance(res, bool)
-            logger.info(
-                "Recruitment criterion %i/%i ('%s') %s.",
+            logger.debug(
+                "Recruitment criterion %i/%i ('%s') %s",
                 i + 1,
                 len(self.recruitment_criteria),
                 criterion.label,
@@ -2993,6 +4181,105 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             if res:
                 need_more = True
         return need_more
+
+    @staticmethod
+    def _is_standard_trial_maker_criterion(owner, fn) -> bool:
+        """Return whether ``fn`` is an unmodified built-in ``TrialMaker`` criterion."""
+        from .trial.main import TrialMaker
+
+        if not isinstance(owner, TrialMaker):
+            return False
+        if getattr(fn, "__name__", None) != "selected_recruit_criterion":
+            return False
+        if (
+            type(owner).selected_recruit_criterion
+            is not TrialMaker.selected_recruit_criterion
+        ):
+            return False
+        mode = getattr(owner, "recruit_mode", None)
+        if mode not in TrialMaker.recruit_criteria:
+            return False
+        return owner.recruit_criteria.get(mode) is TrialMaker.recruit_criteria[mode]
+
+    def _archive_remaining_participants_needed(self) -> int | None:
+        """Return how many participants an archive redeploy still needs, if certain.
+
+        Returns ``0`` when the restored database satisfies all recruitment
+        criteria or has reached ``soft_max_experiment_payment``. Returns
+        ``None`` when more participants may be needed but it isn't certain how
+        many. That includes timelines with barriers, where a batch that is too
+        small could leave participants waiting for partners.
+
+        Restored ``working`` participants are not counted, because they were
+        mid-session on the previous deployment and typically cannot finish on
+        the new one.
+        """
+        if self.amount_spent() >= self.var.soft_max_experiment_payment:
+            self.ensure_soft_max_experiment_payment_email_sent()
+            return 0
+
+        if type(self).need_more_participants is not Experiment.need_more_participants:
+            # The override decides, so don't run criteria it may bypass.
+            return None if self.need_more_participants else 0
+
+        needed = []
+        for criterion in self.recruitment_criteria:
+            owner = getattr(criterion.function, "__self__", None)
+            if self._is_standard_trial_maker_criterion(owner, criterion.function):
+                if owner.recruit_mode is not None:
+                    needed.append(owner._n_participants_needed())
+            else:
+                need_more = call_function(criterion.function, experiment=self)
+                assert isinstance(need_more, bool)
+                needed.append(None if need_more else 0)
+
+        if not needed:
+            return None
+        if set(needed) == {0}:
+            return 0
+        if None in needed or self.timeline.has_barriers:
+            return None
+        return max(needed)
+
+    def _archive_initial_recruitment_size(self) -> int:
+        """Return the first batch size for an archive redeploy.
+
+        This is ``initial_recruitment_size``, or the remaining need if that is
+        certain and smaller. It is ``0`` when nobody is needed.
+        """
+        configured = self.initial_recruitment_size
+        if configured <= 0:
+            return 0
+
+        remaining = self._archive_remaining_participants_needed()
+        if remaining is None:
+            return configured
+
+        return min(configured, remaining)
+
+    def _adjust_initial_recruitment_size_for_archive(self) -> None:
+        """Adjust ``initial_recruitment_size`` on this launch after an archive restore."""
+        configured = self.initial_recruitment_size
+        adjusted = self._archive_initial_recruitment_size()
+        self.initial_recruitment_size = adjusted
+        if adjusted == 0 and configured > 0:
+            logger.info(
+                "Redeploying from archive: experiment needs no more participants; "
+                "skipping initial recruitment (configured initial_recruitment_size=%i).",
+                configured,
+            )
+        elif adjusted < configured:
+            logger.info(
+                "Redeploying from archive: reducing initial_recruitment_size from %i to %i "
+                "based on restored database state.",
+                configured,
+                adjusted,
+            )
+        else:
+            logger.info(
+                "Redeploying from archive: keeping initial_recruitment_size=%i.",
+                configured,
+            )
 
     def ensure_hard_max_experiment_payment_email_sent(self):
         if not self.var.hard_max_experiment_payment_email_sent:
@@ -3378,7 +4665,11 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         participant.planned_bonus = planned
         record_bonus_attempt_detail(participant, NO_BONUS_ATTEMPT_RESULT)
         self.commit_payment_state()
-        logger.info("Reporting outcome with bonus %s for %s", bonus, participant.id)
+        logger.info(
+            "Reporting participant %s's outcome to the recruiter (bonus %s).",
+            participant.id,
+            bonus,
+        )
         transferred = participant.recruiter.report_submission_outcome(
             participant,
             bonus,
@@ -3481,9 +4772,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 f"No remaining bonus to post for participant {participant.id}.",
             )
         logger.info(
-            "Dashboard retry: reporting outcome with bonus %s for participant %s",
-            to_post,
+            "Dashboard retry: reporting participant %s's outcome to the recruiter "
+            "(bonus %s).",
             participant.id,
+            to_post,
         )
         record_bonus_attempt_detail(participant, BONUS_PAY_IN_PROGRESS)
         transferred = recruiter.report_submission_outcome(
@@ -3574,6 +4866,36 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         participant.issued_completion_code_type = issued
         self.commit_payment_state()
         return code_type
+
+    def check_recruiter_exit(self, participant):
+        """Refuse ``/recruiter-exit`` unless its ``unique_id`` is the participant's.
+
+        An experiment that overrides this method must return the result of
+        ``super().check_recruiter_exit(participant)`` whenever it would
+        otherwise return ``None``.
+        """
+        if _request_carries_unique_id(participant):
+            return None
+        response = make_response(self.error_page())
+        response.status_code = 403
+        return response
+
+    def check_worker_status(self, participant):
+        """Refuse ``/worker_complete`` and ``/worker_failed`` unless their ``unique_id`` is the participant's.
+
+        Dallinger also calls this from ``/handle-error``, which then still
+        records the error report but doesn't complete the participant.
+
+        An experiment that overrides this method must return the result of
+        ``super().check_worker_status(participant)`` whenever it would
+        otherwise return ``None``.
+        """
+        if _request_carries_unique_id(participant):
+            return None
+        return error_response(
+            error_type=f"{request.path}: unique_id is missing or wrong",
+            status=403,
+        )
 
     def on_recruiter_submission_complete(self, participant, event):
         """Record payment fields, complete or approve on the platform, pay the bonus, and recruit.
@@ -3691,6 +5013,20 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "page": page.__json__(participant),
         }
 
+    @staticmethod
+    def _stale_page_payload():
+        _p = get_translator(context=True)
+        return {
+            "submission": "rejected",
+            "stale_page": True,
+            "message": _p(
+                "timeline_problem",
+                "Synchronization problem detected. "
+                "Are you running the same experiment in multiple browser tabs? "
+                "Please close all other tabs and refresh the page.",
+            ),
+        }
+
     def process_response(
         self,
         participant_id,
@@ -3702,11 +5038,25 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         answer=NoArgumentProvided,
         *,
         timeline_hold_resume=False,
+        interrupted=False,
+        back=False,
     ):
         """Advance the participant after one ``/response`` write.
 
         Parameters
         ----------
+        back : bool
+            Set by the Back button: instead of answering the page, the
+            participant goes back to the page before it (see
+            ``show_back_button`` on :class:`~psynet.timeline.Page`).
+            Keyword-only.
+        interrupted : bool
+            Set by a barrier's waiting page that ends because the participant
+            was released (see ``release_grace`` on
+            :class:`~psynet.sync.Barrier`). The page is then not validated and
+            its answer is not saved. If the participant has not been released,
+            the submission is rejected without a message, so the page keeps
+            waiting. Keyword-only.
         timeline_hold_resume : bool
             If True, a still-waiting overlay check does not take ``FOR UPDATE``
             so last-arrival can still lock waiters with ``NOWAIT``. A resume
@@ -3719,7 +5069,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             ``**kwargs`` or this argument.
         """
         _p = get_translator(context=True)
-        logger.info(
+        logger.debug(
             f"Received a response from participant {participant_id} on page {page_uuid}."
         )
         # Ordinary Next submits wait up to ``timeline_lock_timeout_seconds``.
@@ -3731,10 +5081,11 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         if timeline_hold_resume:
             participant = query.populate_existing().get(participant_id)
         else:
-            participant = (
-                query.with_for_update(of=Participant)
-                .populate_existing()
-                .get(participant_id)
+            participant = _lock_and_load_participant(query, participant_id)
+        if participant is None:
+            return ResponseResult(
+                payload={"submission": "rejected"},
+                flask_response=Experiment._unknown_participant_response(),
             )
 
         if answer is not NoArgumentProvided and not isinstance(participant, Bot):
@@ -3744,6 +5095,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             )
 
         try:
+            metadata = dict(metadata or {})
+            recovery_secret = metadata.pop("recording_recovery_secret", None)
             # Use Experiment. so mocked experiment instances still run this
             # guard. Skip-page recovery leaves the trial cursor in place, so
             # a second tab must not keep advancing after the plan is committed.
@@ -3763,14 +5116,53 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 still_waiting = self._unready_hold_resume_result(participant, page_uuid)
                 if still_waiting is not None:
                     return still_waiting
-                participant = (
-                    self._participant_request_query()
-                    .with_for_update(of=Participant, nowait=True)
-                    .populate_existing()
-                    .get(participant_id)
+                participant = _lock_and_load_participant(
+                    self._participant_request_query(), participant_id, nowait=True
                 )
-            if not isinstance(participant, Bot):
+            from .media_upload import _expire_participant_recordings
+
+            _expire_participant_recordings(participant.id)
+            if not isinstance(participant, Bot) and page_uuid == participant.page_uuid:
                 participant.client_ip_address = client_ip_address
+            if recovery_secret is not None and not timeline_hold_resume:
+                from .media_upload import _recover_recording_receipt
+
+                recovered = _recover_recording_receipt(
+                    participant, page_uuid, recovery_secret
+                )
+                if recovered is False:
+                    return ResponseResult(
+                        payload={
+                            "submission": "rejected",
+                            "message": "This recording submission has already been accepted. Please reload the page.",
+                        }
+                    )
+                if recovered is not None:
+                    from .media_upload import _utcnow
+
+                    # Lifetime caps stay as originally issued; the current
+                    # server time lets the browser compute what remains of them.
+                    recovered["recording_upload_server_time"] = (
+                        _utcnow().isoformat() + "Z"
+                    )
+                    page = self.timeline.get_current_elt(self, participant)
+                    # Render the current successor through the normal read-only
+                    # phase, without processing or advancing the answer again.
+                    recovered["page"] = page.__json__(participant)
+                    return ResponseResult(payload=recovered, page=page)
+            if Experiment._pending_redirect_replaces_open_page(participant):
+                if page_uuid != participant.page_uuid and not (
+                    Experiment._settle_stale_hold(participant, page_uuid)
+                ):
+                    return ResponseResult(payload=self._stale_page_payload())
+                self.timeline.advance_page(self, participant)
+                page = self._advance_past_ready_holds(
+                    participant, self.timeline.get_current_elt(self, participant)
+                )
+                return ResponseResult(
+                    payload=self._approved_payload(participant, page),
+                    page=page,
+                )
             event = self.timeline.get_current_elt(self, participant)
             if page_uuid != participant.page_uuid:
                 page = self._page_for_stale_hold_resume(
@@ -3783,16 +5175,13 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                         payload=self._approved_payload(participant, page),
                         page=page,
                     )
+                return ResponseResult(payload=self._stale_page_payload())
+            if back:
+                if self.timeline._page_to_go_back_to(participant, event) is None:
+                    return ResponseResult(payload=self._stale_page_payload())
+                page = self.timeline.go_back(self, participant)
                 return ResponseResult(
-                    payload={
-                        "submission": "rejected",
-                        "message": _p(
-                            "timeline_problem",
-                            "Synchronization problem detected. "
-                            "Are you running the same experiment in multiple browser tabs? "
-                            "Please close all other tabs and refresh the page.",
-                        ),
-                    }
+                    payload=self._approved_payload(participant, page), page=page
                 )
             if _is_timeline_hold(event):
                 should_resume = event.prepare_resume_if_ready(self, participant)
@@ -3811,9 +5200,66 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                     payload=self._approved_payload(participant, page),
                     page=page,
                 )
+            if interrupted:
+                from .sync import _end_waiting_page, released_waiting_barrier
+
+                released = released_waiting_barrier(event, participant)
+                if released is None:
+                    return ResponseResult(
+                        payload={"submission": "rejected", "message": ""}
+                    )
+                Experiment._record_interrupted_response(event, participant, metadata)
+                _end_waiting_page(participant)
+                participant.inc_time_credit(event.time_estimate)
+                participant.inc_progress(event.time_estimate)
+                with _ending_released_pass(released.id):
+                    self.timeline.advance_page(self, participant)
+                page = self._advance_past_ready_holds(
+                    participant, self.timeline.get_current_elt(self, participant)
+                )
+                return ResponseResult(
+                    payload=self._approved_payload(participant, page), page=page
+                )
+            # Pages that only duck-type ``process_response`` have no time limit.
+            seconds_to_wait = (
+                event._time_limit_seconds_to_wait(metadata, participant)
+                if hasattr(event, "_time_limit_seconds_to_wait")
+                else None
+            )
+            if seconds_to_wait is not None:
+                # The browser's countdown ended before the server's; it
+                # resubmits once the server's deadline arrives.
+                return ResponseResult(
+                    payload={
+                        "submission": "rejected",
+                        "message": "",
+                        "time_limit_seconds_left": seconds_to_wait,
+                    }
+                )
             with forbid_commits(
                 f"Response processing for {_timeline_step_name(event)}"
             ):
+                # Optional, so that a page class that doesn't extend Page
+                # still works.
+                check_ready = getattr(event, "check_ready_for_response", None)
+                not_ready = (
+                    None
+                    if check_ready is None
+                    else check_ready(experiment=self, participant=participant)
+                )
+                if isinstance(not_ready, ResponseNotReady):
+                    return ResponseResult(
+                        payload={
+                            "submission": "rejected",
+                            "message": not_ready.message,
+                            "retry_after": not_ready.retry_after,
+                        }
+                    )
+                if not_ready is not None:
+                    raise TypeError(
+                        f"{type(event).__name__}.check_ready_for_response must "
+                        f"return None or a ResponseNotReady, not {not_ready!r}."
+                    )
                 response = event.process_response(
                     raw_answer=raw_answer,
                     blobs=blobs,
@@ -3823,14 +5269,22 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                     client_ip_address=client_ip_address,
                     answer=answer,
                 )
-                validation = event.validate(
-                    response=response,
-                    answer=response.answer,
-                    raw_answer=raw_answer,
-                    participant=participant,
-                    experiment=self,
-                    page=event,
-                )
+                # Time-outs skip ``validate``, but an answer from the browser
+                # must still be one of the page's choices.
+                timed_out = (response.metadata or {}).get("time_limit_reached") is True
+                if timed_out and getattr(response, "_server_time_limit_answer", False):
+                    validation = None
+                else:
+                    validation = event._reject_impossible_answer(response.answer)
+                    if validation is None and not timed_out:
+                        validation = event.validate(
+                            response=response,
+                            answer=response.answer,
+                            raw_answer=raw_answer,
+                            participant=participant,
+                            experiment=self,
+                            page=event,
+                        )
                 if isinstance(validation, str):
                     validation = FailedValidation(message=validation)
 
@@ -3845,7 +5299,19 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                         }
                     )
 
+                recording_uploads = []
+                if getattr(response, "_deferred_recording_answer", False) is True:
+                    recording_uploads = event.control._accept_recordings(
+                        response, participant, page_uuid
+                    )
+                if event.background_recording is not None:
+                    from .background_recording import _accept_background_recordings
+
+                    recording_uploads = _accept_background_recordings(
+                        event, response, participant, self, page_uuid
+                    )
                 event._accept_response(response, self, participant)
+            self.timeline._record_back_restore_point(participant, event)
             participant.inc_time_credit(event.time_estimate)
             participant.inc_progress(event.time_estimate)
 
@@ -3853,9 +5319,27 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             page = self._advance_past_ready_holds(
                 participant, self.timeline.get_current_elt(self, participant)
             )
+            payload = self._approved_payload(participant, page)
+            recording_response_id = None
+            if (
+                getattr(response, "_deferred_recording_answer", False) is True
+                or event.background_recording is not None
+            ):
+                from .media_upload import _utcnow
+
+                payload["recording_uploads"] = recording_uploads
+                payload["recording_upload_server_time"] = _utcnow().isoformat() + "Z"
+                if recovery_secret is not None:
+                    from .media_upload import _save_recording_receipt
+
+                    _save_recording_receipt(
+                        response, participant, page_uuid, recovery_secret, payload
+                    )
+                    recording_response_id = response.id
             return ResponseResult(
-                payload=self._approved_payload(participant, page),
+                payload=payload,
                 page=page,
+                recording_response_id=recording_response_id,
             )
         except Exception as err:
             if os.getenv("PASSTHROUGH_ERRORS"):
@@ -3868,6 +5352,90 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                     self, err, participant
                 ),
             )
+
+    def _skip_released_waiting_pages(self, participant, barrier):
+        """Skip the rest of a released barrier's waiting pages and return the next element.
+
+        A ``while_loop`` only checks its condition before each pass, so the
+        pages left in the current pass would otherwise each show briefly
+        and then be interrupted. Instead the participant is advanced through
+        the rest of the pass without seeing it, until they leave the
+        barrier's waiting loop. Each ``while_loop`` in the pass ends at its
+        next check, because its condition may wait for answers that skipped
+        pages never give. Code blocks, ``for_loop`` iterations and the ends
+        of modules, loops and fixed time credit run as usual. Skipped pages
+        get no response, time credit or progress, and the trial owning each
+        page, including trials created during the walk, is failed.
+        ``participant.answer`` is marked as not fresh, as after an interrupt.
+        """
+        from .sync import (
+            _MAX_RELEASE_WALK_STEPS,
+            _end_waiting_page,
+            released_waiting_barrier,
+        )
+
+        participant.answer_is_fresh = False
+        for step in range(_MAX_RELEASE_WALK_STEPS + 1):
+            page = self.timeline.get_current_elt(self, participant)
+            released = released_waiting_barrier(page, participant)
+            if released is None or released.id != barrier.id:
+                return page
+            if step == _MAX_RELEASE_WALK_STEPS:
+                break
+            _end_waiting_page(participant)
+            with _ending_released_pass(barrier.id):
+                self.timeline.advance_page(self, participant)
+        raise RuntimeError(
+            f"Skipping the waiting pages of barrier '{barrier.id}' did not leave "
+            f"its waiting loop after {_MAX_RELEASE_WALK_STEPS} pages; is there "
+            "a very long for_loop or sequence in waiting_logic?"
+        )
+
+    @staticmethod
+    def _record_interrupted_response(page, participant, metadata):
+        """Store an empty response for a waiting page that a release ended.
+
+        The page's ``on_complete`` doesn't run and ``participant.answer`` is
+        not updated, but is marked as not fresh.
+        """
+        participant.answer_is_fresh = False
+        trial = _trial_owning_page(participant)
+        response = Response(
+            participant=participant,
+            label=page.label,
+            page_type=type(page).__name__,
+            trial=trial,
+        )
+        if trial is not None:
+            trial.response = response
+        response.answer = None
+        # Only the server may say that a time limit ran out.
+        metadata = {k: v for k, v in metadata.items() if k != "time_limit_reached"}
+        response.metadata = {**metadata, "interrupted": True}
+        response.successful_validation = True
+        db.session.add(response)
+
+    @staticmethod
+    def _pending_redirect_replaces_open_page(participant):
+        """Return whether a queued redirect should replace the open page unbuilt.
+
+        ``Participant.fail()`` queues ``pending_redirect`` when it runs outside
+        this participant's request, for example when a partner leaves and
+        their sync group closes. The open page belongs to the abandoned flow,
+        and its page maker may read state that ``fail()`` removed, so it is
+        neither rebuilt nor scored. Timeline holds are still rebuilt, because
+        leaving one settles its wait record.
+        """
+        if getattr(participant, "pending_redirect", None) is None:
+            return False
+        from .timeline_hold import TimelineHoldRecord
+
+        on_hold = db.session.query(
+            TimelineHoldRecord.query.filter_by(
+                participant_id=participant.id, page_uuid=participant.page_uuid
+            ).exists()
+        ).scalar()
+        return not on_hold
 
     def _hold_resume_must_settle(self, participant, event):
         """Return whether a release by failure, redirect, or timeout must take the locked path.
@@ -3898,6 +5466,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         path (``_page_for_stale_hold_resume``). Accidental identity-map
         dirties are rolled back when ``route_response`` sees ``skip_write``.
         """
+        if Experiment._pending_redirect_replaces_open_page(participant):
+            return None
         event = self.timeline.get_current_elt(self, participant)
         on_submitted_hold = page_uuid == participant.page_uuid and _is_timeline_hold(
             event
@@ -3930,6 +5500,20 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         participant, settle the old hold if needed and skip any later holds
         that are already clear, instead of treating it as a multi-tab mismatch.
         """
+        if not self._settle_stale_hold(participant, submitted_page_uuid):
+            return None
+        return self._advance_past_ready_holds(participant, current_page)
+
+    @staticmethod
+    def _settle_stale_hold(participant, submitted_page_uuid):
+        """Settle the hold a catch-up submit came from, if needed.
+
+        Returns
+        -------
+        bool
+            Whether ``submitted_page_uuid`` is a catch-up from one of this
+            participant's holds rather than a stale tab.
+        """
         from .timeline_hold import TimelineHoldRecord
 
         record = TimelineHoldRecord.for_stale_hold_resume(
@@ -3937,10 +5521,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             submitted_page_uuid,
         )
         if record is None:
-            return None
+            return False
         if record.resumed_at is None:
             record.settle(participant)
-        return self._advance_past_ready_holds(participant, current_page)
+        return True
 
     def _advance_past_ready_holds(self, participant, page):
         """Skip holds that are already clear after this request's writes.
@@ -3952,21 +5536,34 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         still-waiting overlay check does not lock the row); ``GET /timeline``
         uses it only after ``_skip_ready_hold_on_get`` takes blocking
         ``FOR UPDATE``. A hold consumed immediately after skipping a released
-        wait is marked silent so the overlay stays a spinner until partners
-        catch up.
+        wait is marked silent so the overlay stays a spinner for the first
+        ``CATCH_UP_SPINNER_SECONDS``.
 
         ``page`` must be ``get_current_elt`` read after taking that row lock.
         Hold checks find their record through ``participant.page_uuid``, and
         the lock stops other sessions from moving the cursor, so ``page`` is
         still the live hold when it is not ready. Consecutive holds can share
         a ``hold_id`` (every ``wait_while`` does), so an id is not a visit
-        identity. After the last allowed skip, this walk observes the landing
-        page so settling on the cap still succeeds.
+        identity. The rest of a released barrier's waiting pass counts as one
+        step, so after a nested barrier's pass the enclosing barrier's pass,
+        if also released, is skipped as well. After the last allowed skip,
+        this walk observes the landing page so settling on the cap still
+        succeeds.
         """
-        from .sync import _MAX_BARRIER_WALK_PASSES, _barrier_walk_budget
+        from .sync import (
+            _MAX_BARRIER_WALK_PASSES,
+            _barrier_walk_budget,
+            released_waiting_barrier,
+        )
         from .timeline_hold import holding_next_hold_catchup
 
         for can_work in _barrier_walk_budget():
+            released = released_waiting_barrier(page, participant)
+            if released is not None:
+                if not can_work:
+                    break
+                page = self._skip_released_waiting_pages(participant, released)
+                continue
             if not _is_timeline_hold(page):
                 return page
             if not page.prepare_resume_if_ready(self, participant):
@@ -4009,6 +5606,53 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 }
             ),
             503,
+        )
+
+    @classmethod
+    def _unknown_participant_response(cls):
+        """Answer a participant request whose participant doesn't exist.
+
+        This usually comes from a browser tab opened before the database was
+        reset, for example by restarting ``psynet debug local``. The
+        participant sees a short "session no longer available" page (JSON for
+        POSTs and ``mode=json``), the server logs one warning line, and the
+        HTTP status is 404. The log line leaves out the request's IDs, which
+        can be recruiter worker IDs.
+        """
+        logger.warning(
+            "%s %s: unknown participant, answered 'session no longer available' "
+            "(a browser tab from an earlier session?).",
+            request.method,
+            request.path,
+        )
+        _p = get_translator(context=True)
+        message = _p(
+            "error",
+            "This session is no longer available. It may have ended, or the "
+            "study may have been restarted since you opened this page.",
+        )
+        if cls._busy_response_should_be_html():
+            # Not error_page(): its recruiter text (such as a promised return
+            # to the panel) is about a session that still exists.
+            response = make_response(
+                render_template_with_translations(
+                    "psynet_error.html",
+                    error_text=message,
+                    error_page_presentation=None,
+                ),
+                404,
+            )
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        return (
+            jsonify(
+                {
+                    "status": "unknown_participant",
+                    "submission": "rejected",
+                    "message": message,
+                }
+            ),
+            404,
         )
 
     @classmethod
@@ -4095,6 +5739,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         (``psynet_exit_recruiter.html``), with the assignment ID as a reference.
         Otherwise, one can return a custom message in various ways.
         If you return a string, this will be escaped appropriately and presented as text.
+        To show HTML that you wrote yourself, return a ``markupsafe.Markup`` string.
         Alternatively, more complex HTML structures can be constructed using the
         Python package ``dominate``, see Examples for details.
 
@@ -4180,8 +5825,30 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 ),
                 (
                     resources.files("psynet")
+                    / "resources/scripts/background-recording.js",
+                    "/static/scripts/background-recording.js",
+                ),
+                (
+                    resources.files("psynet")
+                    / "resources/scripts/recording-capture.js",
+                    "/static/scripts/recording-capture.js",
+                ),
+                (
+                    resources.files("psynet") / "resources/scripts/media-upload.js",
+                    "/static/scripts/media-upload.js",
+                ),
+                (
+                    resources.files("psynet")
                     / "resources/scripts/websocket-channel.js",
                     "/static/scripts/websocket-channel.js",
+                ),
+                (
+                    resources.files("psynet") / "resources/scripts/live-game.js",
+                    "/static/scripts/live-game.js",
+                ),
+                (
+                    resources.files("psynet") / "resources/scripts/vocabtest.js",
+                    "/static/scripts/vocabtest.js",
                 ),
                 (
                     resources.files("psynet")
@@ -4205,6 +5872,11 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                     resources.files("psynet")
                     / "resources/scripts/execute-front-end-js.js",
                     "/static/scripts/execute-front-end-js.js",
+                ),
+                (
+                    resources.files("psynet")
+                    / "resources/scripts/browser-capability-check.js",
+                    "/static/scripts/browser-capability-check.js",
                 ),
                 (
                     resources.files("psynet") / "resources/scripts/jspsych-page.js",
@@ -4249,8 +5921,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 ),
                 (
                     resources.files("psynet")
-                    / "resources/libraries/jQuery/jquery-3.7.1.min.js",
-                    "/static/scripts/jquery-3.7.1.min.js",
+                    / "resources/libraries/jQuery/jquery-4.0.0.min.js",
+                    "/static/scripts/jquery-4.0.0.min.js",
                 ),
                 (
                     resources.files("psynet")
@@ -4320,16 +5992,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 ),
                 (
                     resources.files("psynet")
-                    / "resources/libraries/jqueryui/jquery-ui.css",
-                    "/static/css/jquery-ui.css",
-                ),
-                (
-                    resources.files("psynet")
-                    / "resources/libraries/jqueryui/jquery-ui.min.js",
-                    "/static/scripts/jquery-ui.min.js",
-                ),
-                (
-                    resources.files("psynet")
                     / "resources/libraries/international-keyboards",
                     "/static/international-keyboards",
                 ),
@@ -4352,15 +6014,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 ),
             ]
         )
-        # We don't think this is needed any more but just keeping a note in case we're proved wrong (25 Sep 2023)
-        # if isinstance(cls.assets.storage, DebugStorage):
-        #     _path = f"static/{cls.assets.storage.label}"
-        #     files.append(
-        #         (
-        #             _path,
-        #             _path,
-        #         )
-        #     )
         return files
 
     @classmethod
@@ -4386,9 +6039,13 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         if "docker_ssh_monitoring_path" not in config.types:
             config.register("docker_ssh_monitoring_path", str)
         config.register("check_participant_opened_devtools", bool)
+        config.register("performance_test_app", bool)
+        config.register("performance_test_local_packages", str)
+        config.register("debug_ssh_app", bool)
         config.register("currency", str)
         config.register("default_translator", str)
         config.register("enable_google_search_console", bool)
+        # No longer used; still registered so that config files that set them load.
         config.register("google_translate_json_path", str, sensitive=True)
         config.register("google_translate_project_id", str, sensitive=True)
         config.register("initial_recruitment_size", int)
@@ -4401,7 +6058,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         config.register("lucid_recruitment_config", str)
         config.register("lucid_sha1_hashing_key", str, sensitive=True)
         config.register("min_reward_for_paid_early_exit", float)
-        config.register("min_browser_version", str)
         config.register("show_early_exit_button", bool)
         config.register("show_footer", bool)
         config.register("show_progress_bar", bool)
@@ -4537,6 +6193,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         except json.JSONDecodeError:
             logger.exception(f"Failed to decode JSON file: {deployment_id}")
             return error_response("Failed to decode JSON file.")
+        except ValueError as exc:
+            return error_response(error_text=str(exc), status=400, simple=True)
 
     @dashboard.route("/status/get")
     @login_required
@@ -4545,41 +6203,47 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         exp = get_experiment()
         return exp._parse_status(request.args)
 
-    @dashboard.route("/archive/deployment")
+    @dashboard.route("/archive/deployment", methods=["POST"])
     @login_required
     def archive_deployment():  # noqa F811
         try:
             exp = get_experiment()
-            if "id" not in request.args:
+            if "id" not in request.values:
                 return error_response("No id specified.")
-            exp.artifact_storage.archive(deployment_id=request.args["id"])
+            exp.artifact_storage.archive(deployment_id=request.values["id"])
 
             return success_response()
+        except ValueError as exc:
+            return error_response(error_text=str(exc), status=400, simple=True)
         except Exception as e:
             return error_response(f"Failed to archive deployment: {str(e)}")
 
-    @dashboard.route("/restore/deployment")
+    @dashboard.route("/restore/deployment", methods=["POST"])
     @login_required
     def restore_deployment():  # noqa F811
         try:
             exp = get_experiment()
-            if "id" not in request.args:
+            if "id" not in request.values:
                 return error_response("No id specified.")
-            exp.artifact_storage.restore(deployment_id=request.args["id"])
+            exp.artifact_storage.restore(deployment_id=request.values["id"])
 
             return success_response()
+        except ValueError as exc:
+            return error_response(error_text=str(exc), status=400, simple=True)
         except Exception as e:
             return error_response(f"Failed to restore deployment: {str(e)}")
 
-    @dashboard.route("/update/recruitment")
+    @dashboard.route("/update/recruitment", methods=["POST"])
     @login_required
     def update_recruitment():  # noqa F811
         try:
             exp = get_experiment()
-            params = dict(request.args)
+            params = request.values.to_dict()
             deployment_id = params["deployment_id"]
             params["type"] = "recruitment"
             status = exp._parse_status(params)
+            if isinstance(status, flask.Response):
+                return status
             recruiter_name = status.get("recruiter_name", None)
             if recruiter_name is None:
                 recruiter_name = status.get("recruiter", None)
@@ -4629,16 +6293,22 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             return error_response("No comment specified.")
 
         txt = params["txt"]
-        get_experiment().artifact_storage.write_comment(
-            text=txt, deployment_id=deployment_id
-        )
+        try:
+            get_experiment().artifact_storage.write_comment(
+                text=txt, deployment_id=deployment_id
+            )
+        except ValueError as exc:
+            return error_response(error_text=str(exc), status=400, simple=True)
 
         return success_response()
 
     @dashboard.route("/comment/get/<deployment_id>", methods=["GET"])
     @login_required
     def get_comment(deployment_id):  # noqa F811
-        return get_experiment().artifact_storage.read_comment(deployment_id)
+        try:
+            return get_experiment().artifact_storage.read_comment(deployment_id)
+        except ValueError as exc:
+            return error_response(error_text=str(exc), status=400, simple=True)
 
     @dashboard_tab("Deployments")
     @classmethod
@@ -4699,9 +6369,17 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "dashboard_timeline.html",
             title="Timeline modules",
             panes=panes,
-            timeline_modules=json.dumps(module_info, default=serialise),
+            timeline_modules=htmlsafe_json_dumps(module_info, default=serialise),
             currency=get_config().currency,
         )
+
+    @dashboard_tab("Recordings")
+    @classmethod
+    def dashboard_recordings(cls):
+        """Show deposited, pending, and unavailable answer/background recordings."""
+        from .dashboard.recordings import report_recordings
+
+        return report_recordings()
 
     @dashboard_tab("Resources")
     @classmethod
@@ -4739,20 +6417,35 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             fail_reason=request.form.get("fail_reason"),
         )
 
-    @dashboard.route(
-        "/sync-groups/<int:sync_group_id>/participant/<int:participant_id>/kick",
-        methods=["POST"],
-    )
-    @login_required
-    @with_transaction
-    def manual_kick_sync_group_participant(sync_group_id, participant_id):  # noqa F811
-        from .dashboard.sync_groups import manual_kick_sync_group_participant
-
-        return manual_kick_sync_group_participant(
-            participant_id,
-            sync_group_id,
-            kick_reason=request.form.get("kick_reason"),
+    def table_columns(self, table="participant", polymorphic_identity=None):
+        """Return the Database tab's columns, adding each participant's pseudonym."""
+        columns = super().table_columns(
+            table=table, polymorphic_identity=polymorphic_identity
         )
+        if table == "participant":
+            # Not an SQL column, so the dashboard cannot sort or search by it.
+            columns.append(
+                {
+                    "name": "pseudonym",
+                    "data": "pseudonym",
+                    "orderable": False,
+                    "searchable": False,
+                }
+            )
+        return columns
+
+    def table_data(self, start, length, table="participant", **kwargs):
+        """Return a page of the Database tab's rows, adding each participant's pseudonym."""
+        data = super().table_data(start, length, table=table, **kwargs)
+        if table == "participant" and data["data"]:
+            from .participant import Participant
+
+            ids = [row["id"] for row in data["data"]]
+            participants = Participant.query.filter(Participant.id.in_(ids))
+            names = {p.id: _dashboard_pseudonym_name(p) for p in participants}
+            for row in data["data"]:
+                row["pseudonym"] = names.get(row["id"])
+        return data
 
     @dashboard_tab("Participants")
     @classmethod
@@ -4899,10 +6592,11 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         Pass ``for_update=True`` to lock the participant row for the rest of
         the transaction.
         """
-        query = cls._participant_request_query().filter_by(unique_id=unique_id)
+        query = cls._participant_request_query()
+        criterion = Participant.unique_id == unique_id
         if for_update:
-            query = query.with_for_update(of=Participant).populate_existing()
-        return query.one()
+            return _load_participant_for_update(query, criterion).one()
+        return query.filter(criterion).one()
 
     @classmethod
     def get_participant_from_assignment_id(
@@ -4928,10 +6622,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         The corresponding participant object.
         """
-        query = Participant.query.filter_by(assignment_id=assignment_id)
+        criterion = Participant.assignment_id == assignment_id
         if for_update:
-            query = query.with_for_update(of=Participant).populate_existing()
-        return query.one()
+            return _load_participant_for_update(Participant.query, criterion).one()
+        return Participant.query.filter(criterion).one()
 
     @classmethod
     def get_participant_from_participant_id(
@@ -4959,10 +6653,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         The corresponding participant object.
         """
         participant_id = int(participant_id)
-        query = Participant.query.filter_by(id=participant_id)
+        criterion = Participant.id == participant_id
         if for_update:
-            query = query.with_for_update(of=Participant).populate_existing()
-        return query.one()
+            return _load_participant_for_update(Participant.query, criterion).one()
+        return Participant.query.filter(criterion).one()
 
     @classmethod
     def get_participant_from_worker_id(cls, worker_id: str, for_update: bool = False):
@@ -5018,10 +6712,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         The corresponding participant object.
         """
-        query = Participant.query.filter_by(unique_id=unique_id)
+        criterion = Participant.unique_id == unique_id
         if for_update:
-            query = query.with_for_update(of=Participant).populate_existing()
-        return query.one()
+            return _load_participant_for_update(Participant.query, criterion).one()
+        return Participant.query.filter(criterion).one()
 
     @experiment_route("/google3580fca13e19b596.html")
     @staticmethod
@@ -5171,7 +6865,15 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             # must not replace the deployment's stored artifact.
             if asset_bytes != "manifest":
                 store_latest_archive(zip_filepath)
-            return _send_file_then_delete_dir(zip_filepath, tempdir, mimetype="zip")
+            download_name = (
+                f"{exp.deployment_id}__export.zip" if exp.deployment_id else None
+            )
+            return _send_file_then_delete_dir(
+                zip_filepath,
+                tempdir,
+                mimetype="application/zip",
+                download_name=download_name,
+            )
         except Exception as exc:
             shutil.rmtree(tempdir, ignore_errors=True)
             # Without this the experimenter only sees a bare 500 and has to go
@@ -5188,17 +6890,17 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @dashboard.route("/artifact/<deployment_id>/<filename>", methods=["GET"])
     @staticmethod
+    @login_required
     @with_transaction
     def download_artifact(deployment_id, filename):
-        from flask_login import current_user
-
-        if not current_user.is_authenticated and request.remote_addr != "127.0.0.1":
-            return error_response(error_text="Invalid credentials", simple=True)
         exp = get_experiment()
+        storage = exp.artifact_storage
+        try:
+            path = storage.prepare_path(deployment_id, filename)
+        except ValueError as exc:
+            return error_response(error_text=str(exc), status=400, simple=True)
         tempdir = tempfile.mkdtemp(prefix="psynet-artifact-")
         try:
-            storage = exp.artifact_storage
-            path = storage.prepare_path(deployment_id, filename)
             destination = os.path.join(tempdir, os.path.basename(path))
             storage.download(path, destination)
             if not os.path.exists(destination):
@@ -5215,27 +6917,19 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @dashboard.route("/export/preflight", methods=["GET"])
     @staticmethod
+    @login_required
     @with_transaction
     def export_preflight():
         """Describe this deployment so a client can validate it before downloading."""
-        from flask_login import current_user
-
-        if not current_user.is_authenticated and request.remote_addr != "127.0.0.1":
-            return error_response(error_text="Invalid credentials", simple=True)
-
         from .export.identity import server_project_identity
 
         return jsonify(server_project_identity())
 
     @dashboard.route("/export/download", methods=["GET"])
     @staticmethod
+    @login_required
     @with_transaction
     def download_export():
-        from flask_login import current_user
-
-        if not current_user.is_authenticated and request.remote_addr != "127.0.0.1":
-            return error_response(error_text="Invalid credentials", simple=True)
-
         from .export.service import validate_asset_mode
 
         try:
@@ -5249,18 +6943,34 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             asset_bytes=request.args.get("asset_bytes", "include"),
         )
 
-    @dashboard.route("/export/trigger", methods=["GET"])
+    @dashboard.route("/export/trigger", methods=["GET", "POST"])
     @staticmethod
     @login_required
     @with_transaction
     def trigger_export():
-        """Build a complete export and store it, without sending it anywhere."""
+        """Build a complete export and store it, without sending it anywhere.
+
+        A GET (such as the Slack "Trigger export" link) only shows a button
+        that POSTs here, so that links on other sites cannot start an export.
+        """
         from .export.service import store_latest_archive, validate_asset_mode
 
         try:
-            assets = validate_asset_mode(request.args.get("assets", "none"))
+            assets = validate_asset_mode(request.values.get("assets", "none"))
         except ValueError as exc:
             return error_response(error_text=str(exc), status=400, simple=True)
+
+        if request.method == "GET":
+            return render_template(
+                "dashboard_custom.html",
+                title="Trigger export",
+                html=(
+                    f'<form method="post"><input type="hidden" name="assets" '
+                    f'value="{escape(assets)}"><input type="hidden" name="html" '
+                    f'value="1"><button type="submit" class="btn btn-primary">'
+                    f"Build export (assets: {escape(assets)})</button></form>"
+                ),
+            )
 
         exp = get_experiment()
         with tempfile.TemporaryDirectory() as tempdir:
@@ -5268,13 +6978,19 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             os.makedirs(export_dir)
             store_latest_archive(exp.build_export_archive(export_dir, assets=assets))
 
+        if request.form.get("html"):
+            return render_template(
+                "dashboard_custom.html",
+                title="Trigger export",
+                html=f"<p>Export built and stored (assets: {escape(assets)}).</p>",
+            )
         return success_response(assets=assets)
 
     @experiment_route("/get_participant_info_for_debug_mode", methods=["GET"])
     @staticmethod
     @with_transaction
     def get_participant_info_for_debug_mode():
-        if not get_config().get("mode") == "debug":
+        if not get_config().get("mode") == "debug" or not _is_direct_local_request():
             return error_response()
 
         participant = Participant.query.first()
@@ -5289,6 +7005,45 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         )
         return json.dumps(json_data, default=serialise)
 
+    @experiment_route("/media-upload/<int:recording_id>", methods=["POST"])
+    @staticmethod
+    def receive_media_upload(recording_id):
+        """Receive reserved media independently of the participant transaction."""
+        from .media_upload import _receive_recording
+
+        authorization = flask.request.headers.get("Authorization", "")
+        if not authorization.startswith("Bearer "):
+            flask.abort(403)
+        connection = flask.request.environ.get(
+            "gunicorn.socket"
+        ) or flask.request.environ.get("werkzeug.socket")
+        if connection is None:
+            flask.abort(503, "This server does not support bounded recording uploads.")
+        _receive_recording(
+            recording_id,
+            authorization.removeprefix("Bearer "),
+            flask.request.stream,
+            content_length=flask.request.content_length,
+            connection=connection,
+        )
+        return "", 204
+
+    @experiment_route("/media-upload/heartbeat", methods=["POST"])
+    @staticmethod
+    def renew_media_uploads():
+        """Renew the leases of recordings the browser is still holding."""
+        from .media_upload import _renew_uploads
+
+        if flask.request.content_length is None:
+            flask.abort(411)
+        if flask.request.content_length > 16384:
+            flask.abort(413)
+        body = flask.request.get_json(silent=True)
+        uploads = body.get("uploads") if isinstance(body, dict) else None
+        if not isinstance(uploads, list):
+            flask.abort(400)
+        return flask.jsonify({"unavailable": _renew_uploads(uploads)})
+
     @experiment_route("/asset/<access_token>", methods=["GET"])
     @experiment_route("/asset/<access_token>/<path:subpath>", methods=["GET"])
     @staticmethod
@@ -5298,34 +7053,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         if asset is None:
             flask.abort(404)
         return asset.serve(subpath)
-
-    @experiment_route("/on-demand-asset", methods=["GET"])
-    @staticmethod
-    def get_on_demand_asset():
-        """
-        Legacy on-demand route.
-
-        Prefer ``/asset/<access_token>``. This endpoint remains as a temporary
-        compatibility shim that redirects when the asset has an access token.
-        """
-        id = request.args.get("id")
-        secret = request.args.get("secret")
-
-        assert id
-        assert secret
-
-        id = int(id)
-
-        asset = OnDemandAsset.query.filter_by(id=id).one()
-        if getattr(asset, "access_token", None):
-            target = asset.access_url()
-            return redirect(target)
-
-        # Fallback for rows that somehow lack a token.
-        suffix = asset.extension if asset.extension else ""
-        with tempfile.NamedTemporaryFile(suffix=suffix) as temp_file:
-            asset.export(temp_file.name)
-            return send_file(temp_file.name, max_age=0)
 
     @experiment_route("/error-page", methods=["POST", "GET"])
     @classmethod
@@ -5351,27 +7078,29 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             recruiter=get_experiment().recruiter,
         )
 
-    @experiment_route("/module", methods=["POST"])
-    @classmethod
+    @dashboard.route("/module", methods=["POST"])
+    @staticmethod
+    @login_required
     @with_transaction
-    def get_module_details_as_rendered_html(cls):
+    def get_module_details_as_rendered_html():
         exp = get_experiment()
         module = exp.timeline.get_module(request.values["moduleId"])
         return module.visualize()
 
-    @experiment_route("/module/tooltip", methods=["POST"])
-    @classmethod
+    @dashboard.route("/module/tooltip", methods=["POST"])
+    @staticmethod
+    @login_required
     @with_transaction
-    def get_module_tooltip_as_rendered_html(cls):
+    def get_module_tooltip_as_rendered_html():
         exp = get_experiment()
         module = exp.timeline.get_module(request.values["moduleId"])
         return module.visualize_tooltip()
 
-    @experiment_route("/module/progress_info", methods=["GET"])
-    @classmethod
+    @dashboard.route("/module/progress_info", methods=["GET"])
+    @staticmethod
     @login_required
     @with_transaction
-    def get_progress_info(cls):
+    def get_progress_info():
         exp = get_experiment()
         module_ids = request.args.getlist("module_ids[]")
         return exp._get_progress_info(module_ids)
@@ -5418,11 +7147,11 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         return counts
 
-    @experiment_route("/module/update_spending_limits", methods=["POST"])
-    @classmethod
+    @dashboard.route("/module/update_spending_limits", methods=["POST"])
+    @staticmethod
     @login_required
     @with_transaction
-    def update_spending_limits(cls):
+    def update_spending_limits():
         hard_max_experiment_payment = request.values["hard_max_experiment_payment"]
         soft_max_experiment_payment = request.values["soft_max_experiment_payment"]
         exp = get_experiment()
@@ -5436,8 +7165,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         )
         return success_response()
 
-    @experiment_route("/node/<int:node_id>/fail", methods=["GET", "POST"])
+    @experiment_route("/node/<int:node_id>/fail", methods=["POST"])
     @staticmethod
+    @login_required
     @with_transaction
     def fail_node(node_id):
         from dallinger.models import Node
@@ -5446,8 +7176,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         node.fail(reason="http_fail_route_called")
         return success_response()
 
-    @experiment_route("/info/<int:info_id>/fail", methods=["GET", "POST"])
+    @experiment_route("/info/<int:info_id>/fail", methods=["POST"])
     @staticmethod
+    @login_required
     @with_transaction
     def fail_info(info_id):
         from dallinger.models import Info
@@ -5456,8 +7187,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         info.fail(reason="http_fail_route_called")
         return success_response()
 
-    @experiment_route("/trial/<int:trial_id>/fail", methods=["GET", "POST"])
+    @experiment_route("/trial/<int:trial_id>/fail", methods=["POST"])
     @staticmethod
+    @login_required
     @with_transaction
     def fail_trial(trial_id):
         from .trial.main import Trial
@@ -5468,8 +7200,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         trial.fail(reason="http_fail_route_called")
         return success_response()
 
-    @experiment_route("/network/<int:network_id>/grow", methods=["GET", "POST"])
+    @experiment_route("/network/<int:network_id>/grow", methods=["POST"])
     @classmethod
+    @login_required
     @with_transaction
     def grow_network(cls, network_id):
         exp = get_experiment()
@@ -5485,9 +7218,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @experiment_route(
         "/network/<int:network_id>/call_async_post_grow_network",
-        methods=["GET", "POST"],
+        methods=["POST"],
     )
     @staticmethod
+    @login_required
     @with_transaction
     def call_async_post_grow_network(network_id):
         from .trial.main import NetworkTrialMaker
@@ -5507,8 +7241,54 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @classmethod
     @with_transaction
     def terminate_participant(cls):
+        """Terminate a Lucid respondent and send them back to their panel.
+
+        An existing participant is only terminated by a request that carries
+        their ``unique_id``. A bare ``RID`` or ``assignmentId`` is accepted only
+        when no participant has that RID yet (for example the mobile-phone
+        check on the ad page), so it can end only a session that has not
+        started. A request whose ``assignmentId``, ``RID`` and ``unique_id``
+        name different RIDs is refused, as is any request when several
+        participants share the RID. Experiments that don't recruit through
+        Lucid return 404.
+        """
         recruiter = get_experiment().recruiter
-        participant = recruiter.get_participant(request)
+        if not isinstance(recruiter, BaseLucidRecruiter):
+            flask.abort(404)
+        try:
+            assignment_id = recruiter.requested_assignment_id(request)
+        except ValueError as err:
+            logger.warning("Refused /terminate_participant: %s", err)
+            return error_response(error_text=str(err), status=400, simple=True)
+        except LucidIdentifierMismatch as err:
+            logger.warning("Refused /terminate_participant: %s", err)
+            return error_response(
+                error_text="This session could not be verified.",
+                status=403,
+                simple=True,
+            )
+        try:
+            participant = recruiter.get_participant(assignment_id)
+        except sqlalchemy.orm.exc.MultipleResultsFound:
+            logger.error(
+                "Refused /terminate_participant: several participants have "
+                "Lucid RID '%s'.",
+                assignment_id,
+            )
+            return error_response(
+                error_text="This session could not be verified.",
+                status=500,
+                simple=True,
+            )
+
+        if participant is not None and not _request_carries_unique_id(participant):
+            return error_response(
+                error_text="This session could not be verified.",
+                status=403,
+                simple=True,
+            )
+        if participant is not None:
+            recruiter.link_lucid_rid_to_participant(participant)
 
         # Don't terminate participants who have already completed the experiment.
         # This can happen due to race conditions when the page redirects to Lucid
@@ -5523,16 +7303,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 external_submit_url=external_submit_url,
             )
 
-        # If participant lookup failed, we still need to terminate on Lucid's side
-        # using the assignment_id from the request
         if participant is None:
-            assignment_id = request.values.get("assignmentId") or request.values.get(
-                "RID"
-            )
-            unique_id = request.values.get("unique_id")
-            if assignment_id is None and unique_id is not None:
-                assignment_id = unique_id.split(":")[1]
-
             external_submit_url = recruiter.terminate_participant(
                 assignment_id=assignment_id, reason=request.values.get("reason")
             )
@@ -5546,10 +7317,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             external_submit_url=external_submit_url,
         )
 
-    @experiment_route("/change_lucid_status", methods=["GET"])
-    @classmethod
+    @dashboard.route("/change_lucid_status", methods=["POST"])
     @login_required
-    def change_lucid_status(cls):
+    def change_lucid_status():  # noqa F811
+        """Set the Lucid survey status chosen on the dashboard's Lucid tab."""
         get_experiment().recruiter.change_lucid_status(request.values.get("status", ""))
         return success_response()
 
@@ -5618,7 +7389,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         committed = plan.mark_committed()
         participant.exit_plan = committed.to_dict()
         if Experiment._skips_error_recovery_ui(recruiter, committed):
-            participant.page_uuid = new_page_uuid()
+            participant.page_count += 1
+            participant.page_uuid = make_page_uuid(
+                participant, participant.page_count, "skipped"
+            )
         return committed
 
     @staticmethod
@@ -5687,6 +7461,63 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             locale=get_locale() if locale is None else locale,
         )
 
+    @experiment_route("/prepare_early_exit_plan/<assignment_id>", methods=["POST"])
+    @classmethod
+    @with_transaction
+    def route_prepare_early_exit_plan(cls, assignment_id):
+        """Prepare the Leave offer for the page on screen and return its confirmation.
+
+        The browser asks once the participant clicks Leave, rather than each
+        page carrying an offer from when it was rendered, as pages can be
+        rendered before the server serves them. The page UUID can't be
+        guessed without the participant's ``unique_id``, so only the
+        participant's browser receives the offer.
+        """
+        try:
+            participant = cls.get_participant_from_assignment_id(
+                assignment_id, for_update=True
+            )
+        except (
+            ValueError,
+            sqlalchemy.orm.exc.NoResultFound,
+            sqlalchemy.orm.exc.MultipleResultsFound,
+        ):
+            return error_response(
+                error_text="No participant matches this assignment.",
+                status=404,
+                simple=True,
+            )
+        payload = request.get_json(silent=True) or {}
+        page_uuid = payload.get("page_uuid") if isinstance(payload, dict) else None
+        stored = exit_domain._stored_exit_plan(participant)
+        if (
+            not isinstance(page_uuid, str)
+            or not participant.page_uuid
+            or not hmac.compare_digest(
+                page_uuid.encode(), participant.page_uuid.encode()
+            )
+            or participant.failed
+            # An error-recovery offer or a committed exit must not be replaced.
+            or (
+                stored is not None
+                and (
+                    stored.context is exit_domain.ExitContext.ERROR_RECOVERY
+                    or stored.status is exit_domain.ExitPlanStatus.COMMITTED
+                )
+            )
+        ):
+            return cls._stale_early_exit_response()
+        experiment = get_experiment()
+        page = experiment.timeline.get_current_elt(experiment, participant)
+        if not isinstance(page, Page) or not page.early_exit_available(
+            experiment, participant
+        ):
+            return cls._stale_early_exit_response()
+        plan = experiment.prepare_voluntary_exit_plan(participant)
+        return success_response(
+            offer_id=plan.plan_id, confirmation=asdict(plan.confirmation)
+        )
+
     @experiment_route("/execute_early_exit_plan/<assignment_id>", methods=["POST"])
     @classmethod
     @with_transaction
@@ -5705,19 +7536,21 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 status=404,
                 simple=True,
             )
-        release_url = f"/timeline?unique_id={participant.unique_id}"
-        if participant.early_exited:
-            return success_response(release_url=release_url)
-
         try:
             plan = exit_domain.ExitPlan.from_dict(participant.exit_plan)
         except (AttributeError, KeyError, TypeError, ValueError):
             return cls._stale_early_exit_response()
 
+        # The release URL carries the participant's unique_id, so only a
+        # request that knows the plan's random id may receive it.
         payload = request.get_json(silent=True) or {}
         if not isinstance(payload, dict) or payload.get("plan_id") != plan.plan_id:
             return cls._stale_early_exit_response()
-        if plan.status is exit_domain.ExitPlanStatus.COMMITTED:
+        release_url = f"/timeline?unique_id={participant.unique_id}"
+        if (
+            participant.early_exited
+            or plan.status is exit_domain.ExitPlanStatus.COMMITTED
+        ):
             return success_response(release_url=release_url)
 
         experiment = get_experiment()
@@ -5785,9 +7618,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             _set_transaction_lock_timeout(
                 get_config().get("timeline_lock_timeout_seconds")
             )
-            participant = cls._get_request_participant_from_unique_id(
-                unique_id, for_update=True
-            )
+            try:
+                participant = cls._get_request_participant_from_unique_id(
+                    unique_id, for_update=True
+                )
+            except sqlalchemy.orm.exc.NoResultFound:
+                return cls._unknown_participant_response()
             participant_id = participant.id
             clock.close("lock")
             experiment = get_experiment()
@@ -5799,10 +7635,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             if not cls._is_transient_transaction_error(error):
                 raise
             db.session.rollback()
-            logger.warning(
-                "Timeline request hit transient database contention for participant %s.",
-                unique_id,
-                exc_info=True,
+            cls._log_transient_contention(
+                "Timeline request",
+                participant_id if participant_id is not None else unique_id,
+                error,
             )
             response = cls.busy_response()
         return cls._apply_timeline_timing(
@@ -5819,69 +7655,111 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @with_transaction
     def route_participant_status(cls, participant_id):
         """
-        This route provides a .zip file containing useful information about the
-        participant's current status. This information is used by automated tests
-        to verify what is being displayed on the current page and what response
-        should be submitted by the bot.
+        Describe the participant's current status for automated tests.
 
-        The zip file contains:
-        - status.json: a JSON file summarising the participant's status
-        - bot_response_files/: a directory containing the files that the participant would upload as a response to the page
+        Bots use this to check what the current page shows and what response
+        to submit. The response is the status as JSON, unless the bot's
+        response to the page includes files. In that case it is a zip file
+        containing:
+
+        - status.json: the status
+        - bot_response_files/: the files that the participant would upload as
+          a response to the page
+
+        With ``?release_poll=1``, a bot that is awaiting its barrier's
+        release gets only ``status``, ``page_uuid`` and
+        ``page.awaiting_release``, so polling skips building the bot response.
         """
+        from .sync import _waiting_visit_would_release
+
         participant = Bot.query.get(participant_id)
+        at_page_maker_start = participant.elt_id[1:] == [-1]
+        if at_page_maker_start or cls._pending_redirect_replaces_open_page(participant):
+            # get_current_page will move the cursor, so take the row lock. Routine
+            # polls stay unlocked so they don't block barrier checks' NOWAIT locks.
+            participant = _lock_and_load_participant(Bot.query, participant_id)
         experiment = get_experiment()
 
-        status = {
-            "status": participant.status,
-            "page_uuid": participant.page_uuid,
-        }
+        status = {"status": participant.status}
 
         if participant.status == "working":
             current_page = participant.get_current_page()
+            awaiting_release = _waiting_visit_would_release(current_page, participant)
+            if awaiting_release and request.args.get("release_poll") == "1":
+                status["page"] = {"awaiting_release": True}
+                status["page_uuid"] = participant.page_uuid
+                return jsonify(status)
             bot_response = current_page.call__get_bot_response(experiment, participant)
 
             if not isinstance(bot_response, BotResponse):
                 bot_response = BotResponse(answer=bot_response)
 
+            text = current_page.plain_text
+            if _is_timeline_hold(current_page):
+                waiting_screen = current_page.waiting_screen_page(participant)
+                text = (
+                    waiting_screen.plain_text
+                    if waiting_screen is not None
+                    else as_plain_text(current_page.overlay_html(participant))
+                )
             status["page"] = {
                 "id": current_page.id,
                 "label": current_page.label,
-                "text": current_page.plain_text,
+                "text": text,
                 "time_estimate": current_page.time_estimate,
+                "min_duration": current_page.min_duration,
                 "is_timeline_hold": _is_timeline_hold(current_page),
+                "is_wait_page": isinstance(current_page, WaitPage),
+                "awaiting_release": awaiting_release,
+                "barrier_id": getattr(current_page, "barrier_id", None),
                 "bot_response": bot_response.__json__(),
             }
+            if _is_timeline_hold(current_page):
+                status["page"]["check_interval"] = current_page.check_interval
+                status["page"]["can_resume"] = current_page.is_ready_to_resume(
+                    experiment, participant
+                )
         else:
             bot_response = None
+        status["page_uuid"] = participant.page_uuid
+
+        if not (bot_response and bot_response.blobs):
+            return jsonify(status)
 
         with tempfile.TemporaryDirectory() as tempdir:
-            # status.json (a JSON file summarising the participant's status)
-            status_path = os.path.join(tempdir, "status.json")
-            with open(status_path, "w") as f:
-                json.dump(status, f)
-
-            # bot_response_files/... (the files that the participant would upload as a response to the page)
-            files_dir = os.path.join(tempdir, "bot_response_files")
-            os.makedirs(files_dir, exist_ok=True)
-            if bot_response:
-                for key, blob in bot_response.blobs.items():
-                    src_path = blob.file
-                    dst_path = os.path.join(files_dir, key)
-                    shutil.copyfile(src_path, dst_path)
-
-            # status.zip (a zip file containing the status.json and the bot_response_files)
             zip_path = os.path.join(tempdir, "status.zip")
             with zipfile.ZipFile(zip_path, "w") as zf:
-                zf.write(status_path, "status.json")
-
-                if bot_response:
-                    for filename in bot_response.blobs:
-                        zf.write(
-                            os.path.join(files_dir, filename),
-                            os.path.join("bot_response_files", filename),
-                        )
-
+                zf.writestr("status.json", current_app.json.dumps(status))
+                for key, blob in bot_response.blobs.items():
+                    zf.write(blob.file, f"bot_response_files/{key}")
             return send_file(zip_path, mimetype="application/zip")
+
+    @classmethod
+    def _error_trial_context(cls, participant):
+        """Return the trial, node and network for an error report.
+
+        The participant can be detached from the session after a rollback,
+        in which case its current trial cannot be loaded. The error is then
+        reported without trial context rather than failing again.
+        """
+        context = {"trial": None, "node": None, "network": None}
+        if participant is None:
+            return context
+        try:
+            trial = participant.current_trial
+            if trial is not None:
+                context = {"trial": trial, "node": trial.node, "network": trial.network}
+        except DetachedInstanceError:
+            identity = getattr(
+                sqlalchemy_inspect(participant, raiseerr=False), "identity", None
+            )
+            logger.warning(
+                "Could not load the current trial for participant %s while "
+                "reporting an error, because it is detached from the database "
+                "session. Reporting the error without trial context.",
+                identity[0] if identity else None,
+            )
+        return context
 
     @classmethod
     def fail_participant_on_error(cls, participant, error):
@@ -5934,11 +7812,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         hooks before redirecting to the exit page.
         """
         participant_id = participant.id
-        locked = (
-            Participant.query.populate_existing()
-            .with_for_update(of=Participant)
-            .get(participant_id)
-        )
+        locked = _lock_and_load_participant(Participant.query, participant_id)
         if locked is None or locked.end_time is not None:
             return
         locked.end_time = datetime.now()
@@ -5973,13 +7847,27 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         if not cls._is_transient_transaction_error(error):
             return None
         db.session.rollback()
-        logger.warning(
-            "%s hit transient database contention for participant %s.",
-            context,
-            participant_id,
-            exc_info=True,
-        )
+        cls._log_transient_contention(context, participant_id, error)
         return cls.busy_response()
+
+    @staticmethod
+    def _log_transient_contention(context, participant, error):
+        """Log retryable contention that is answered with HTTP 503 as one line.
+
+        The client retries these requests, so a traceback adds noise without
+        helping to diagnose anything.
+        """
+        route = (
+            f"{request.method} {request.path}" if has_request_context() else "no route"
+        )
+        logger.warning(
+            "%s (%s) hit transient database contention for participant %s "
+            "and was answered with HTTP 503 for the client to retry: %s.",
+            context,
+            route,
+            participant,
+            type(getattr(error, "orig", None) or error).__name__,
+        )
 
     @classmethod
     def _route_timeline(cls, experiment, participant, mode, *, close_phase=None):
@@ -6006,9 +7894,14 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                     plan,
                 )
             if participant.complete:
-                participant_id = participant.id
+                exit_query = urlencode(
+                    {
+                        "participant_id": participant.id,
+                        "unique_id": participant.unique_id,
+                    }
+                )
                 cls._ensure_worker_complete(experiment, participant)
-                return redirect(f"/recruiter-exit?participant_id={participant_id}")
+                return redirect(f"/recruiter-exit?{exit_query}")
             if mode not in (None, "json"):
                 raise ValueError(
                     f"Unsupported /timeline mode '{mode}'. "
@@ -6017,8 +7910,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             if not isinstance(participant, Bot):
                 participant.client_ip_address = cls.get_client_ip_address()
             page = cls.get_current_page(experiment, participant)
-            if page.early_exit_available(experiment, participant):
-                experiment.prepare_voluntary_exit_plan(participant)
             participant_id = participant.id
             unique_id = participant.unique_id
             db.session.commit()
@@ -6054,17 +7945,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             handled_error = cls.handle_error(
                 err,
                 participant=participant,
-                trial=participant.current_trial,
-                node=(
-                    participant.current_trial.node
-                    if participant.current_trial
-                    else None
-                ),
-                network=(
-                    participant.current_trial.network
-                    if participant.current_trial
-                    else None
-                ),
+                **cls._error_trial_context(participant),
             )
             cls._prepare_tracked_fatal_recovery(handled_error, err)
             error_page = handled_error.error_page()
@@ -6218,7 +8099,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         """Roll back the failed work, save the error's record, then notify.
 
         ``kwargs`` are the ORM objects the error concerns (``participant``,
-        ``trial``, ``process``, ...). They and their parents are recorded by
+        ``trial``, ``async_job``, ...). They and their parents are recorded by
         ID; objects that were never saved, and values that are not ORM
         objects, are ignored. Because this rolls back and commits the
         session, call it from code that owns the transaction, not from
@@ -6257,7 +8138,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             if value is not None:
                 parents[key] = value
         types = [
-            "process",
+            "async_job",
             "asset",
             "response",
             "trial",
@@ -6389,88 +8270,37 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         text += "\n```" + formatted_traceback + "```"
         cls.notifier.notify(text)
 
-    # @classmethod
-    # def serialize_error_context(
-    #     cls,
-    #     participant=None,
-    #     response=None,
-    #     trial=None,
-    #     node=None,
-    #     network=None,
-    #     process=None,
-    #     asset=None,
-    # ):
-    #     context = {}
-    #     if participant:
-    #         context["participant_id"] = participant.id
-    #         context["worker_id"] = participant.worker_id
-    #     if response:
-    #         context["response_id"] = response.id
-    #     if trial:
-    #         context["trial_id"] = trial.id
-    #     if node:
-    #         context["node_id"] = node.id
-    #     if network:
-    #         context["network_id"] = network.id
-    #     if process:
-    #         context["process_id"] = process.id
-    #     if asset:
-    #         context["asset_id"] = asset.id
-    #     return context
-
-    class UniqueIdError(PermissionError):
-        def __init__(self, expected, provided, participant):
-            self.participant = participant
-
-            message = "".join(
-                [
-                    f"Mismatch between expected unique_id ({expected}) "
-                    f"and provided unique_id ({provided}) "
-                    f"for participant {participant.id}."
-                ]
-            )
-            super().__init__(message)
-
-        def http_response(self):
-            last_exception = sys.exc_info()
-            if last_exception[0]:
-                logger.error(
-                    "Failure for request: {!r}".format(dict(request.args)),
-                    exc_info=last_exception,
-                )
-
-            msg = (
-                "There was a problem authenticating your session, "
-                + "did you switch browsers? Unfortunately this is not currently "
-                + "supported by our system."
-            )
-            return Experiment.error_page(
-                participant=self.participant,
-                error_text=msg,
-            )
-
     @classmethod
     @log_time_taken
     def get_current_page(cls, experiment, participant):
-        if participant.elt_id[1:] == [-1]:
+        replace_open_page = cls._pending_redirect_replaces_open_page(participant)
+        if participant.elt_id[1:] == [-1] or replace_open_page:
             experiment.timeline.advance_page(experiment, participant)
 
         page = experiment.timeline.get_current_elt(experiment, participant)
-        with forbid_commits(f"{type(page).__name__}.pre_render"):
-            page.pre_render()
+        cls._pre_render(page, participant)
 
         return page
+
+    @staticmethod
+    def _pre_render(page, participant):
+        """Run ``pre_render`` for the page and, on a timeline hold, its waiting screen."""
+        if getattr(page, "_pre_rendered", False):
+            # Already pre-rendered for this request, to compare it with the
+            # trials prepared in advance.
+            page._pre_rendered = False
+        else:
+            with forbid_commits(f"{type(page).__name__}.pre_render"):
+                page.pre_render()
+        if _is_timeline_hold(page):
+            page.waiting_screen_page(participant)
 
     @classmethod
     def _prepare_resolved_timeline_page(cls, experiment, participant, page):
         """Run write-phase preparation for the page that will be rendered."""
         if page is None:
             return page
-        with forbid_commits(f"{type(page).__name__}.pre_render"):
-            page.pre_render()
-        available = getattr(page, "early_exit_available", None)
-        if callable(available) and available(experiment, participant):
-            experiment.prepare_voluntary_exit_plan(participant)
+        cls._pre_render(page, participant)
         return page
 
     @staticmethod
@@ -6616,11 +8446,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         from .sync import _take_pending_barrier_checks
 
         cls._reapply_timeline_lock_timeout()
-        locked = (
-            experiment._participant_request_query()
-            .with_for_update(of=Participant)
-            .populate_existing()
-            .get(participant.id)
+        locked = _lock_and_load_participant(
+            experiment._participant_request_query(), participant.id
         )
         if locked is None:
             raise RuntimeError(
@@ -6661,11 +8488,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         """
         db.session.expire_all()
         cls._reapply_timeline_lock_timeout()
-        participant = (
-            experiment._participant_request_query()
-            .with_for_update(of=Participant)
-            .populate_existing()
-            .get(participant_id)
+        participant = _lock_and_load_participant(
+            experiment._participant_request_query(), participant_id
         )
         if participant is None:
             raise RuntimeError(
@@ -6724,13 +8548,14 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @classmethod
     def _run_queued_barrier_checks(cls, checks, *, wait=True):
-        """Run queued checks, retrying waiter ``NOWAIT`` immediately once.
+        """Run queued checks, retrying a waiter or top-up group ``NOWAIT`` miss immediately once.
 
         Each attempt tries the extra-connection instance claim, then waits
         only if ``wait`` is true and another worker already holds it. Waiter
-        rows stay ``NOWAIT``. A blocking claim wait that times out raises
-        (HTTP 503). The second attempt does not wait for a partner transaction
-        to commit; it only retries waiter ``NOWAIT``. Reinstall
+        and top-up group rows stay ``NOWAIT``. A blocking claim wait that
+        times out raises (HTTP 503). The second attempt does not wait for a
+        partner transaction to commit; it only retries the waiter or top-up
+        group ``NOWAIT``. Reinstall
         ``lock_timeout`` before that retry because ``SET LOCAL`` ends at the
         check commit. If those misses continue, the caller first-paints the
         live cursor. Partners catch up on overlay wake; the 0.5s poller skips
@@ -6818,25 +8643,25 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         Render a prepared page as the internal inplace fragment payload.
 
         ``pre_render()`` must already have run in the committed write phase.
-        Leave-button plans are also stored in that write phase so this helper
-        can stay read-only.
         """
-        return {
-            "html": page.render(experiment, participant, partial_mode=True),
-            "page_uuid": participant.page_uuid,
-        }
-
-    @classmethod
-    def check_unique_id(cls, participant, unique_id):
-        valid = participant.unique_id == unique_id
-        if not valid:
-            raise cls.UniqueIdError(
-                expected=unique_id,
-                provided=participant.unique_id,
-                participant=participant,
-            )
-        else:
-            return True
+        html = page.render(experiment, participant, partial_mode=True)
+        payload = {"html": html, "page_uuid": participant.page_uuid}
+        upcoming = page._upcoming_pages_payload(experiment, participant)
+        if (
+            upcoming is not None
+            or page._cannot_be_rendered_early_because() is None
+            or page._module_shows_the_next_trials()
+        ):
+            # Tells the browser whether its page modules can show this page, or
+            # whether a page it swapped in, rendered earlier, still shows what
+            # the server shows now.
+            payload["layout_key"] = page.layout_key(html, experiment, participant)
+        if upcoming is not None:
+            payload["upcoming_pages"] = upcoming
+        previous = page._previous_page_payload(experiment, participant)
+        if previous is not None:
+            payload["previous_page"] = previous
+        return payload
 
     @experiment_route("/timeline/arrival_notice", methods=["GET"])
     @classmethod
@@ -6849,14 +8674,53 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         """
         from .sync import arrival_notice_payload
 
-        return arrival_notice_payload(request.args.get("participantId"))
+        return arrival_notice_payload(request.args.get("uniqueId"))
+
+    @experiment_route("/timeline/group_prompt", methods=["GET"])
+    @classmethod
+    @with_transaction
+    def get_group_prompt(cls):
+        """Draw a live group display again after members joined or left."""
+        from .group_prompt import redrawn_group_html
+
+        return redrawn_group_html(
+            request.args.get("uniqueId"), request.args.get("token")
+        )
+
+    @experiment_route("/timeline/waiting_status", methods=["GET"])
+    @classmethod
+    @with_transaction
+    def get_waiting_status(cls):
+        """Tell a waiting page whether its barrier has released the participant."""
+        from .sync import waiting_status_payload
+
+        return waiting_status_payload(
+            request.args.get("uniqueId"),
+            request.args.get("barrierId"),
+        )
+
+    @experiment_route("/live_game/players", methods=["GET"])
+    @classmethod
+    @with_transaction
+    def get_live_game_players(cls):
+        """Tell a game page how to show the players of its game, once its
+        views show players it doesn't know yet, such as one who joined the
+        game while it runs."""
+        from .live_game.control import _players_payload
+
+        return _players_payload(
+            request.args.get("uniqueId"), request.args.get("playId")
+        )
 
     @experiment_route("/timeline/progress_and_reward", methods=["GET"])
     @classmethod
     @with_transaction
     def get_progress_and_reward(cls):
-        participant_id = request.args.get("participantId")
-        participant = Participant.query.get(participant_id)
+        participant = Participant.query.filter_by(
+            unique_id=request.args.get("uniqueId")
+        ).one_or_none()
+        if participant is None:
+            return cls._unknown_participant_response()
         progress_percentage = round(participant.progress * 100)
         data = {
             "progressPercentage": progress_percentage,
@@ -6915,7 +8779,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     ):
         """Attach ``Server-Timing`` phases and log GET /timeline duration.
 
-        ``lock`` is the participant ``FOR UPDATE`` load. ``page`` is
+        The log line is at INFO only for slow requests (see ``_SLOW_REQUEST_MS``).
+
+        ``lock`` is the participant ``FOR UPDATE`` on the bare row plus the
+        participant load that follows it (two statements). ``page`` is
         ``get_current_page`` through the first commit. ``barriers`` is hold
         skip plus last-arrival checks. ``render`` is the HTML or JSON body.
         Unclosed phases are omitted rather than reported as zero.
@@ -6924,7 +8791,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             ("lock", "page", "barriers", "render"), phases, total_ms
         )
         flask_response = cls._attach_server_timing(response, metrics)
-        logger.info(
+        logger.log(
+            _request_timing_log_level(total_ms),
             "GET /timeline timing participant=%s pid=%s "
             "lock_ms=%s page_ms=%s barriers_ms=%s render_ms=%s "
             "total_ms=%.0f mode=%s",
@@ -6954,6 +8822,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     ):
         """Attach ``Server-Timing`` and log POST /response phase durations.
 
+        The log line is at INFO only for slow requests (see ``_SLOW_REQUEST_MS``).
+
         ``process`` is ``process_response``. ``barriers`` is queued last-arrival
         work. ``render`` includes inplace prepare plus fragment rendering.
         Unclosed phases are omitted rather than reported as zero.
@@ -6962,7 +8832,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             ("process", "barriers", "render"), phases, total_ms
         )
         flask_response = cls._attach_server_timing(response, metrics)
-        logger.info(
+        logger.log(
+            _request_timing_log_level(total_ms),
             "POST /response timing participant=%s hold_resume=%s inplace=%s pid=%s "
             "process_ms=%s barriers_ms=%s render_ms=%s total_ms=%.0f "
             "barrier_checks=%s page=%s submission=%s",
@@ -7005,10 +8876,17 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 total_ms=clock.elapsed_ms(),
             )
 
-        exp = get_experiment()
-        _set_transaction_lock_timeout(get_config().get("timeline_lock_timeout_seconds"))
+        # Read the whole body before any SQL, so a slow upload does not hold
+        # a transaction (and a pooled server connection) open.
         json_data = json.loads(request.values["json"])
         blobs = request.files.to_dict()
+        if not isinstance(json_data.get("page_uuid"), str):
+            return error_response(
+                error_text="page_uuid must be a string.", status=400, simple=True
+            )
+
+        exp = get_experiment()
+        _set_transaction_lock_timeout(get_config().get("timeline_lock_timeout_seconds"))
 
         participant_id = get_arg_from_dict(json_data, "participant_id")
         page_uuid = get_arg_from_dict(json_data, "page_uuid")
@@ -7028,6 +8906,13 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             )
         )
         client_ip_address = cls.get_client_ip_address()
+        # These are only passed when true, so process_response overrides
+        # written before the keywords existed keep working.
+        flags = {
+            flag: True
+            for flag in ("interrupted", "back")
+            if get_arg_from_dict(json_data, flag, use_default=True, default=False)
+        }
 
         try:
             result = exp.process_response(
@@ -7039,6 +8924,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 client_ip_address,
                 answer,
                 timeline_hold_resume=timeline_hold_resume,
+                **flags,
             )
         except Exception as error:
             clock.close_open("process", "barriers", "render")
@@ -7104,23 +8990,33 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                     raise RuntimeError(
                         "Approved response did not retain its resolved page."
                     )
-                if not _is_timeline_hold(page):
+                if participant is None:
+                    participant = cls._participant_request_query().get(participant_id)
+                if _is_timeline_hold(page):
+                    render_fragment = page.waiting_screen_page(participant) is not None
+                else:
                     render_fragment = not page.requires_full_page_reload
-                    if render_fragment:
-                        if participant is None:
-                            participant = cls._participant_request_query().get(
-                                participant_id
-                            )
-                        page_uuid_after_response = cls._prepare_approved_inplace_page(
-                            exp, participant, page, payload
-                        )
+                if render_fragment:
+                    page_uuid_after_response = cls._prepare_approved_inplace_page(
+                        exp, participant, page, payload
+                    )
+            if result.recording_response_id is not None:
+                from .media_upload import _refresh_recording_receipt
+
+                if participant is None:
+                    participant = cls._participant_request_query().get(participant_id)
+                _refresh_recording_receipt(
+                    result.recording_response_id, participant, payload
+                )
             db.session.commit()
             write_committed = True
         except Exception as err:
             clock.close_open("barriers", "render")
             if write_committed:
                 return finish(
-                    cls._handle_response_render_error(exp, participant_id, err)
+                    cls._handle_response_render_error(
+                        exp, participant_id, err, _recording_receipts(result.payload)
+                    )
                 )
             return finish(cls._handle_response_prepare_error(exp, participant_id, err))
 
@@ -7138,27 +9034,25 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 if os.getenv("PASSTHROUGH_ERRORS"):
                     raise
                 return finish(
-                    cls._handle_response_render_error(exp, participant_id, err)
+                    cls._handle_response_render_error(
+                        exp, participant_id, err, _recording_receipts(payload)
+                    )
                 )
             clock.close("render")
             if fragment is None:
-                _p = get_translator(context=True)
+                payload = exp._stale_page_payload()
                 submission = "rejected"
-                return finish(
-                    exp.response_rejected(
-                        message=_p(
-                            "timeline_problem",
-                            "Synchronization problem detected. "
-                            "Are you running the same experiment in multiple browser tabs? "
-                            "Please close all other tabs and refresh the page.",
-                        )
-                    )
-                )
-            payload["timeline_fragment"] = fragment
-            return finish(success_response(**payload))
+            else:
+                payload["timeline_fragment"] = fragment
+                return finish(success_response(**payload))
 
         clock.close("render")
         if payload.get("submission") == "rejected":
+            if "retry_after" in payload or payload.get("stale_page"):
+                # Not the participant's to correct, so response_rejected
+                # isn't told: the page resends the response or reloads.
+                logger.info("The response was refused: %r.", payload["message"])
+                return finish(success_response(**payload))
             return finish(exp.response_rejected(payload["message"]))
         return finish(success_response(**payload))
 
@@ -7182,11 +9076,14 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         return cls._handle_response_fatal_error(experiment, participant_id, error)
 
     @classmethod
-    def _approved_timeline_reload_response(cls, experiment, participant_id):
+    def _approved_timeline_reload_response(
+        cls, experiment, participant_id, recording_receipts=None
+    ):
         """Return an approved payload that forces GET /timeline.
 
         Used after the response write committed but a later relock or render
-        failed. The client must not retry the same POST (page_uuid advanced).
+        failed. The client must not retry the same POST (page_uuid advanced),
+        so the reply keeps any committed recording receipts for upload.
         """
         try:
             participant = cls._participant_request_query().get(participant_id)
@@ -7198,7 +9095,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             payload = experiment._approved_payload(participant, page)
             attributes = payload["page"].setdefault("attributes", {})
             attributes["requires_full_page_reload"] = True
-            return success_response(**payload)
+            return success_response(**payload, **(recording_receipts or {}))
         except Exception:
             logger.warning(
                 "Could not build a reload payload after post-commit contention "
@@ -7209,7 +9106,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             return None
 
     @classmethod
-    def _handle_response_render_error(cls, experiment, participant_id, error):
+    def _handle_response_render_error(
+        cls, experiment, participant_id, error, recording_receipts=None
+    ):
         """Handle errors after the response write is committed.
 
         Never returns busy/503 here: the page_uuid has already advanced, so a
@@ -7235,7 +9134,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         db.session.rollback()
         if transient:
             reload_response = cls._approved_timeline_reload_response(
-                experiment, participant_id
+                experiment, participant_id, recording_receipts
             )
             if reload_response is not None:
                 return reload_response
@@ -7255,17 +9154,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             handled = experiment.handle_error(
                 error,
                 participant=participant,
-                trial=getattr(participant, "current_trial", None),
-                node=(
-                    participant.current_trial.node
-                    if getattr(participant, "current_trial", None)
-                    else None
-                ),
-                network=(
-                    participant.current_trial.network
-                    if getattr(participant, "current_trial", None)
-                    else None
-                ),
+                **cls._error_trial_context(participant),
             )
         cls._prepare_tracked_fatal_recovery(handled, error)
         return error_response(
@@ -7283,11 +9172,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @classmethod
     @with_transaction
     def http_log(cls, level, unique_id):
-        participant = cls.get_participant_from_unique_id(unique_id, for_update=False)
         try:
-            cls.check_unique_id(participant, unique_id)
-        except cls.UniqueIdError as e:
-            return e.http_response()
+            participant = cls.get_participant_from_unique_id(unique_id)
+        except sqlalchemy.orm.exc.NoResultFound:
+            return cls._unknown_participant_response()
 
         message = request.values["message"]
 
@@ -7296,7 +9184,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         string = f"[CLIENT {participant.id}]: {message}"
 
         if level == "info":
-            logger.info(string)
+            # Browsers send several of these per page.
+            logger.debug(string)
         elif level == "warning":
             logger.warning(string)
         elif level == "error":
@@ -7322,9 +9211,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @classmethod
     @with_transaction
     def participant_opened_devtools(cls, unique_id):
-        participant = cls.get_participant_from_unique_id(unique_id, for_update=False)
-
-        cls.check_unique_id(participant, unique_id)
+        try:
+            participant = cls.get_participant_from_unique_id(unique_id)
+        except sqlalchemy.orm.exc.NoResultFound:
+            return cls._unknown_participant_response()
 
         participant.var.opened_devtools = True
 
@@ -7376,36 +9266,15 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             and deployment_info.read("mode") == "debug"
         ):
             return
-        self.timeline.check_consents(self)
-
-    def check_python_dependencies(self):
-        if os.environ.get("SKIP_DEPENDENCY_CHECK"):
-            return
-        if is_in_repo_experiment():
-            if Path("constraints.txt").exists():
-                logger.warning(
-                    "Ignoring constraints.txt in in-repo experiment %s; in-repo "
-                    "experiments use PsyNet's shared development environment "
-                    "instead of per-demo constraint pins.",
-                    Path.cwd(),
-                )
-            return
-        extra_deps = self.notifier.python_dependencies
-        with open("constraints.txt", "r") as f:
-            constraints = f.readlines()
-        for dep in extra_deps:
-            self.check_python_dependency(dep, constraints)
-
-    def check_python_dependency(self, dep, constraints):
-        for constraint in constraints:
-            if constraint.startswith(f"{dep}=="):
-                return
-        raise ValueError(
-            f"Missing Python dependency: {dep}. "
-            f"Please make sure it's installed locally (``pip install {dep}``), "
-            f"then add ``{dep}`` to requirements.txt, "
-            "then regenerate constraints.txt (``psynet generate-constraints``)."
-        )
+        try:
+            self.timeline.check_consents(self)
+        except RuntimeError as e:
+            if deployment_info.read("mode") != "sandbox":
+                raise
+            raise RuntimeError(
+                f"{e} For a debug deploy, you can also skip the consent checks with "
+                "--no-consent."
+            ) from None
 
 
 Experiment.SuccessfulEndLogic = SuccessfulEndLogic
@@ -7413,12 +9282,34 @@ Experiment.UnsuccessfulEndLogic = UnsuccessfulEndLogic
 Experiment.RejectedConsentLogic = RejectedConsentLogic
 
 
-def handle_shutdown_signal(*args, **kwargs):
+def handle_shutdown_signal(signum, frame):
+    """Shut down on SIGINT or SIGTERM.
+
+    Dallinger's server processes (``dallinger_heroku_web``, ``_worker`` and
+    ``_clock``) exit with status 0, and the clock first records that the
+    experiment went offline. Other processes, such as ``psynet`` commands,
+    bots and tests, raise :class:`KeyboardInterrupt` on SIGINT and
+    ``SystemExit(128 + signum)`` on SIGTERM, so that their cleanup runs and
+    they exit with a failure status.
+
+    This is installed when the module is imported, so it replaces handlers
+    installed before then, such as those of gunicorn's workers, and is
+    replaced by those installed later, such as those of RQ's ``work()``.
+    A clock stopped before its configuration has loaded, for example by
+    Ctrl+C while it reimports the experiment after a code change, exits
+    without recording anything: loading the configuration would import the
+    half-imported experiment again and fail.
+    """
     process_name = os.path.basename(sys.argv[0])
-    if process_name.endswith("clock"):
+    config = dallinger.config.config
+    if process_name.endswith("clock") and config is not None and config.ready:
         Experiment.record_experiment_status(online=False)
         Experiment.notifier.notify("Experiment was taken down ⛔️")
-    sys.exit(0)
+    if process_name.startswith("dallinger_heroku_") or process_name.endswith("clock"):
+        sys.exit(0)
+    if signum == signal.SIGINT:
+        raise KeyboardInterrupt
+    raise SystemExit(128 + signum)
 
 
 signal.signal(signal.SIGTERM, handle_shutdown_signal)
@@ -7501,6 +9392,70 @@ def get_experiment() -> Experiment:
     return import_local_experiment()["class"]()
 
 
+def _run_parallel_test(n_bots, time_factor, stagger_interval_s, check_bots):
+    """Run ``n_bots`` bots at once, each in its own thread, then check them.
+
+    This backs ``psynet test`` with ``test_mode = "parallel"``. The first bot
+    error is re-raised once every bot has finished.
+    """
+    logger.info(f"Testing experiment with {n_bots} parallel bots...")
+    experiment = get_experiment()
+    errors = []
+
+    def run_bot():
+        try:
+            experiment.run_bot(BotDriver(), time_factor=time_factor)
+        # pytest.fail() and pytest.skip() raise BaseException subclasses.
+        except BaseException as err:
+            logger.exception("Bot failed.")
+            errors.append(err)
+        finally:
+            db.session.remove()
+
+    threads = []
+    for i in range(n_bots):
+        if i > 0:
+            time.sleep(stagger_interval_s)
+        thread = threading.Thread(
+            target=run_bot, name=f"psynet-bot-{i + 1}", daemon=True
+        )
+        thread.start()
+        threads.append(thread)
+    for thread in threads:
+        thread.join()
+    if errors:
+        raise errors[0]
+
+    with transaction():
+        check_bots(Bot.query.all())
+
+
+@cache
+def _dashboard_login_cookies(base_url):
+    """Log in to the dashboard at ``base_url`` and return the login's cookies.
+
+    Cached with :func:`functools.cache` so that
+    :func:`~psynet.utils.clear_all_caches` forgets logins to servers that tests
+    have since replaced at the same URL.
+    """
+    return get_authenticated_session(base_url).cookies
+
+
+_dashboard_sessions = threading.local()
+
+
+def _thread_dashboard_session(base_url):
+    """Return this thread's dashboard session for ``base_url``, sharing one login."""
+    cookies = _dashboard_login_cookies(base_url)
+    sessions = vars(_dashboard_sessions).setdefault("by_url", {})
+    login, session = sessions.get(base_url, (None, None))
+    if login is not cookies:
+        session = keep_alive_session()
+        session.cookies.update(cookies)
+        sessions[base_url] = (cookies, session)
+    return session
+
+
 @cache
 def get_trial_maker(trial_maker_id) -> TrialMaker:
     """Return the trial maker with the given ID from the experiment's timeline."""
@@ -7529,6 +9484,7 @@ _protected_routes = [
     "/question/<participant_id>",
     "/node/<int:node_id>/neighbors",
     "/node/<participant_id>",
+    "/participant/<participant_id>",
     "/node/<int:node_id>/vectors",
     "/node/<int:node_id>/connect/<int:other_node_id>",
     "/info/<int:node_id>/<int:info_id>",
@@ -7611,3 +9567,14 @@ if in_deployment_package():
     _pre_deploy_constant_registry = _read_pre_deploy_constant_registry()
 else:
     _pre_deploy_constant_registry = {}
+
+
+def _dashboard_pseudonym_name(participant):
+    """Return the participant's pseudonym name, or ``None`` if the scheme no longer has its stored keys."""
+    try:
+        return participant.pseudonym.name
+    except ValueError:
+        logger.warning(
+            "Participant %s has an unknown pseudonym.", participant.id, exc_info=True
+        )
+        return None

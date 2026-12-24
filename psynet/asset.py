@@ -1,3 +1,4 @@
+import mimetypes
 import os.path
 import secrets
 import shutil
@@ -12,7 +13,7 @@ import warnings
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cache, cached_property
-from os import environ, makedirs, remove, symlink, unlink, walk
+from os import environ, makedirs, remove, unlink, walk
 from pathlib import Path
 from typing import Callable, Optional, Union
 
@@ -20,7 +21,16 @@ import boto3
 import requests
 from dallinger import db
 from dallinger.utils import classproperty
-from sqlalchemy import Boolean, Column, Float, ForeignKey, Integer, String, inspect
+from sqlalchemy import (
+    Boolean,
+    Column,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    inspect,
+    true,
+)
 from sqlalchemy.exc import NoInspectionAvailable
 from sqlalchemy.ext.associationproxy import association_proxy
 from sqlalchemy.ext.declarative import declared_attr
@@ -30,6 +40,7 @@ from tqdm import tqdm
 from psynet.timeline import NullElt
 
 from . import deployment_info
+from .async_job import LocalAsyncJob, _deprecated_async_processes, _in_async_job
 from .cache import IMMUTABLE_CACHE_CONTROL, IMMUTABLE_CACHE_MAX_AGE
 from .data import SQLBase, SQLMixin, register_table
 from .export.path_safety import UnsafePathError, normalize_relative_path
@@ -40,7 +51,6 @@ from .media import (
     get_s3_client,
     get_s3_resource,
 )
-from .process import LocalAsyncProcess, _in_async_process
 from .serialize import prepare_function_for_serialization
 from .utils import (
     content_object_path,
@@ -108,6 +118,48 @@ def _safe_asset_subpath(subpath: Optional[str]) -> Optional[str]:
         return normalize_relative_path(subpath, strip_leading_slash=True)
     except UnsafePathError as exc:
         raise ValueError(f"Unsafe asset subpath: {subpath!r}") from exc
+
+
+# Types a browser runs as a document or script; a participant-named asset of
+# one of these types, or of any ``+xml`` type, must not run with the
+# experiment origin's cookies.
+_ACTIVE_ASSET_MIMETYPES = frozenset(
+    {
+        "text/html",
+        "application/xhtml+xml",
+        "image/svg+xml",
+        "text/xml",
+        "text/xsl",
+        "application/xml",
+        "text/javascript",
+        "application/javascript",
+        "application/x-javascript",
+        "application/ecmascript",
+        "text/ecmascript",
+    }
+)
+
+
+def _sandbox_asset_response(response):
+    """
+    Stop an asset response from running as a document on the experiment's origin.
+
+    ``Content-Security-Policy: sandbox`` gives a document opened from the
+    response an opaque origin but doesn't affect use as an ``img``, ``audio``
+    or ``video`` source. Active types are also sent as attachments.
+    Redirects, such as those to S3, are left unchanged.
+    """
+    if 300 <= response.status_code < 400:
+        return response
+    mimetype = response.mimetype or ""
+    # Chrome's built-in PDF and media viewers can't load a sandboxed document.
+    if mimetype != "application/pdf" and not mimetype.startswith(("audio/", "video/")):
+        response.headers["Content-Security-Policy"] = "sandbox"
+    if mimetype in _ACTIVE_ASSET_MIMETYPES or mimetype.endswith("+xml"):
+        disposition = response.headers.get("Content-Disposition", "inline")
+        _, separator, parameters = disposition.partition(";")
+        response.headers["Content-Disposition"] = "attachment" + separator + parameters
+    return response
 
 
 def filter_botocore_deprecation_warnings():
@@ -251,8 +303,8 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
     storage : AssetStorage
         The storage backend used for the asset.
 
-    async_processes : list
-        Lists all async processes that have been created for the asset, including completed ones.
+    async_jobs : list
+        Lists all async jobs that have been created for the asset, including completed ones.
 
     participant :
         If the parent is a ``Participant``, returns that participant.
@@ -320,6 +372,10 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
     created_during_experiment = Column(Boolean, default=True)
     deployment_id = Column(String)
     deposited = Column(Boolean)
+    # The server default lets exports from before this column load unchanged.
+    required_for_trial = Column(
+        Boolean, nullable=False, default=True, server_default=true()
+    )
     module_id = Column(String, index=True)
     local_key = Column(String)
     key_within_module = Column(String, index=True)
@@ -348,7 +404,8 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
     storage = Column(PythonObject)
     node_definition = Column(PythonObject)
 
-    async_processes = relationship("AsyncProcess")
+    async_jobs = relationship("AsyncJob")
+    async_processes = _deprecated_async_processes
 
     module_state_links = relationship(
         "AssetModuleState",
@@ -793,7 +850,7 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
 
         Returns ``True`` if the deposit has been completed,
         or ``False`` if the deposit has yet to be completed,
-        typically because it is being performed in an asynchronous process
+        typically because it is being performed in an async job
         which will take responsibility for marking the deposit as complete
         in due course.
         """
@@ -871,13 +928,13 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
         except ValueError:
             abort(400)
         if isinstance(self, OnDemandAsset):
-            return self._serve_on_demand(safe_subpath)
+            return _sandbox_asset_response(self._serve_on_demand(safe_subpath))
         if isinstance(self, ExternalAsset):
             abort(404)
         if not self.deposited:
             abort(404)
         storage = self.storage or self.default_storage
-        return storage.serve(self, safe_subpath)
+        return _sandbox_asset_response(storage.serve(self, safe_subpath))
 
     def _serve_on_demand(self, subpath: Optional[str] = None):
         """Generate an on-demand asset into a temp file and return ``send_file``."""
@@ -1194,11 +1251,11 @@ class ManagedAsset(Asset):
     def after_deposit(self):
         # logger.info("Calling after_deposit.")
         if self.trial:
-            logger.info(
+            logger.debug(
                 "Calling check_if_can_run_async_post_trial as part of after_deposit."
             )
             self.trial.check_if_can_run_async_post_trial()
-            if not _in_async_process():
+            if not _in_async_job():
                 self.trial.check_if_can_mark_as_finalized()
         if self.participant_id is not None:
             from psynet.timeline_hold import _queue_timeline_hold_wake
@@ -1441,14 +1498,7 @@ class OnDemandAsset(FunctionAssetMixin, ManagedAsset):
         parent=None,
         personal=_PERSONAL_ARG_REMOVED,
         obfuscate=_OBFUSCATE_ARG_REMOVED,
-        secret=_OBFUSCATE_ARG_REMOVED,
     ):
-        if secret is not _OBFUSCATE_ARG_REMOVED:
-            raise TypeError(
-                "OnDemandAsset no longer accepts secret=. "
-                "Access is via the shared permanent access_token field "
-                "and the /asset/<access_token> route."
-            )
         super().__init__(
             function=function,
             local_key=local_key,
@@ -1639,8 +1689,8 @@ class ExternalAsset(Asset):
     storage : AssetStorage
         The storage backend used for the asset.
 
-    async_processes : list
-        Lists all async processes that have been created for the asset, including completed ones.
+    async_jobs : list
+        Lists all async jobs that have been created for the asset, including completed ones.
 
     participant :
         If the parent is a ``Participant``, returns that participant.
@@ -1866,16 +1916,15 @@ class AssetStorage:
     def _async__call_receive_deposit(
         self, asset: Asset, host_path: str, delete_input: bool
     ):
-        LocalAsyncProcess(
+        LocalAsyncJob(
             self._call_receive_deposit,
             arguments=dict(
                 asset=asset,
                 host_path=host_path,
                 delete_input=delete_input,
-                # db_commit=True,
             ),
             asset=asset,
-        )
+        ).enqueue()
 
     def export(self, asset, path, **kwargs):
         self.raise_not_implemented_error()
@@ -2035,7 +2084,6 @@ class LocalStorage(AssetStorage):
     same file system.
     """
 
-    label = "assets"
     heroku_compatible = False
 
     def __init__(self, root=None):
@@ -2046,9 +2094,6 @@ class LocalStorage(AssetStorage):
         root :
             Optional path to the directory to be used for storage.
             Tilde expansion (e.g. '~/psynet') is performed automatically.
-
-        label :
-            Label for the storage object.
         """
         super().__init__()
 
@@ -2058,7 +2103,7 @@ class LocalStorage(AssetStorage):
     def setup_files(self):
         if self.on_deployed_server() or deployment_info.read("is_local_deployment"):
             self._ensure_root_dir_exists()
-            self._create_symlink()
+            self._remove_legacy_static_link()
 
     def prepare_for_deployment(self):
         self.setup_files()
@@ -2087,46 +2132,39 @@ class LocalStorage(AssetStorage):
 
         Path(self.root).mkdir(parents=True, exist_ok=True)
 
-    @property
-    def local_path(self):
-        return os.path.join("static", self.label)
+    @staticmethod
+    def _remove_legacy_static_link():
+        """Remove ``static/assets``, which older PsyNet versions linked to the root.
 
-    @property
-    def public_path(self):
+        Flask serves ``static/`` without access checks, so the link would expose
+        every stored object; assets are served through ``/asset/<access_token>``.
         """
-        This is the publicly exposed path by which the web browser can access the storage registry.
-        This corresponds to a (symlinked) directory inside the experiment directory.
-        """
-        return "/" + self.local_path
-
-    def _create_symlink(self):
-        try:
-            unlink(self.local_path)
-        except (FileNotFoundError, IsADirectoryError, PermissionError):
-            # Path(self.local_path).rmdir()
-            try:
-                shutil.rmtree(self.local_path)
-            except (FileNotFoundError, NotADirectoryError, PermissionError, OSError):
-                pass
-
-        makedirs("static", exist_ok=True)
-
-        try:
-            symlink(self.root, self.local_path)
-        except FileExistsError:
-            pass
+        path = os.path.join("static", "assets")
+        if os.path.islink(path):
+            unlink(path)
 
     def update_asset_metadata(self, asset: Asset):
         host_path = asset.host_path
         file_system_path = self.get_file_system_path(host_path)
         asset.var.file_system_path = file_system_path
 
-    @staticmethod
-    @cache
-    def sftp_connection(ssh_host, ssh_user):
+    _sftp_clients = {}
+
+    @classmethod
+    def sftp_connection(cls, ssh_host, ssh_user):
+        """Return an SFTP client for the host, reopening it if its SSH connection closed.
+
+        The SSH connection that the SFTP client runs on can drop, or be closed
+        elsewhere in the process, for example by Dallinger or by PsyNet's
+        export code.
+        """
         from dallinger.command_line.docker_ssh import get_sftp
 
-        return get_sftp(ssh_host, user=ssh_user)
+        key = (ssh_host, ssh_user)
+        sftp = cls._sftp_clients.get(key)
+        if sftp is None or sftp.get_channel().closed:
+            sftp = cls._sftp_clients[key] = get_sftp(ssh_host, user=ssh_user)
+        return sftp
 
     @staticmethod
     @cache
@@ -2275,12 +2313,6 @@ class LocalStorage(AssetStorage):
         else:
             return None
 
-    def get_url(self, host_path):
-        assert (
-            self.root
-        )  # Makes sure that the root storage location has been instantiated
-        return urllib.parse.quote(os.path.join(self.public_path, host_path))
-
     def serve(self, asset: Asset, subpath: Optional[str] = None):
         from flask import abort, send_file
 
@@ -2296,7 +2328,22 @@ class LocalStorage(AssetStorage):
             abort(404)
         if os.path.isdir(file_system_path):
             abort(400)
-        response = send_file(file_system_path, max_age=IMMUTABLE_CACHE_MAX_AGE)
+        download_name = None
+        extension = asset.extension
+        if extension and not extension.startswith("."):
+            extension = "." + extension
+        if not subpath and extension and not file_system_path.endswith(extension):
+            # Content-addressed objects have no extension of their own.
+            download_name = os.path.basename(file_system_path) + extension
+        # Passing the type stops Werkzeug adding Content-Encoding for .gz and
+        # similar, which would make browsers decompress or reject the file.
+        mimetype, _ = mimetypes.guess_type(download_name or file_system_path)
+        response = send_file(
+            file_system_path,
+            mimetype=mimetype or "application/octet-stream",
+            download_name=download_name,
+            max_age=IMMUTABLE_CACHE_MAX_AGE,
+        )
         response.cache_control.public = None
         response.cache_control.private = True
         response.cache_control.immutable = True
@@ -2929,8 +2976,12 @@ class AssetRegistry:
     def prepare_assets_for_deployment(self):
         # Assets are prepared one at a time: SSH uploads cannot share connections, and
         # parallel preparation previously deadlocked on competing database transactions.
+        # disable=None hides the bar when stderr isn't a terminal.
         for a in tqdm(
-            self._staged_asset_specifications, desc="Generating/uploading assets..."
+            self._staged_asset_specifications,
+            desc="Generating/uploading assets...",
+            disable=None if self._staged_asset_specifications else True,
+            leave=False,
         ):
             a.prepare_for_deployment(registry=self)
         db.session.commit()

@@ -112,7 +112,9 @@ Assets for new chain nodes
 In chain experiments such as imitation chains, a new node may need a new
 file. Override the node's ``async_on_deploy`` method, which runs in the
 background after the node is created, and deposit the asset with the node as
-its parent. From :class:`~psynet.trial.record.MediaImitationChainNode`:
+its parent, and set ``async_on_deploy_cpu_heavy`` on the node class (see
+:ref:`async_job_cpu_heavy`). From
+:class:`~psynet.trial.record.MediaImitationChainNode`:
 
 .. literalinclude:: ../../../psynet/trial/record.py
    :pyobject: MediaImitationChainNode.async_on_deploy
@@ -197,6 +199,13 @@ rather than derived from the content. If a local asset is deposited again
 with different contents, its token changes and the old URL stops working.
 S3-backed assets use a direct public S3 URL, which changes when the
 contents change. External assets keep their original URL.
+
+Files served from ``/asset/<access_token>`` carry
+``Content-Security-Policy: sandbox``, so a participant's upload can't run as a
+page on the experiment's site; PDF, audio and video files are exempt so browsers can display them.
+HTML, XHTML, SVG, XML, XSL and JavaScript files are sent as downloads. SVGs
+still work as ``img`` sources and JavaScript files as ``script`` sources, but
+a page that must open in the browser belongs in ``static/``.
 
 .. note::
     Earlier PsyNet versions called file assets ``ExperimentAsset`` or ``CachedAsset``, called

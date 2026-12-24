@@ -18,18 +18,18 @@ requirements:
   as well (a wildcard record such as ``*.my-server.example.org``). Each
   experiment is served at a subdomain.
 
-For a live study with several participants at a time, choose a machine with
-at least 16 GB of RAM and 4 CPU cores, such as an AWS ``m7i.xlarge``
-instance. A pilot runs on a smaller machine such as ``m7i.large``. As a rough
-guide, allow 5 GB of RAM for each experiment that runs on the server at the
-same time.
+A pilot runs on a machine with 2 CPU cores and 8 GB of RAM, such as an AWS
+``m7i.large`` instance. A live study usually needs at least 4 cores and 16 GB,
+such as an ``m7i.xlarge``; to size the server for your study, see
+:ref:`choosing_server_size`. Allow 5 GB of RAM for each experiment that runs
+on the server at the same time.
 
 The usual choices are:
 
 - **An AWS EC2 instance provisioned by Dallinger.** One command creates the
   machine, its DNS records and its registration. You pay for the instance
-  while it exists; at the time of writing (January 2026) an ``m7i.xlarge``
-  costs around $0.20 an hour, so a five-hour study costs around $1.
+  while it exists; at the time of writing (October 2026) an ``m7i.xlarge``
+  costs around $0.23 an hour, so a five-hour study costs around $1.
 - **A virtual machine from any cloud provider**, such as Hetzner, Contabo, or
   AWS configured by hand in the console.
 - **A physical machine** run by you or your institution.
@@ -50,6 +50,100 @@ records before you register it; see
    - your SSH key is registered wherever the lab requires it, for example
      on GitLab or on the lab's servers;
    - you have received the lab's credential files (see below).
+
+.. _choosing_server_size:
+
+Choosing a server size
+^^^^^^^^^^^^^^^^^^^^^^
+
+How many participants a server can serve at the same time depends mostly on
+its CPU. What matters is the number taking part at the same moment, not the
+total: recruitment platforms can send many participants within minutes of a
+study opening, so plan for that peak rather than for the average.
+
+In one test, a simple rating experiment (ten static trials and one async
+process) ran on a desktop server with 8 cores, 16 CPU threads and 32 GB of
+RAM (AMD Ryzen 7 5800X). With bots working at a realistic pace, it served up
+to about 640 at once, with a 95th-percentile response time of about 180 ms
+and no errors. That is about 40 participants per CPU thread. At 640 the CPU
+was the limit: the web workers used about 9 threads and the database about
+3, and with more bots the server handled fewer requests a second. Memory
+was not the limit: the experiment used under 5 GB.
+
+.. warning::
+
+   The figures in this section apply to apps deployed with Cloudflare
+   ingress, which have their own database server and a larger database
+   connection pool. Classic-ingress apps share one database server, whose
+   smaller pool caps each app at about 200 participants at a time, whatever
+   the server's size: in the same test, the response time rose to over
+   400 ms at 320 bots while most of the CPU sat idle. Dallinger 12.4 and
+   earlier have the smaller pool for every app.
+
+A cloud vCPU is one CPU thread, often on a slower core, and most experiments
+do more work per page than this one, so as a starting point plan on 20 to 30
+participants at a time per vCPU:
+
+.. list-table::
+   :header-rows: 1
+
+   * - AWS instance
+     - vCPUs
+     - RAM
+     - Participants at a time
+     - Price per hour
+   * - ``m7i.large``
+     - 2
+     - 8 GB
+     - 40–60
+     - $0.12
+   * - ``m7i.xlarge``
+     - 4
+     - 16 GB
+     - 80–120
+     - $0.23
+   * - ``m7i.2xlarge``
+     - 8
+     - 32 GB
+     - 160–240
+     - $0.47
+   * - ``m7i.4xlarge``
+     - 16
+     - 64 GB
+     - 320–480
+     - $0.93
+
+Prices are on-demand Linux prices in the London region (``eu-west-2``) in
+October 2026; US regions are about 15% cheaper. See AWS's lists of
+`instance types <https://aws.amazon.com/ec2/instance-types/>`_ and
+`on-demand prices <https://aws.amazon.com/ec2/pricing/on-demand/>`_.
+These figures are only a starting point. Before a large study, measure your
+own experiment on the server you will use (see
+:ref:`performance_testing_server`), and keep the number of participants
+taking part at once below the capacity it reports.
+
+Experiments with CPU-heavy async jobs, such as tapping experiments
+that analyse recordings with REPP, need extra cores for their worker
+processes, about one core for each. One worker process keeps up with about
+(session length) / (CPU time per job × jobs per participant) participants
+at once; :ref:`performance_testing_async_workers` explains how to estimate
+this and how to set ``worker_processes``.
+
+In experiments where participants wait for each other (see
+:doc:`/code/multiplayer/synchronization`), each barrier adds requests, so
+capacity depends on how often participants reach one. On the same server,
+the ``rock_paper_scissors`` demo, whose pairs choose a move, wait for each
+other and then chat for 30 seconds, served about 560 participants at once.
+The same game in groups of eight served about 400. The ``create_rate_sync``
+demo, whose groups of three pass a barrier after every five-second page,
+served about 140.
+
+The server is a small part of a study's cost. 100 participants at once, paid
+£9 an hour, cost about £900 an hour, while an ``m7i.4xlarge`` that can serve
+several times as many costs under $1 an hour. A server that is too small
+makes pages slow or fail for everyone taking part, which wastes their time
+and your payments, so choose a size with room to spare. Remember to tear the
+server down afterwards: a forgotten ``m7i.4xlarge`` costs about $22 a day.
 
 Configuring your computer
 -------------------------
@@ -89,31 +183,86 @@ Then add the path to ``~/.dallingerconfig``:
     [SSH]
     server_pem = ~/.ssh/my-server.pem
 
+Dallinger accepts an Ed25519, RSA, or ECDSA key. A DSA key has to be replaced;
+see :ref:`replacing-a-dsa-key`.
+
+.. _replacing-a-dsa-key:
+
+Replacing a DSA key
+^^^^^^^^^^^^^^^^^^^
+
+A DSA (DSS) private key cannot be converted to Ed25519, RSA, or ECDSA.
+Check the file named by ``server_pem``:
+
+.. code-block:: bash
+
+    ssh-keygen -l -f ~/.ssh/my-server.pem
+
+``(DSA)`` in that output means the key has to be replaced. Generate a new
+key, and do not overwrite the old file yet:
+
+.. code-block:: bash
+
+    ssh-keygen -t ed25519 -f ~/.ssh/my-new-server.pem
+    chmod 600 ~/.ssh/my-new-server.pem
+
+Install ``~/.ssh/my-new-server.pem.pub`` on the server while a login still
+works. Another authorized key can append it to ``~/.ssh/authorized_keys`` for
+the deploy user:
+
+.. code-block:: bash
+
+    ssh -i ~/.ssh/other-key.pem ubuntu@my-server.example.org 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys' < ~/.ssh/my-new-server.pem.pub
+
+A current OpenSSH client cannot log in with the DSA key, because it no longer
+offers ``ssh-dss``. If that key is the only login, paste the new public key
+in through the server provider's console. Then point ``server_pem`` at
+``~/.ssh/my-new-server.pem`` and confirm it:
+
+.. code-block:: bash
+
+    ssh -i ~/.ssh/my-new-server.pem ubuntu@my-server.example.org
+
+If you provision servers with ``dallinger ec2 provision``, set
+``ec2_default_pem`` to the new key pair's name as well. The file name must
+still match that name, as ``~/.ssh/<ec2_default_pem>.pem``. Dallinger imports
+the key pair into a region when it is missing. An instance that is already
+running still needs the public key in its ``authorized_keys``.
+
 Docker image name
 ^^^^^^^^^^^^^^^^^
 
-PsyNet refuses to deploy over SSH unless ``docker_image_base_name`` is set.
-``psynet debug ssh`` and ``psynet deploy ssh`` build the image on the server
-and do not push it, so any name works and you do not need a Docker registry
-account:
+``psynet debug ssh``, ``psynet deploy ssh`` and ``psynet performance-test
+ssh`` build the image on the server and do not push it, so you need neither
+``docker_image_base_name`` nor a Docker registry account. The image is named
+after the app (``--app``). If you do set ``docker_image_base_name``, it names
+the image instead.
 
-.. code-block:: ini
-
-    [Docker]
-    docker_image_base_name = psynet-experiments
-
-A registry is needed only if you push images yourself; see
-:ref:`docker_registry`.
+A registry is needed only if you push images, for example with
+``psynet deploy heroku --docker``; see :ref:`docker_registry`.
 
 Dashboard credentials and contact email
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Each experiment's dashboard is protected by ``dashboard_user`` and
 ``dashboard_password``. If you leave the password out, a new random one is
-generated for each deployment and printed at the end; ``dallinger ec2
-provision`` requires both to be set. ``contact_email_on_error`` must be a
-valid address: the server uses it to obtain HTTPS certificates from Let's
-Encrypt, and participants see it on error pages.
+generated for each deployment and saved in its ``launch-info.json`` (see
+:ref:`ssh_server_launch_info`); ``dallinger ec2
+provision`` requires ``dashboard_password`` to be set (``dashboard_user``
+defaults to ``admin``).
+
+Set ``contact_email_on_error`` to a real address in ``~/.dallingerconfig``:
+participants see it on error pages, and the server uses it to obtain HTTPS
+certificates from Let's Encrypt. Server commands (``dallinger docker-ssh
+servers add``, ``servers upgrade`` and ``dallinger ec2 provision``) read it
+only from ``~/.dallingerconfig`` or the environment, never from an
+experiment's ``config.txt``, because a server isn't tied to one experiment.
+They reject placeholders such as ``XXX@gmail.com``, the value in PsyNet's
+experiment template, and ``dallinger ec2 provision`` refuses to start
+without a real address. ``servers add`` and ``servers upgrade`` save an
+address with the server and print it with where it came from: the one you
+pass with ``--contact-email``, else one already saved, else
+``contact_email_on_error``.
 
 .. code-block:: ini
 
@@ -157,12 +306,16 @@ Registering the server
 
       This takes a few minutes. If Docker is not installed, Dallinger installs
       it, including the Docker Compose plugin, and adds your user to the
-      ``docker`` group. The ``--host`` value is the name you pass as
-      ``--server`` in later commands, and experiments are served at
+      ``docker`` group. With classic ingress (the default), on a server that
+      Dallinger hasn't set up yet, it then starts the shared services that
+      experiments use (see :ref:`ssh_server_shared_services`) and prints the
+      log viewer's password once; note it. The ``--host`` value is the name
+      you pass as ``--server`` in later commands, and experiments are served at
       ``https://<app>.my-server.example.org``.
 
-      You can register a server by IP address instead of a name. Deployments
-      then need ``--dns-host`` as well; see :ref:`ssh_server_addresses`.
+      You can register a server by IP address instead of a name. Then also
+      pass its public DNS name, for example ``--dns-host
+      my-server.example.org``; see :ref:`ssh_server_addresses`.
 
    .. tab-item:: AWS (automatic)
       :sync: aws
@@ -193,15 +346,18 @@ Registering the server
       **Domain.** Register a domain in Route 53, or host an existing domain's
       DNS there, and wait until the registration is complete. Each server
       gets a subdomain of it, such as ``memory-lab.cool-psychology.org``.
-      Dallinger looks up the hosted zone from the last two parts of the name,
-      so the domain must have the form ``cool-psychology.org``.
+      Dallinger uses the hosted zone that the name ends with, choosing the
+      longest match.
 
       **Key pair.** In the EC2 console, create a key pair and download its PEM
       file to ``~/.ssh`` (for example ``~/.ssh/cool-psychology.pem``). Set
       ``ec2_default_pem`` to the key pair's name, without path or extension,
       and ``server_pem`` to the file. Dallinger finds the file by this name,
       as ``~/.ssh/<ec2_default_pem>.pem``, so the file name must match the
-      key pair name. Keep only one ``server_pem`` line in
+      key pair name. A new instance accepts only this key pair, so
+      ``server_pem`` must hold the same private key as that file, without a
+      passphrase; ``dallinger ec2 provision`` checks this before it
+      boots an instance. Keep only one ``server_pem`` line in
       ``~/.dallingerconfig``.
 
       .. code-block:: ini
@@ -211,7 +367,9 @@ Registering the server
           server_pem = ~/.ssh/cool-psychology.pem
 
       If the key pair does not exist in the region you provision in, Dallinger
-      imports it there from the local file.
+      imports it there from the local file. AWS does not issue DSA keys. If
+      ``server_pem`` is a DSA key you created yourself, replace it as
+      described in :ref:`replacing-a-dsa-key`.
 
       **Provision.** List the regions with ``dallinger ec2 list regions`` and
       choose the one closest to your participants. Then run:
@@ -231,12 +389,20 @@ Registering the server
       experiment keeps many participant uploads on the server with
       ``LocalStorage``.
 
-      Provisioning takes a few minutes. The server is registered twice, under
-      its AWS hostname and under the ``--dns-host`` name, so always pass the
-      ``--dns-host`` name as ``--server`` (here
-      ``memory-lab.cool-psychology.org``). Experiments are served at
-      ``https://<app>.memory-lab.cool-psychology.org``. For the other ``ec2``
-      commands and what provisioning does, see
+      Provisioning takes a few minutes. It also starts the shared services
+      that experiments use (see :ref:`ssh_server_shared_services`) and prints
+      the log viewer's password once; note it. The server is registered
+      twice, under its AWS hostname and under the ``--dns-host`` name (here
+      ``memory-lab.cool-psychology.org``); pass the ``--dns-host`` name as
+      ``--server``. You can deploy once your computer resolves the new DNS
+      records, which can take up to about five minutes (15 if you looked a
+      name up before it existed). Experiments are
+      served at ``https://<app>.memory-lab.cool-psychology.org``. If
+      anything fails after the instance is launched, it keeps running and
+      costs money: provisioning prints the ``dallinger ec2 teardown`` command
+      that removes it and, if the setup had started, the commands that finish
+      it instead.
+      For the other ``ec2`` commands and what provisioning does, see
       :doc:`/deploy/reference/aws_automatic_provisioning`.
 
       .. lab-note::
@@ -259,11 +425,82 @@ List the registered servers, then connect to yours:
     psynet apps ssh --server my-server.example.org
 
 A new server reports ``No apps found.`` To check the whole path, deploy a
-pilot of any experiment and open ``https://<app>.<server>`` as described in
-:doc:`/deploy/running_a_study`. The first deployment also starts the log
-viewer at ``https://logs.<server>``; its username is ``dallinger`` and its
-password is the dashboard password of that first deployment. To change it,
-run ``dallinger docker-ssh set-dozzle-password --server <server>``.
+pilot of any experiment and open ``https://<app>.<server DNS name>`` as
+described in :doc:`/deploy/running_a_study`. On a server with classic ingress,
+the log viewer is at ``https://logs.<server DNS name>``. Its username is
+``dallinger``, and its password is the random one printed when the shared
+services were set up. On a server set up by an older Dallinger, it is the
+dashboard password of the server's first deployment, and ``servers upgrade``
+keeps it. The server keeps it as ``DOZZLE_PASSWORD`` in
+``~/dallinger/.env.json``, and each deployment also saves it as
+``logs_password`` in its ``launch-info.json``. To change it, run
+``dallinger docker-ssh set-dozzle-password --server <server>``. Servers with
+Cloudflare ingress have no log viewer (see :ref:`ssh_server_cloudflare`).
+
+.. _upgrading_an_existing_server:
+
+Upgrading an existing server
+----------------------------
+
+On a server set up by a Dallinger version without ``dallinger docker-ssh
+servers upgrade``, run that command once, after you update Dallinger (for an
+experiment, by updating its PsyNet pin; see :ref:`dependencies_updating_psynet`).
+Deployments usually keep working without it (see
+:ref:`deploy_troubleshooting_not_set_up` for when they don't), but the upgrade
+makes the server's HTTPS certificates persist and applies current database
+settings. It also protects the server from older Dallinger versions. Run it
+when no classic experiment on the server is live, because it briefly restarts
+the shared services:
+
+.. code-block:: bash
+
+    dallinger docker-ssh servers upgrade --host my-server.example.org
+
+.. _upgrading_to_postgresql_18:
+
+On a server set up by Dallinger 13.0 or earlier, the upgrade also moves the
+shared database from PostgreSQL 12 to 18. While it copies the databases, it
+stops every classic app on the server, so run it when no app has participants.
+The move normally runs without problems, but as a precaution, first export
+the data of the apps you still need with ``psynet export ssh --app <app>``
+(see :doc:`/data/exporting_data`). On a server that runs PostgreSQL 18, new
+or moved, no one may deploy with PsyNet 13 or earlier or with PsyNet
+14.0.0rc1 to rc3, which use Dallinger 12 or earlier. Nor may anyone run
+``servers upgrade`` on it with Dallinger 13.0. Any of these can take every
+classic app on the server offline. Notify everyone who deploys to the server.
+
+A Cloudflare-ingress app runs its own database, which ``servers upgrade``
+doesn't move. An app deployed with Dallinger 13.0 or earlier keeps PostgreSQL
+12 when you update it with ``--update``. To move it, export its data with
+``psynet export ssh --app <app>``, destroy it with ``psynet destroy ssh``, and
+deploy it again under the same name with ``--archive`` (see
+:doc:`/deploy/reference/deploy_from_archive`).
+
+`Moving to PostgreSQL 18
+<https://dallinger.readthedocs.io/latest/docker_support.html#moving-to-postgresql-18>`__
+in the Dallinger documentation gives the details, including how to remove the
+old database volume afterwards.
+
+The upgrade writes the Let's Encrypt contact email into the server's
+``Caddyfile``: the one you pass with ``--contact-email``, else the one saved
+with the server, else ``contact_email_on_error`` from ``~/.dallingerconfig``
+or the environment.
+A server registered by an older Dallinger has no saved email, so a deployment
+there stops if the only ``contact_email_on_error`` it finds is a placeholder
+such as ``XXX@gmail.com``. To save an email without restarting anything,
+run ``servers add`` again; it keeps the server's other saved settings:
+
+.. code-block:: bash
+
+    dallinger docker-ssh servers add --host my-server.example.org --contact-email you@example.org
+
+Make sure that everyone who deploys to that server updates Dallinger too.
+Older versions can no longer deploy there: unless the SSH user is ``root``,
+their deployments fail with ``PermissionError: [Errno 13] Permission
+denied`` before they change the shared files. An older deployment without
+``--app`` may first offer to destroy the server's other experiments. Decline:
+accepting destroys them, and the deployment still fails. See
+:ref:`ssh_server_shared_services` for what the upgrade changes.
 
 Stopping and removing the server
 --------------------------------
@@ -292,25 +529,27 @@ Stopping and removing the server
 
       .. code-block:: bash
 
-          dallinger ec2 stop --name memory-lab --region us-east-1 \
-              --dns-host memory-lab.cool-psychology.org
-          dallinger ec2 start --name memory-lab --region us-east-1 \
-              --dns-host memory-lab.cool-psychology.org
+          dallinger ec2 stop --name memory-lab --region us-east-1
+          dallinger ec2 start --name memory-lab --region us-east-1
 
-      Stopping removes the DNS records and starting recreates them. The AWS
-      hostname changes when the instance restarts, so keep using the
-      ``--dns-host`` name as ``--server``. The experiments restart with the
+      Stopping removes the DNS records and starting recreates them, for the
+      ``--dns-host`` name saved at provisioning. The AWS hostname changes
+      when the instance restarts, so keep using the ``--dns-host`` name as
+      ``--server``. The experiments restart with the
       instance; check that they work before recruiting again.
 
       When the study is over, export all data, then terminate the instance:
 
       .. code-block:: bash
 
-          dallinger ec2 teardown --name memory-lab --region us-east-1 \
-              --dns-host memory-lab.cool-psychology.org
+          dallinger ec2 teardown --name memory-lab --region us-east-1
 
       Teardown deletes the instance with every database on it, removes the
-      DNS records and removes both server registrations. Data you have not
-      exported is lost. Teardown only finds a running instance, so start a
+      DNS records and removes both server registrations. On another
+      computer, after a provision you finished with the printed ``servers
+      add`` commands, or for an instance provisioned by an older Dallinger, add
+      ``--dns-host`` with its name to ``stop``, ``start`` and ``teardown``
+      (see :ref:`aws_automatic_provisioning`). Data you have not exported is
+      lost. Teardown only finds a running instance, so start a
       stopped server first with ``dallinger ec2 start``. ``dallinger ec2 list
       instances --running`` shows the instances that are still running.

@@ -108,6 +108,9 @@ Pages and controls
     with buttons, text boxes and audio recording. :doc:`/design/pages`,
     :doc:`/code/writing_pages`.
 
+`features/back_button <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/back_button>`__
+    Instruction pages with Back buttons that show the previous page at once. :ref:`going_back_to_the_previous_page`.
+
 `features/modular_page <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/modular_page>`__
     A gallery of prompt and control combinations, ending with custom
     ``Prompt`` and ``Control`` classes. :doc:`/code/pages/control_gallery`.
@@ -211,6 +214,28 @@ Trials
     A 1-up/1-down staircase written with ``Trial.cue`` and ``while_loop``,
     with the adaptive rule in a separate, testable module.
 
+`features/staircase_on_one_page <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/staircase_on_one_page>`__
+    A brightness staircase on ordinary trial pages that answer on a key press,
+    while a ``GeometricStaircaseTrialMaker`` chooses the next brightness
+    difference after each answer.
+
+`experiments/flanker <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/flanker>`__
+    An Eriksen flanker reaction time task: a fixation cross, a row of arrows
+    and a key press per trial, with each trial following the last without
+    waiting for the server and reaction times measured from the frame that
+    shows the arrows. :doc:`/code/trials/keeping_a_task_on_one_page`.
+
+`features/rapid_ratings <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/rapid_ratings>`__
+    Picture ratings that show each picture as soon as the previous one is
+    rated, with ``prepare_trials_in_advance`` and a page module that preloads
+    the upcoming pictures. :doc:`/code/trials/keeping_a_task_on_one_page`.
+
+`features/rapid_ratings_built_in <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/rapid_ratings_built_in>`__
+    The same picture ratings with a built-in ``ImagePrompt`` and
+    ``PushButtonControl``: the browser swaps in each trial's page, rendered in
+    advance, as soon as the previous picture is rated.
+    :ref:`showing_the_next_trials_without_waiting`.
+
 Chains
 ------
 
@@ -305,6 +330,10 @@ Stimuli, media and recording
     ``VideoPrompt`` and ``VideoRecordControl``: clipped playback, separate
     soundtracks, and recording from the camera and screen.
 
+`features/background_recording <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/background_recording>`__
+    Camera recording alongside ordinary button answers, comparing optional
+    clips with required trial recordings.
+
 `features/assets <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/assets>`__
     ``asset`` declaring remote files, local files, folders and generated
     files, and saving participant input as a new asset.
@@ -375,7 +404,7 @@ Participants
 Groups
 ------
 
-`experiments/simple_sync_group <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/simple_sync_group>`__
+`features/group_closer <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/group_closer>`__
     ``SimpleGrouper``, ``GroupBarrier`` and ``GroupCloser``: groups of three
     with roles, later regrouped into pairs. :doc:`/design/groups`,
     :doc:`/code/multiplayer/synchronization`.
@@ -397,14 +426,92 @@ Groups
 `experiments/rock_paper_scissors <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/rock_paper_scissors>`__
     A two-player game with scored rounds and a chat after each round.
 
+`experiments/crowd_estimate <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/crowd_estimate>`__
+    A wisdom-of-crowds estimation game in an open lobby: groups of up to
+    four may start short and take latecomers until the game starts, a
+    player who stops responding is failed, and the others carry on while
+    at least three remain. Each question is one cued
+    trial per player, with the group's median on the node they share.
+    :doc:`/code/multiplayer/synchronization`.
+
+`experiments/story_chain <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/story_chain>`__
+    Groups of three write a story one sentence at a time. Each turn is a
+    cued round whose definition stores the writer, chosen by seat, and
+    whose node stores the sentence as soon as the writer submits it. A
+    member who leaves plays no more turns, and the next seat writes in their
+    place.
+    :doc:`/code/multiplayer/writing_a_round_based_experiment`.
+
+`experiments/ultimatum_pairing <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/ultimatum_pairing>`__
+    An ultimatum game in cohorts, formed by a grouper that starts cohorts short
+    and lets latecomers join. Each round re-pairs the cohort with a ``Regrouper``, and an odd
+    player out sits out. Each round is one cued trial per player, with
+    role-specific pages and the pair's result on the node its trials share.
+    :doc:`/code/multiplayer/writing_a_round_based_experiment`.
+
+`experiments/microsociety <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/microsociety>`__
+    A fishing microsociety of three whose members are replaced one at a
+    time: a newcomer is admitted at the start of the next round, where they
+    read the society's recent catches and the tips of members who have
+    left, and the longest-serving member then retires and leaves a tip.
+    :doc:`/code/multiplayer/synchronization`.
+
+`experiments/public_goods <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/public_goods>`__
+    A repeated public goods game in groups of three that carries on with two
+    when a member returns the study or stops responding, who is failed, and
+    fails the last player left. Each round is one
+    cued trial per player that pays its bonus, with the group's pot on the
+    round they share. :doc:`/code/multiplayer/synchronization`.
+
+`experiments/rock_paper_scissors_live <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/rock_paper_scissors_live>`__
+    Pairs play two live games of rock, paper, scissors, each on one page.
+    Each game is a cued trial per player, whose answer is the player's part
+    of the game's outcome. The trial's definition sets how many throws the
+    game has and the bonus that the game pays for a throw won. Part 1 of
+    :doc:`/code/multiplayer/live_game_tutorial`.
+
+`experiments/snake_live <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/snake_live>`__
+    In this live game, two to four players each steer a snake around a
+    shared board. The game moves every snake a square on each tick, and each
+    page sends only the player's turns and draws the views as they arrive. Each
+    piece of food eaten pays a bonus. Part 2 of :doc:`/code/multiplayer/live_game_tutorial`.
+
+`experiments/shared_canvas_live <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/shared_canvas_live>`__
+    In this live game, two to eight players move around a shared canvas
+    with the arrow keys and collect coins. The server works out every player's
+    position from the moves their page sends. The page predicts the player's
+    own moves, and draws the other players by interpolating between the
+    game's ticks. Each coin pays a bonus. Part 3 of :doc:`/code/multiplayer/live_game_tutorial`.
+
+`experiments/bargaining_live <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/bargaining_live>`__
+    The live counterpart of ``ultimatum_pairing``: a cohort of four is
+    re-paired every round, and each pair bargains over a stake for up to a
+    minute, with either player free to propose a split, change it, or accept
+    their partner's. Each round is one cued trial per player that starts the
+    pair's game. :doc:`/code/multiplayer/live_games`.
+
+`experiments/public_goods_live <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/public_goods_live>`__
+    The live counterpart of ``public_goods``: each round, the members of a
+    team of three see each other's contributions to the pot as they change,
+    and can change their own until the time is up. The pot is on the round
+    the team shares. :doc:`/code/multiplayer/live_games`.
+
+`experiments/microsociety_live <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/microsociety_live>`__
+    The live counterpart of ``microsociety``, played as one continuous
+    game: the members of a fishing society steer boats between fishing
+    spots and see who catches what, where, while newcomers sail onto the
+    lake and each member leaves once their time is up or a newcomer takes
+    their place. :ref:`live-games-join-and-finish`.
+
 `features/websocket_chatroom <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/websocket_chatroom>`__
     A multi-room chat written directly on WebSockets rather than
     ``psynet.chatroom``. Clients exchange messages on one shared channel and
     filter them by room. The experiment's ``receive_message`` stores each
     message in a custom table, ``publish_to_subscribers`` sends room
     occupancy to every client, and a custom route returns a room's history
-    to late joiners. ``config.txt`` sets ``num_chatrooms``,
-    ``chatroom_max_occupancy`` and ``chatroom_show_history``.
+    to late joiners. The experiment registers the config keys
+    ``num_chatrooms``, ``chatroom_max_occupancy`` and
+    ``chatroom_show_history``, which you can set in ``config.txt``.
     :doc:`/code/multiplayer/realtime_interaction`.
     :doc:`/code/pages/custom_routes`.
 

@@ -11,13 +11,14 @@ waiting partners are not woken while later poller skips still lock their rows.
 The poller uses a fresh session per visit, so wake deferral is stored in a
 context variable rather than ``session.info``.
 A hold consumed immediately after skipping a released wait is marked
-``silent`` on the durable record so catch-up overlays stay a spinner for that
-visit. ``GET /timeline`` and ``POST /response`` skip ready holds under a
-participant row lock, but they do not share that lock protocol. The page
+``silent`` on the durable record so catch-up overlays stay a spinner for the
+first ``CATCH_UP_SPINNER_SECONDS`` of that visit. ``GET /timeline`` and
+``POST /response`` skip ready holds under a participant row lock, but they do not share that lock protocol. The page
 lifecycle developer docs describe the resume protocol.
 """
 
-import json
+import copy
+import time
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -25,7 +26,8 @@ from datetime import timedelta
 
 from dallinger import db
 from dallinger.models import timenow
-from markupsafe import Markup, escape
+from dominate.dom_tag import dom_tag
+from markupsafe import Markup
 from sqlalchemy import (
     Boolean,
     Column,
@@ -40,16 +42,35 @@ from sqlalchemy.orm import relationship
 from psynet.data import SQLBase, SQLMixin, register_table
 from psynet.db import _SessionQueue, forbid_commits
 from psynet.timeline import Page, get_template
-from psynet.utils import call_function_with_context, get_logger, get_translator
+from psynet.utils import (
+    call_function_with_context,
+    call_if_callable,
+    finalize_template_value,
+    get_logger,
+    get_translator,
+)
 
 _TIMELINE_HOLD_CHANNEL = "psynet_timeline_hold"
 
+# Partners normally catch up well within this, so the spinner doesn't flash
+# a message; the browser's next safety poll after it shows the message.
+CATCH_UP_SPINNER_SECONDS = 3.0
+
+RESERVED_DIRECT_MESSAGE_TYPES = frozenset({"timeline_hold_wake"})
+"""Directed message types that only PsyNet itself may send.
+
+The browser trusts directed messages of these types, so
+:meth:`psynet.experiment.Experiment.publish_to_participants` refuses them.
+"""
+
 
 def _timeline_hold_channel(participant_id):
-    """Return the Redis/Websocket channel for one participant's holds.
+    """Return the WebSocket channel a participant's hold socket subscribes to.
 
-    No colon: Dallinger splits browser-sent messages at the first colon to
-    find the channel, so the browser's listening probe needs a colon-free name.
+    Any page can publish on it, so it carries only the browser's listening
+    probe; wakes are directed messages (see :func:`_publish_wakes`). No colon:
+    Dallinger splits browser-sent messages at the first colon to find the
+    channel, so the probe needs a colon-free name.
     """
     return f"{_TIMELINE_HOLD_CHANNEL}_{participant_id}"
 
@@ -148,15 +169,35 @@ def _queue_timeline_hold_wake(
         )
 
 
-def _queue_arrival_update(participant_id, *, hold_message=None, notice=None):
-    """Queue an arrival-progress or partner-ready update after the next commit."""
+def _queue_arrival_update(
+    participant_id, *, hold_message=None, notice=None, removed=False, refresh=False
+):
+    """Queue an arrival-progress or partner-ready update after the next commit.
+
+    The browser shows ``notice``, or hides its notice if ``notice`` is
+    ``None``. ``removed`` marks a notice that the participant was removed
+    from their group, which pages that hide arrival notices still show.
+    With ``refresh``, it fetches the participant's notice and
+    the ready seats of their groups instead (see
+    :func:`psynet.sync.arrival_notice_payload`), which are read after the
+    commit and so count every arrival committed by then. Updates queued
+    for a participant in one transaction are merged.
+    """
     try:
-        _pending_wakes.get()[f"arrival:{participant_id}"] = {
+        key = f"arrival:{participant_id}"
+        previous = _pending_wakes.get().get(key, {})
+        update = {
             "participant_id": participant_id,
             "reason": "arrival_update",
-            "hold_message": hold_message,
-            "notice": notice,
+            "hold_message": hold_message or previous.get("hold_message"),
         }
+        if refresh or previous.get("refresh"):
+            update["refresh"] = True
+        else:
+            update["notice"] = notice
+            if removed:
+                update["removed"] = True
+        _pending_wakes.get()[key] = update
     except Exception:
         logger.warning(
             "Failed to queue an arrival update for participant %s.",
@@ -165,25 +206,93 @@ def _queue_arrival_update(participant_id, *, hold_message=None, notice=None):
         )
 
 
+def _queue_failure_redirect(participant_id, page_uuid):
+    """Queue a message that moves a failed participant's open page on after the next commit.
+
+    For a participant failed from another request, such as the dashboard,
+    who would otherwise stay on their page until they submit or reload. Only
+    pages with a group websocket receive it (see
+    :func:`psynet.timeline._arrival_updates_for`), and the browser ignores it
+    unless it still shows ``page_uuid``. A held page is moved on by its hold
+    wake instead, so nothing is queued then.
+    """
+    try:
+        pending = _pending_wakes.get()
+        if page_uuid is None or any(
+            wake.get("participant_id") == participant_id
+            and wake.get("reason") == "participant_failed"
+            for wake in pending.values()
+        ):
+            return
+        pending[f"failed:{participant_id}"] = {
+            "participant_id": participant_id,
+            "reason": "participant_failed",
+            "page_uuid": page_uuid,
+        }
+    except Exception:
+        logger.warning(
+            "Failed to queue a failure redirect for participant %s.",
+            participant_id,
+            exc_info=True,
+        )
+
+
+def _queue_countdown_update(participant_id, release_time, *, hold_message=None):
+    """Queue a new ``{SECONDS}`` countdown target (epoch seconds, or ``None``) after the next commit.
+
+    ``hold_message`` is the hold copy re-rendered for the new target, for
+    ``waiting_message`` functions whose text depends on it.
+    """
+    release_in_ms = (
+        None if release_time is None else round((release_time - time.time()) * 1000)
+    )
+    try:
+        _pending_wakes.get()[f"countdown:{participant_id}"] = {
+            "participant_id": participant_id,
+            "reason": "countdown",
+            "hold_message": hold_message,
+            "release_in_ms": release_in_ms,
+        }
+    except Exception:
+        logger.warning(
+            "Failed to queue a countdown update for participant %s.",
+            participant_id,
+            exc_info=True,
+        )
+
+
 def default_group_barrier_arrival_message(
     *, kind, waiting_count, group_size, **_kwargs
 ):
-    """Return default GroupBarrier arrival copy for one recipient.
+    """Return default GroupBarrier arrival copy for one participant.
 
-    Pair holds keep the title only. Larger groups report how many members are
-    not ready yet. Notices tell people still on an earlier page that partners
-    are already waiting.
+    Notices tell people still on an earlier page that partners are already
+    waiting, ``"late"`` tells someone who was too slow that their group
+    went on without them, ``"waited_too_long"`` tells someone who waited
+    too long that the others didn't arrive, and ``"not_admitted"`` tells a
+    pending member that the group did not admit them.
     """
     _p = get_translator(context=True)
-    remaining = max(group_size - waiting_count, 0)
-    if kind == "hold":
-        if group_size <= 2 or remaining == 0:
-            return None
-        return _p("timeline_hold", "{REMAINING} of {TOTAL} not ready yet").format(
-            REMAINING=remaining,
-            TOTAL=group_size,
+    if kind == "not_admitted":
+        return _p(
+            "timeline_hold", "We couldn't add you to a group in time. Please continue."
         )
-    if group_size == 2:
+    if kind == "waited_too_long":
+        if group_size <= 2:
+            return _p(
+                "timeline_hold", "Your partner didn't arrive in time. Please continue."
+            )
+        return _p(
+            "timeline_hold",
+            "Not everyone in your group arrived in time. Please continue.",
+        )
+    if kind == "late":
+        if group_size <= 2:
+            return _p(
+                "timeline_hold", "Your partner went on without you. Please continue."
+            )
+        return _p("timeline_hold", "Your group went on without you. Please continue.")
+    if group_size <= 2:
         return _p("timeline_hold", "Your partner is ready.")
     return _p("timeline_hold", "{ARRIVED}/{TOTAL} of your group are ready.").format(
         ARRIVED=waiting_count,
@@ -191,25 +300,64 @@ def default_group_barrier_arrival_message(
     )
 
 
-def _html_overlay_line(text):
-    """Escape overlay text unless the author passed trusted ``Markup``."""
-    if text is None:
-        return ""
-    if isinstance(text, Markup):
-        return str(text)
-    return str(escape(text))
+def _is_message_function(message):
+    """Return whether a hold ``waiting_message`` is a function of the participant (dominate tags are callable too)."""
+    return callable(message) and not isinstance(message, dom_tag)
 
 
-def compose_hold_overlay_html(title_html, progress_text=None):
-    """Join a hold title with an optional progress line."""
-    title = f'<span class="psynet-timeline-hold-title">{title_html}</span>'
-    if not progress_text:
-        return title
-    return (
-        f"{title}"
-        f'<span class="psynet-timeline-hold-progress">'
-        f"{_html_overlay_line(progress_text)}</span>"
+def _reject_countdown(waiting_message, owner, argument="waiting_message"):
+    """Raise if a plain ``waiting_message`` has a ``{SECONDS}`` countdown that ``owner`` can't fill in."""
+    if not _is_message_function(waiting_message) and "{SECONDS}" in str(
+        waiting_message or ""
+    ):
+        raise ValueError(
+            f"{owner} has no release time to count down to, so its {argument} "
+            "would only ever show '…' for {SECONDS}. Remove the placeholder."
+        )
+
+
+def default_hold_progress(waiting_count, group_size):
+    """Return the waiting indicator's progress line, or ``None`` for pairs and full groups."""
+    remaining = max(group_size - waiting_count, 0)
+    if group_size <= 2 or remaining == 0:
+        return None
+    _p = get_translator(context=True)
+    return _p("timeline_hold", "{REMAINING} of {TOTAL} not ready yet").format(
+        REMAINING=remaining,
+        TOTAL=group_size,
     )
+
+
+class HoldMessage:
+    """A waiting message that sets its own progress line; see :func:`psynet.sync.hold_message`."""
+
+    def __init__(self, title, progress=None):
+        self.title = title
+        self.progress = progress
+
+    def __str__(self):
+        return " ".join(str(part) for part in (self.title, self.progress) if part)
+
+
+def compose_hold_overlay_html(title, progress_text=None):
+    """Join a hold title with an optional progress line as ``Markup``.
+
+    A :class:`HoldMessage` title brings its own progress line, which replaces
+    ``progress_text``.
+
+    Plain strings are escaped; trusted ``Markup`` and dominate tags are kept as
+    HTML, as in page templates.
+    """
+    if isinstance(title, HoldMessage):
+        title, progress_text = title.title, title.progress
+    html = Markup('<span class="psynet-timeline-hold-title">{}</span>').format(
+        "" if title is None else finalize_template_value(title)
+    )
+    if progress_text:
+        html += Markup('<span class="psynet-timeline-hold-progress">{}</span>').format(
+            finalize_template_value(progress_text)
+        )
+    return html
 
 
 def _copy_pending_wakes(wakes):
@@ -219,7 +367,7 @@ def _copy_pending_wakes(wakes):
 
 @contextmanager
 def _defer_timeline_hold_wakes():
-    """Hold Redis wake publishes across inner commits, then flush on exit.
+    """Hold directed wake sends across inner commits, then flush on exit.
 
     The barrier poller nests this context around a sweep so stacked poller
     skips can finish before partners overlay-resume. Last-arrival GET/POST do
@@ -260,29 +408,33 @@ def _stash_committed_wakes(pending):
 
 
 def _publish_wakes(wakes):
-    """Publish copied wake payloads on their participant Redis channels."""
+    """Send copied wake payloads to their participants as directed messages.
+
+    Directed messages reach only sockets that carry the participant's
+    token. A participant's hold channel is public, so nothing is published
+    on it.
+    """
     if not wakes:
         return
-    try:
-        from collections import defaultdict
+    from collections import defaultdict
 
-        by_channel = defaultdict(list)
-        for wake in wakes:
-            payload = dict(wake)
-            participant_id = payload.pop("participant_id", None)
-            channel = (
-                _timeline_hold_channel(participant_id)
-                if participant_id is not None
-                else _TIMELINE_HOLD_CHANNEL
+    by_participant = defaultdict(list)
+    for wake in wakes:
+        payload = dict(wake)
+        by_participant[payload.pop("participant_id")].append(payload)
+    for participant_id, targets in by_participant.items():
+        try:
+            from dallinger.experiment_server.sockets import publish_to_participants
+
+            publish_to_participants(
+                {"type": "timeline_hold_wake", "targets": targets}, [participant_id]
             )
-            by_channel[channel].append(payload)
-        for channel, targets in by_channel.items():
-            db.redis_conn.publish(
-                channel,
-                json.dumps({"type": "timeline_hold_wake", "targets": targets}),
+        except Exception:
+            logger.warning(
+                "Failed to publish timeline hold wake to participant %s.",
+                participant_id,
+                exc_info=True,
             )
-    except Exception:
-        logger.warning("Failed to publish timeline hold wake.", exc_info=True)
 
 
 def _publish_timeline_hold_wakes(pending):
@@ -327,6 +479,17 @@ class TimelineHoldRecord(SQLBase, SQLMixin):
 
     def _elapsed_at(self, timestamp):
         return max(0.0, (timestamp - self.started_at).total_seconds())
+
+    def is_silent(self):
+        """Return whether this catch-up hold still shows a bare spinner.
+
+        A catch-up hold that is still waiting after
+        ``CATCH_UP_SPINNER_SECONDS`` is waiting for someone, such as a
+        partner who never arrives, so it shows its waiting message.
+        """
+        return bool(self.silent) and (
+            self._elapsed_at(timenow()) < CATCH_UP_SPINNER_SECONDS
+        )
 
     def account_until(self, participant, timestamp):
         """Account newly elapsed visible waiting time through ``timestamp``."""
@@ -412,7 +575,12 @@ class TimelineHoldRecord(SQLBase, SQLMixin):
 
 
 class _TimelineHoldPage(Page):
-    """Internal page checkpoint that preserves the preceding browser page."""
+    """Internal page checkpoint that preserves the preceding browser page.
+
+    With a ``waiting_screen``, the hold instead shows the page that function
+    returns, rendered with this hold's browser attributes so the browser
+    still waits for the release.
+    """
 
     is_timeline_hold = True
 
@@ -424,18 +592,20 @@ class _TimelineHoldPage(Page):
         max_wait_time,
         fix_time_credit,
         check_interval,
-        content=None,
+        waiting_message=None,
         message_kind=None,
         fail_on_timeout=True,
         on_timeout=None,
+        waiting_screen=None,
     ):
         self.hold_id = hold_id
         self.expected_wait = expected_wait
         self.max_wait_time = max_wait_time
         self.fix_time_credit = fix_time_credit
         self.check_interval = check_interval
-        self.content = content
+        self.waiting_message = waiting_message
         self.message_kind = message_kind
+        self.waiting_screen = waiting_screen
         self._fail_on_timeout = fail_on_timeout
         self.on_timeout = on_timeout
         super().__init__(
@@ -449,10 +619,12 @@ class _TimelineHoldPage(Page):
     def consume(self, experiment, participant):
         super().consume(experiment, participant)
         now = timenow()
+        # Resolve a participant-specific budget once; polls use the saved deadline.
+        max_wait_time = call_if_callable(
+            self.max_wait_time, participant=participant, experiment=experiment
+        )
         deadline_at = (
-            None
-            if self.max_wait_time is None
-            else now + timedelta(seconds=self.max_wait_time)
+            None if max_wait_time is None else now + timedelta(seconds=max_wait_time)
         )
         record = TimelineHoldRecord(
             participant=participant,
@@ -463,7 +635,7 @@ class _TimelineHoldPage(Page):
             started_at=now,
             deadline_at=deadline_at,
             expected_wait=self.expected_wait,
-            max_wait_time=self.max_wait_time,
+            max_wait_time=max_wait_time,
             fix_time_credit=self.fix_time_credit,
             actual_wait_seconds=0.0,
             credited_wait_seconds=0.0,
@@ -598,10 +770,10 @@ class _TimelineHoldPage(Page):
         if participant is None:
             return False
         record = self.get_hold_record(participant)
-        return bool(record is not None and record.silent)
+        return record is not None and record.is_silent()
 
-    def translated_content(self):
-        """Translate framework-provided hold messages for this participant."""
+    def translated_waiting_message(self, participant):
+        """Return the hold message for this participant, translating framework-provided ones."""
         _p = get_translator(context=True)
         if self.message_kind == "barrier":
             return _p("timeline_hold", "Waiting for other participants…")
@@ -610,9 +782,13 @@ class _TimelineHoldPage(Page):
                 "timeline_hold",
                 "Please wait, the experiment should continue shortly...",
             )
-        return self.content
+        if _is_message_function(self.waiting_message):
+            return call_function_with_context(
+                self.waiting_message, participant=participant
+            )
+        return self.waiting_message
 
-    def overlay_html(self, participant=None):
+    def overlay_html(self, participant):
         """Return hold copy as HTML for both Jinja and the dynamic overlay.
 
         Trusted ``Markup`` is preserved; plain strings are escaped so a refresh
@@ -620,15 +796,9 @@ class _TimelineHoldPage(Page):
         """
         if self._is_silent_for(participant):
             return compose_hold_overlay_html("", None)
-        content = self.translated_content()
-        if content is None:
-            title_html = ""
-        elif isinstance(content, Markup):
-            title_html = str(content)
-        else:
-            title_html = str(escape(content))
         return compose_hold_overlay_html(
-            title_html, self.hold_progress_text(participant)
+            self.translated_waiting_message(participant),
+            self.hold_progress_text(participant),
         )
 
     def hold_progress_text(self, participant):
@@ -654,15 +824,22 @@ class _TimelineHoldPage(Page):
             remaining_timeout_ms = max(
                 0, round((record.deadline - timenow()).total_seconds() * 1000)
             )
+        # Read once so the message and flag agree at CATCH_UP_SPINNER_SECONDS.
+        silent = record.is_silent()
         return {
             "channel": _timeline_hold_channel(participant.id),
             "hold_id": self.hold_id,
-            "message": self.overlay_html(participant),
+            "message": (
+                compose_hold_overlay_html("", None)
+                if silent
+                else self.overlay_html(participant)
+            ),
             "page_uuid": participant.page_uuid,
             "wake_token": record.wake_token,
             "safety_poll_ms": round(self.check_interval * 1000),
             "timeout_ms": remaining_timeout_ms,
-            "silent": bool(record.silent),
+            "silent": silent,
+            "replaces_page": self.waiting_screen_page(participant) is not None,
         }
 
     def attributes(self, participant):
@@ -671,6 +848,93 @@ class _TimelineHoldPage(Page):
         if payload is not None:
             attributes["timeline_hold"] = payload
         return attributes
+
+    def waiting_screen_page(self, participant):
+        """Return the page shown while this hold waits, or ``None`` to keep the previous page.
+
+        The ``waiting_screen`` function runs once per request; later calls
+        reuse its page, so every part of a response sees the same screen.
+        The page is prepared (``pre_render``) when it is first built, which
+        the request's write phase does before the read-only render.
+
+        Raises
+        ------
+        ValueError
+            If the screen is not a ``ModularPage``, shows a Next button, has
+            a control that submits it (push buttons or ``auto_advance``), or
+            needs a full page reload under in-place transitions.
+        """
+        if self.waiting_screen is None:
+            return None
+        cached = getattr(participant, "_waiting_screen", None)
+        if cached is not None and cached[0] == participant.page_uuid:
+            return cached[1]
+        screen = self._build_waiting_screen(participant)
+        participant._waiting_screen = (participant.page_uuid, screen)
+        return screen
+
+    def _build_waiting_screen(self, participant):
+        from psynet.modular_page import (
+            ModularPage,
+            NextButton,
+            NullControl,
+            PushButtonControl,
+        )
+        from psynet.utils import get_config
+
+        screen = self.waiting_screen
+        if callable(screen) and not isinstance(screen, dom_tag):
+            trial = getattr(participant, "current_trial", None)
+            screen = call_function_with_context(
+                screen,
+                participant=participant,
+                trial=trial,
+                group_round=getattr(trial, "group_round", None),
+            )
+        if screen is None:
+            return None
+        if not isinstance(screen, Page):
+            screen = ModularPage(
+                "waiting_screen",
+                screen,
+                NullControl(show_next_button=False),
+                time_estimate=0,
+            )
+        problem = None
+        if not isinstance(screen, ModularPage):
+            problem = "is not a ModularPage"
+        elif any(isinstance(button, NextButton) for button in screen.buttons):
+            problem = "shows a Next button"
+        elif isinstance(screen.control, PushButtonControl) or getattr(
+            screen.control, "auto_advance", False
+        ):
+            problem = f"has a {type(screen.control).__name__} that submits it"
+        elif screen.requires_full_page_reload and get_config().get(
+            "inplace_timeline_transitions"
+        ):
+            problem = "needs a full page reload"
+        if problem is not None:
+            raise ValueError(
+                f"The waiting_screen of {self.hold_id!r} returned page "
+                f"{screen.label!r}, which {problem}. A waiting screen must be "
+                "text, a prompt, or a ModularPage that works with in-place "
+                "transitions and that nothing submits, such as one with "
+                "NullControl(show_next_button=False), because the participant "
+                "cannot submit it."
+            )
+        # A copy, so a page the experiment reuses doesn't keep this hold's attributes.
+        screen = copy.copy(screen)
+        screen.attributes = self.attributes
+        with forbid_commits(f"pre_render of waiting_screen of {self.hold_id!r}"):
+            screen.pre_render()
+        return screen
+
+    def render(self, experiment, participant, partial_mode=False):
+        """Render the waiting screen, if there is one, in place of the hold page."""
+        screen = self.waiting_screen_page(participant)
+        if screen is None:
+            return super().render(experiment, participant, partial_mode)
+        return screen.render(experiment, participant, partial_mode)
 
     def get_bot_response(self, experiment, bot):
         return None
@@ -682,6 +946,31 @@ class _ConditionHoldPage(_TimelineHoldPage):
     def __init__(self, *, condition, **kwargs):
         self.condition = condition
         super().__init__(**kwargs)
+
+    def is_ready_to_resume(self, experiment, participant):
+        """Request a locked check when media expires, without writing on a poll."""
+        from .media_upload import _due_recordings
+
+        if _due_recordings(participant.id).first() is not None:
+            return True
+        return super().is_ready_to_resume(experiment, participant)
+
+    def prepare_resume_if_ready(self, experiment, participant):
+        """Do not fail a resumed tab for work that finished while it was inactive."""
+        if participant.failed or participant.pending_redirect is not None:
+            return super().prepare_resume_if_ready(experiment, participant)
+        from .media_upload import _expire_participant_recordings
+
+        _expire_participant_recordings(participant.id)
+        if (
+            not participant.failed
+            and participant.pending_redirect is None
+            and self.participant_timed_out(participant)
+            and self.participant_can_resume(experiment, participant)
+        ):
+            self.prepare_to_resume(participant)
+            return True
+        return super().prepare_resume_if_ready(experiment, participant)
 
     def participant_can_resume(self, experiment, participant):
         return not call_function_with_context(

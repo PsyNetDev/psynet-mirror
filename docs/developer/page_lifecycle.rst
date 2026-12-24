@@ -36,6 +36,42 @@ Keeping the document open avoids a full reload, but it also means that PsyNet
 must explicitly reproduce the resource cleanup and initialization that a reload
 would normally provide.
 
+Pages rendered in advance
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A page can carry ``upcoming_pages`` in its bootstrap data and fragment
+payload: the pages the browser may show before the server confirms them,
+each with the page UUID the participant will get on reaching it. When the
+participant answers, ``psynet.js`` swaps in the next one and queues the answer
+for ``/response``. A reply whose page UUID matches is adopted without another
+swap; any other reply replaces the page as usual.
+
+A page UUID follows from the participant, how many pages they have been shown
+and what the page is (``make_page_uuid``), so the server knows each upcoming
+page's UUID without storing it: a trial page is keyed by its trial, other
+pages by their position in the timeline. ``_upcoming_pages_payload`` sets it
+on each page rendered in advance before rendering it. Timeline pages are
+shared by all participants, so ``Timeline._pages_rendered_in_advance`` renders
+a copy of the next page.
+
+Going back
+~~~~~~~~~~
+
+The same rules decide whether a top-level page can go back to the page before
+it (``Timeline._page_to_go_back_to``). In addition, the page must have a Next
+button, for Back to sit beside, and the earlier page must collect no answer
+(its control is a ``NullControl``), so going back never revises an answer.
+``Timeline._back_button`` also shows Back, disabled, on a page that the next page can go back to, and the render passes the result to the template as ``back_button``. The
+page also sends the browser the earlier page as ``previous_page``, rendered
+with the page UUID and progress it will have, like the pages rendered in
+advance (``Page._page_uuid`` and ``Page._progress``). The Back button queues a ``/response`` with
+``back`` set instead of an answer. If no answers are queued, the browser shows
+``previous_page`` at once and sends the request in the background; otherwise
+it waits for the queued answers to be sent and shows the page in the reply.
+``Timeline.go_back`` moves ``elt_id`` back, takes back the earlier page's time
+credit and progress, and consumes that page again, so it gets the predicted
+page UUID. A rejected Back reloads the page.
+
 Server-side rendering
 ---------------------
 
@@ -127,12 +163,31 @@ are no longer part of this pipeline. Put database preparation in
 ``pre_render()``, customize response data through ``ResponseResult``, and keep
 ``render()`` read-only.
 
+Before ``process_response``, and inside the same ``forbid_commits`` block,
+``POST /response`` calls the page's
+:meth:`~psynet.timeline.Page.check_ready_for_response`. ``ModularPage`` passes
+the call to its control. A :class:`~psynet.timeline.ResponseNotReady` ends the
+request with a rejection before anything is written: no ``Response`` row, and
+no ``time_taken`` on the trial. Its ``retry_after`` goes in the rejection
+payload, and the route answers without calling the experiment's
+``response_rejected``, since the participant has nothing to correct. ``psynet.waitIfRetryLater`` then shows
+the message in a status notice and resends the same submission after that
+many seconds, and the bot driver sleeps and resends. Neither limits its
+attempts, so the page has to stop refusing by itself.
+A :class:`~psynet.live_game.LiveGamePage`'s control uses this to keep a game page open until its game's
+result is saved, and raises an error for a game that is still running more
+than a minute after it should have ended, which can no longer end.
+
 Participant-facing write phases use a bounded PostgreSQL ``lock_timeout`` so
 unexpected contention fails safely instead of occupying a web worker
 indefinitely. ``GET /timeline?mode=json`` and ``POST /response`` return
 HTTP 503 with a JSON ``busy`` payload so the browser and automated drivers can
-retry. Browser HTML ``GET /timeline`` returns an HTML 503 page that refreshes
-automatically. Hold-resume submissions retry a busy 503 once in the same
+retry. Ordinary browser submissions and automated drivers retry with growing
+gaps, starting no retry more than about 10 seconds after the first attempt,
+because under load a partner's barrier check can hold the participant row for
+several seconds; only then does the browser ask the participant to try again.
+Each attempt may also wait up to the lock timeout on the server. Browser HTML ``GET /timeline`` returns an HTML 503 page that refreshes
+automatically. Browser hold-resume submissions retry a busy 503 once in the same
 POST. If that retry is also busy, the browser schedules one delayed queued
 hold wake. A further busy response reschedules the hold safety poll instead of
 retrying immediately, so the browser cannot livelock on contention. Whole timeline requests are not retried
@@ -151,7 +206,9 @@ that check commits; partners leave on overlay wake (websocket on-open, a 2 s
 safety poll, or a later GET). The last arriver self-skips the hold they just
 released. A hold consumed immediately after skipping a released wait
 (last-arrival self-skip, overlay resume, GET recovery, or a poller skip)
-is marked silent so the overlay stays a spinner until partners catch up.
+is marked silent so the overlay stays a spinner while partners catch up.
+After ``CATCH_UP_SPINNER_SECONDS`` (3 s) a silent hold that is still waiting,
+for example for a partner who never arrives, shows its waiting message.
 The overlay chip and websocket are reused when the next page is also a hold.
 The visit claim is held on a second connection until that check finishes.
 The ORM session does not take that key while the extra transaction is open.
@@ -188,7 +245,7 @@ Page bootstrap data
 -------------------
 
 ``#psynet-template-data`` is the server-to-browser contract for the active
-page. It includes page metadata, ``js_vars``, event definitions, media requests,
+page. It includes page metadata, ``page_config``, event definitions, media requests,
 managed JavaScript resources, routes, feature flags, and localized strings.
 
 On an in-place transition, ``psynet.refreshTemplateData()`` updates the
@@ -210,6 +267,7 @@ PsyNet:
 * stops page media and invalidates outstanding media loads;
 * clears Lucid termination state;
 * runs registered page cleanup callbacks and event-listener cleanup;
+* closes the page's live game connection, if it has one;
 * resets page-scoped response and JavaScript state.
 
 2. Commit the new fragment
@@ -234,7 +292,8 @@ PsyNet then:
 7. imports and activates ``js_page_modules``;
 8. initializes trial progress, media, controls, and ``trialConstruct`` behavior;
 9. marks the page ready and registers the ``pageReady`` trial event;
-10. prepares and starts the trial, then enables response and submission.
+10. stops dimming an in-place page and calls page modules' ``update``;
+11. prepares and starts the trial, then enables response and submission.
 
 Readiness and trial startup
 ---------------------------
@@ -252,6 +311,23 @@ Under the default event graph, automatic pages use:
 Manual-start pages require both ``pageReady`` and ``trialManualRequest`` before
 ``trialPrepare``. This prevents trial-start, response-enable, submit-enable, and
 auto-advance behavior from running while navigation is still blocked.
+
+Background capture and task startup
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Background recording resolves its permission decision before ``trialConstruct``.
+Page modules can register task handlers during activation, but must start the task
+from ``trialStart`` rather than executing it inside ``activate()``. The built-in
+jsPsych integration follows this boundary. The Unity template also defers loading
+its engine until ``trialStart``, so a task cannot run behind the permission dialog.
+
+The browser document owns capture streams and the upload queue. Normal page
+cleanup must not stop those streams or cancel accepted uploads. Each logical page
+has its own recorder and collected bytes. PsyNet drains uploads before initiating
+a full-document transition or recruiter exit. Manual navigation warns while
+uploads remain pending; leaving anyway can abandon them. Deliberate early-exit
+and error redirects suppress that warning and can abandon pending uploads.
+See :doc:`/code/pages/recording` for the public recording API and failure policy.
 
 JavaScript resource categories
 ------------------------------
@@ -283,8 +359,22 @@ Page modules
 named ``activate(context)`` export. Modules are imported and cached normally,
 while ``activate()`` runs for every hosting page.
 
-The activation context contains ``root``, ``trial``, ``vars``, ``page``, and
-``psynet``. ``activate()`` may return an asynchronous cleanup function.
+The activation context contains ``root``, ``trial``, ``config`` (the page's
+``page_config``), ``page``, and ``psynet``, plus ``vars``, a deprecated name
+of ``config``. ``activate()`` may return an asynchronous cleanup function, or
+an object ``{update, cleanup}``. PsyNet calls
+``update({contents, upcomingContents, response, signal})`` after the page is
+ready, aborting the previous call's ``signal`` first and the last one when the
+page is left; see :doc:`/code/trials/keeping_a_task_on_one_page`. Answers
+given through ``response`` go to ``/response`` in the background, in order,
+from the answer queue in ``psynet.js``. A reply that keeps a ``JSPage`` on
+screen is adopted without an in-place swap (``psynet.keptPageFragment``): it
+must be a ``JSPage`` with the shown page's layout key and, if a trial was
+shown in advance, that trial's page UUID and contents. A page UUID is
+made from the participant's id, how many pages they have been shown and what
+the page is (its trial, or its position in the timeline; see
+``make_page_uuid``), so the server can tell the browser the page UUIDs of the
+next trials' pages without storing them.
 
 Most page code and modules do not require cleanup because PsyNet already
 removes page DOM, stops trial-owned resources, and resets response state.
@@ -334,7 +424,9 @@ Same-session pages
 
 Pages sharing a non-null ``session_id`` update ``psynet.page`` and dispatch
 ``pageUpdated`` without replacing the fragment. This supports persistent
-sessions such as Unity integrations.
+sessions such as Unity integrations. The submission UUID and page timer advance
+with the logical page even though its DOM stays in place, and accepted
+recordings upload under their original page identity.
 
 Document-owning pages
 ~~~~~~~~~~~~~~~~~~~~~
@@ -381,31 +473,37 @@ or honor the visible page's full-reload requirement. Refreshing during a hold
 loads a neutral fallback page and reconnects to the same durable hold record.
 
 Workers and barriers queue participant-targeted wake messages in the current
-database transaction. PsyNet publishes the messages on that participant's hold
-channel (``psynet_timeline_hold_<id>``) only after commit. Delivery is an
-optimization rather than authority: the browser always submits an idempotent
-resume check, and the server re-evaluates the condition. ``check_interval``
-remains the bounded fallback for missed messages and arbitrary conditions
-without a framework event.
+database transaction. Only after commit, PsyNet sends them with
+``publish_to_participants`` as directed messages, which reach only that
+participant's checked connections (see :ref:`realtime_interaction`); the
+browser handles them in its ``onDirect`` callback. Nothing is published on the
+per-participant channel (``psynet_timeline_hold_<id>``), because any browser
+can read a channel. Delivery is an optimization rather than authority: the
+browser always submits an idempotent resume check, and the server re-evaluates
+the condition. ``check_interval`` remains the bounded fallback for missed
+wakes and arbitrary conditions without a framework event.
 
 Dallinger subscribes the server to Redis only after the WebSocket opens, so a
-wake published in that gap would be lost. Hold and arrival-update sockets
-therefore connect with ``confirmListening``: the browser publishes a probe on
-its own channel, repeating it each second until it echoes back, and ``onOpen``
-(with its resume check) runs only after that echo. Dallinger treats everything
+wake sent in that gap could be lost. Hold and arrival-update sockets therefore
+connect with ``confirmListening``: the browser publishes a probe on the
+per-participant channel, which carries nothing else, repeating it each
+second until it echoes back, and ``onOpen`` (with its resume check) runs only
+after that echo. Dallinger registers a socket for directed messages before it
+reads the socket's frames, so the echo normally means wakes reach it too; if
+not, the safety poll covers a missed wake. Dallinger treats everything
 before the first colon of a browser-sent message as the channel name, so these
 channel names must not contain a colon. A hold whose barrier released it before
 the deadline does not time out, even if the participant's next check arrives
 after the deadline.
 
 When the last hold on a page ends, the browser closes the hold-channel
-WebSocket. The next hold reconnects. Partner-ready notices use the same
-channel; the extra arrival-update socket opens only while the participant
-is in an active sync group and not already on a hold. If membership is not
-already loaded, a cheap existence check decides whether to open that socket.
-Redis delivery is an optimization: when that socket opens, the browser also
-fetches ``GET /timeline/arrival_notice`` so a partner who arrived during
-connect is still shown. Hold-resume POSTs set
+WebSocket. The next hold reconnects. Partner-ready notices arrive as directed
+messages on the same socket; the extra arrival-update socket opens only while
+the participant is in an active sync group and not already on a hold. If
+membership is not already loaded, a cheap existence check decides whether to
+open that socket. Directed delivery is an optimization: when that socket
+opens, the browser also fetches ``GET /timeline/arrival_notice`` so a partner
+who arrived during connect is still shown. Hold-resume POSTs set
 ``timeline_hold_resume`` so that if a partner already advanced this waiter
 (rotating ``page_uuid``), the server still returns the current page for an
 in-place update. A genuine reject, or a missing timeline fragment, still
@@ -468,7 +566,8 @@ Those routes do not share a lock protocol:
   ``POST /response`` still reports ``Server-Timing`` phases
   (``process``, ``barriers``, ``render``, ``app``).
   ``GET /timeline`` reports ``lock``, ``page``, ``barriers``, ``render``, and
-  ``app``. ``lock`` is the participant ``FOR UPDATE`` load; ``page`` is
+  ``app``. ``lock`` is the participant ``FOR UPDATE`` on the bare row plus
+  the participant load that follows it (two statements); ``page`` is
   ``get_current_page`` through the first commit; ``barriers`` is hold skip
   plus last-arrival checks; ``render`` is the HTML (or JSON) body. A phase
   that never ran is omitted from the header, so a lock timeout is ``lock``
@@ -557,12 +656,53 @@ blocking ``FOR UPDATE`` on the participant row. If the overlay is still
 waiting after that submit, the driver pauses briefly before the next page
 instead of busy-looping ordinary Next. Timeline GETs use HTML so
 ``render_pages=True`` still compiles page templates, and retry structured
-busy 503s a few times so a poller skip that briefly holds the row does not
+busy 503s for about 10 seconds so a poller skip that briefly holds the row does not
 fail the bot. A stale HTML render redirects to the live page. Bot POSTs
 retry those busy 503s the same way. If this waiter already advanced, or last-arrival
 skipped its own later hold, an ordinary POST of the previous hold uuid is
 catch-up, not a multi-tab reject. Hold-resume overlays catch up the same way
 so the browser can swap in place.
+
+Live game sockets
+-----------------
+
+``psynet.liveGame`` joins a :class:`~psynet.live_game.LiveGamePage` to its
+live game, over Dallinger's ``/experiment-socket`` route. The page's
+control, a ``LiveGameControl`` in ``psynet/live_game/control.py``,
+contributes everything the page needs through the component hooks:
+
+* ``get_js_dependencies`` loads ``live-game.js``, so only documents that
+  show a game page load it;
+* ``get_js_page_code`` calls ``PsyNetLiveGame.activatePage``, which creates
+  ``psynet.liveGame`` for the first game page a document shows, shows the
+  no-game notice, opens the page's game socket at ``timelinePageReady`` if
+  the page's own JavaScript hasn't already, and returns the cleanup that
+  closes it;
+* ``get_participant_page_config`` adds the game's id and channel to the page's
+  ``page_config`` each time the page renders. It raises an error for a participant
+  who hasn't reached the barrier of the ``PlayLiveGame`` the page belongs to.
+
+The socket's scope is the participant's ``websocketScope``, a ``.``,
+``dallinger.pageScope``, another ``.`` and a count of the game sockets the
+document has opened. ``dallinger.pageScope`` names the document, which tells
+two tabs apart, and the count tells apart the game pages one document shows
+in turn, so the real-time engine never takes a new page's messages for an
+earlier page's. ``Experiment.accept_websocket_connection`` checks the part
+before the first ``.``, and accepts up to 64 letters, digits and dots after
+it. PsyNet's own directed messages, such as a timeline hold's wake, name the
+bare ``websocketScope``, so game sockets don't receive them.
+
+The same game page open in a second tab plays as the same player. Once one tab
+moves the participant on, the other's submission is refused, like any stale
+tab's.
+
+When the page's ``auto_advance`` is on, which is the default, the game
+socket's ``onResultSaved`` and ``onRefused`` call ``psynet.nextPage()``. If
+the page isn't ready yet, as when a reload finds the game already ended,
+the call waits for ``timelinePageReady``, and is dropped if the participant
+has left the page by then. The page hides its Next button while its game
+socket is connected, and shows it again once the socket has been closed for
+ten seconds.
 
 Adding new frontend components
 ------------------------------
@@ -570,7 +710,9 @@ Adding new frontend components
 For new Prompt and Control components:
 
 * keep templates focused on markup;
-* use ``get_js_vars()`` for serialized page configuration;
+* use ``get_page_config()`` for serialized page configuration;
+* use ``get_participant_page_config(experiment, participant)`` for configuration that
+  depends on the participant, read each time the page renders;
 * use ``get_js_dependencies()`` for classic load-once libraries;
 * use ``get_js_page_code()`` for short inline activation snippets;
 * use ``get_js_page_modules()`` for per-page module behavior;
@@ -607,6 +749,12 @@ Key implementation and test locations
 * ``psynet/resources/scripts/psynet.js`` — browser lifecycle orchestration.
 * ``psynet/resources/scripts/websocket-channel.js`` — shared WebSocket channel
   framing and reconnect lifecycle.
+* ``psynet/resources/scripts/live-game.js`` — ``psynet.liveGame``, a game
+  page's connection to its live game.
+* ``psynet/live_game/`` — live games on the server: the game class, its
+  method wrappers, ``PlayLiveGame``, the control and the ready step.
+* ``tests/isolated/test_live_game.py``, ``tests/javascript/live-game.test.mjs``
+  and ``tests/playwright/live_game.spec.js`` — live games.
 * ``psynet/timeline_hold.py`` — durable hold state, accounting, and wake
   publication.
 * ``psynet/experiment.py`` — GET hold resolution (``_resolve_get_timeline_hold``,

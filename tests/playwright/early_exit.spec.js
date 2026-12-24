@@ -100,7 +100,12 @@ test(
 test(
   "Prolific recovery explains and performs its direct submission",
   { tag: "@both" },
-  async ({ page }) => {
+  async ({ page, browserName }) => {
+    test.fail(
+      browserName === "webkit",
+      "Found with Dallinger#10095: WebKit decodes the recovery page with " +
+        "the wrong charset and shows \"Â£0.25\" instead of \"£0.25\"."
+    );
     let prolificSubmission;
     await page.route("http://psynet.test/error", async (route) => {
       await route.fulfill({
@@ -488,7 +493,12 @@ test(
 test(
   "errors reach a reloadable timeline recovery page instead of a resubmittable form",
   { tag: "@both" },
-  async ({ page }) => {
+  async ({ page, browserName }) => {
+    test.fail(
+      browserName === "firefox",
+      "Found with Dallinger#10095: on Firefox, Back returns to the failed " +
+        "timeline page instead of the page before it."
+    );
     const methods = [];
     await page.route("http://psynet.test/start", async (route) => {
       await route.fulfill({
@@ -506,6 +516,9 @@ test(
 
     await page.goto("http://psynet.test/start");
     await page.addScriptTag({ content: EARLY_EXIT_JS });
+    await page.evaluate(() => {
+      window.psynet = {allowUnload: () => sessionStorage.setItem("unloadAllowed", "true")};
+    });
     await Promise.all([
       page.waitForURL(
         "http://psynet.test/timeline?unique_id=worker-1%3Aassignment-1"
@@ -527,6 +540,7 @@ test(
     await page.reload();
     await expect(page.locator("h1")).toHaveText("An error occurred");
     expect(methods).toEqual(["GET", "GET"]);
+    expect(await page.evaluate(() => sessionStorage.getItem("unloadAllowed"))).toBe("true");
 
     // The failed page is replaced rather than pushed, so Back cannot revive it.
     await page.goBack();

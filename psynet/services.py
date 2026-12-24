@@ -6,7 +6,7 @@ state, and can start Docker containers that publish the host ports PsyNet
 debug expects.
 
 Probes intentionally avoid requiring ``psycopg2`` or the ``redis`` package so
-the thin bootstrap CLI can keep core dependencies click-only. Redis is checked
+the thin bootstrap CLI can keep its core dependencies minimal. Redis is checked
 with a stdlib RESP ``PING``. PostgreSQL prefers an installed ``psycopg2`` when
 present (after ``psynet[experiment]``), otherwise ``pg_isready``, otherwise a
 stdlib startup-protocol fingerprint. That fingerprint only verifies the peer
@@ -36,9 +36,18 @@ from urllib.parse import parse_qs, unquote, urlparse
 import click
 
 _REDIS_CONTAINER = "dallinger_redis"
+# The same service as Dallinger's `dallinger docker start-services`. These copy
+# dallinger.docker.postgres, which this bootstrap module can't import because
+# Dallinger is not a core dependency; a test keeps them equal.
 _POSTGRES_CONTAINER = "dallinger_postgres"
+_POSTGRES_IMAGE = "postgres:18-trixie"
+_POSTGRES_VOLUME = "dallinger_postgres18"
+_POSTGRES_DATA_PATH = "/var/lib/postgresql"
 _READY_WAIT_SECONDS = 30
 _READY_POLL_INTERVAL_SECONDS = 0.5
+#: Set for a command that a parent process re-runs after checking the services
+#: it points the command at, so that the command doesn't check them again.
+SERVICES_CHECKED_ENV_VAR = "_PSYNET_LOCAL_SERVICES_CHECKED"
 
 
 @dataclass(frozen=True)
@@ -94,13 +103,30 @@ def check_postgres() -> ServiceCheck:
         conn = psycopg2.connect(dsn, connect_timeout=3)
         conn.close()
     except Exception as exc:
+        # libpq repeats its error and a hint for every address it tried.
+        lines = str(exc).strip().splitlines()
         return ServiceCheck(
             "PostgreSQL",
             False,
-            str(exc).strip()
-            or "Failed to connect to PostgreSQL. Is it running on port 5432?",
+            (lines[0] if lines else "Failed to connect to PostgreSQL.")
+            + f" Is PostgreSQL running on {_service_address(dsn, 5432)}?",
         )
     return ServiceCheck("PostgreSQL", True, "reachable")
+
+
+def _service_address(url: str, default_port: int) -> str:
+    """Return where a service URL points (``host:port`` or a socket), without credentials."""
+    try:
+        parsed = urlparse(url)
+        port = parsed.port or default_port
+    except ValueError:
+        return "the configured address"
+    if parsed.scheme == "unix":
+        return parsed.path
+    host = parsed.hostname or parse_qs(parsed.query).get("host", ["localhost"])[0]
+    if host.startswith("/"):
+        return host
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
 def _check_postgres_without_psycopg2(dsn: str) -> ServiceCheck:
@@ -117,7 +143,9 @@ def _check_postgres_without_psycopg2(dsn: str) -> ServiceCheck:
             text=True,
             check=False,
         )
-        detail = (result.stdout or result.stderr or "").strip() or dsn
+        detail = (result.stdout or result.stderr or "").strip() or _service_address(
+            dsn, 5432
+        )
         if result.returncode == 0:
             return ServiceCheck("PostgreSQL", True, f"pg_isready: {detail}")
         return ServiceCheck(
@@ -139,8 +167,8 @@ def _check_postgres_without_psycopg2(dsn: str) -> ServiceCheck:
         return ServiceCheck(
             "PostgreSQL",
             False,
-            str(exc).strip()
-            or "Failed to connect to PostgreSQL. Is it running on port 5432?",
+            (str(exc).strip() or "Failed to connect to PostgreSQL.")
+            + f" Is PostgreSQL running on {_service_address(dsn, 5432)}?",
         )
     return ServiceCheck("PostgreSQL", True, "PostgreSQL protocol responded")
 
@@ -276,7 +304,8 @@ def check_redis() -> ServiceCheck:
         return ServiceCheck(
             "Redis",
             False,
-            f"Failed to connect to Redis ({exc}). Is Redis running on port 6379?",
+            f"Failed to connect to Redis ({exc}). Is Redis running on "
+            f"{_service_address(url, 6379)}?",
         )
     return ServiceCheck("Redis", True, "responded to PING")
 
@@ -312,11 +341,18 @@ def report_service_checks(checks: list[ServiceCheck]) -> bool:
     return all_ok
 
 
-def _missing_services_message(checks: list[ServiceCheck]) -> str:
+def _missing_services_message(
+    checks: list[ServiceCheck], *, remote_launch: bool = False
+) -> str:
     missing = [check.name for check in checks if not check.ok]
     names = " and ".join(missing)
+    purpose = (
+        "on this computer to prepare a remote launch"
+        if remote_launch
+        else "for local PsyNet experiments"
+    )
     return (
-        f"{names} must be running for local PsyNet experiments.\n\n"
+        f"{names} must be running {purpose}.\n\n"
         "Start them with Docker:\n"
         "  psynet services ensure\n\n"
         "Or install/start PostgreSQL and Redis on this machine, then re-run:\n"
@@ -329,8 +365,15 @@ def docker_available() -> bool:
     return shutil.which("docker") is not None
 
 
-def _docker_container_exists(name: str) -> bool:
-    """Return whether a Docker container with this name exists.
+@dataclass(frozen=True)
+class _ContainerState:
+    image: str
+    running: bool
+    volumes: tuple[str, ...]
+
+
+def _docker_container_state(name: str) -> _ContainerState | None:
+    """Return the image, running state and volumes of container ``name``, or None.
 
     Scoped to ``docker container inspect`` because bare ``docker inspect``
     also matches volumes, images, and networks. The service volumes reuse
@@ -338,23 +381,37 @@ def _docker_container_exists(name: str) -> bool:
     volume remains and the subsequent ``docker start`` then fails.
     """
     result = subprocess.run(
-        ["docker", "container", "inspect", name],
+        [
+            "docker",
+            "container",
+            "inspect",
+            "-f",
+            "{{.Config.Image}} {{.State.Running}}{{range .Mounts}} {{.Name}}{{end}}",
+            name,
+        ],
         capture_output=True,
         text=True,
         check=False,
     )
-    return result.returncode == 0
+    fields = result.stdout.split()
+    if result.returncode != 0 or len(fields) < 2:
+        return None
+    image, running, *volumes = fields
+    return _ContainerState(image, running.lower() == "true", tuple(volumes))
 
 
-def _docker_container_running(name: str) -> bool:
-    """Return whether a Docker container with this name is running."""
-    result = subprocess.run(
-        ["docker", "container", "inspect", "-f", "{{.State.Running}}", name],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return result.returncode == 0 and result.stdout.strip().lower() == "true"
+def _kept_volumes(state: _ContainerState) -> str:
+    return ", ".join(state.volumes) or "its old volume"
+
+
+def _outdated_postgres_container() -> _ContainerState | None:
+    """Return the state of a local Postgres container that runs another image."""
+    if not docker_available():
+        return None
+    state = _docker_container_state(_POSTGRES_CONTAINER)
+    if state is None or state.image == _POSTGRES_IMAGE:
+        return None
+    return state
 
 
 def _run_docker(args: list[str], *, description: str) -> None:
@@ -371,12 +428,33 @@ def _run_docker(args: list[str], *, description: str) -> None:
         raise click.ClickException(f"Failed to {description}.{suffix}") from exc
 
 
-def _ensure_docker_container(name: str, run_args: list[str]) -> None:
-    """Start an existing container or create it with ``run_args``."""
-    if _docker_container_running(name):
+def _ensure_docker_container(
+    name: str, run_args: list[str], *, image: str | None = None
+) -> None:
+    """Start an existing container or create it with ``run_args``.
+
+    With ``image``, an existing container that runs another image is stopped
+    and replaced; its volumes are kept.
+    """
+    state = _docker_container_state(name)
+    if state and image and state.image != image:
+        kept = _kept_volumes(state)
+        click.echo(
+            f"  Replacing container {name}, which runs {state.image}, with {image}. "
+            f"Its data stays in {kept}; remove that with 'docker volume rm' "
+            "once you no longer need it."
+        )
+        if state.running:
+            _run_docker(["stop", name], description=f"stop Docker container {name}")
+        # --force: containers started with --rm are already gone after the stop.
+        _run_docker(
+            ["rm", "--force", name], description=f"remove Docker container {name}"
+        )
+        state = None
+    if state and state.running:
         click.echo(f"  {name}: already running")
         return
-    if _docker_container_exists(name):
+    if state:
         click.echo(f"  Starting existing container {name}...")
         _run_docker(["start", name], description=f"start Docker container {name}")
         return
@@ -427,9 +505,14 @@ def start_local_services_via_docker() -> None:
             "-e",
             "POSTGRES_DB=dallinger",
             "-v",
-            "dallinger_postgres:/var/lib/postgresql/data",
-            "postgres:12",
+            f"{_POSTGRES_VOLUME}:{_POSTGRES_DATA_PATH}",
+            _POSTGRES_IMAGE,
+            # Matches Dallinger's Docker PostgreSQL: JIT slows experiments' short queries.
+            "postgres",
+            "-c",
+            "jit=off",
         ],
+        image=_POSTGRES_IMAGE,
     )
 
 
@@ -469,26 +552,71 @@ def verify_local_services(*, strict: bool) -> bool:
     return False
 
 
-def ensure_local_services(*, assume_yes: bool = False, strict: bool = True) -> bool:
+def ensure_local_services(
+    *, assume_yes: bool = False, strict: bool = True, remote_launch: bool = False
+) -> bool:
     """Check local services and optionally start them with Docker.
+
+    Prints one line if both services are running, and each service's status
+    otherwise. Also offers to replace a running ``dallinger_postgres``
+    container that runs another image than PsyNet's PostgreSQL, such as the
+    PostgreSQL 12 that earlier versions started.
 
     Parameters
     ----------
     assume_yes :
-        If True, start Docker services without prompting when needed.
+        If True, start or replace Docker services without prompting when needed.
     strict :
         If True, raise when services remain unavailable after any start attempt.
+    remote_launch :
+        If True, explain that the services prepare a remote launch rather
+        than run the experiment locally.
     """
-    click.echo("Checking local PostgreSQL and Redis...")
-    checks = check_local_services()
-    all_ok = report_service_checks(checks)
-    if all_ok:
-        return True
+    from .isolated_environment import READY_ENV_VAR
 
-    if not assume_yes:
+    # Only within an isolated session, so a stray export can't hide stopped services.
+    if os.environ.get(SERVICES_CHECKED_ENV_VAR) and os.environ.get(READY_ENV_VAR):
+        return True
+    label = (
+        "PostgreSQL and Redis on this computer (needed to prepare the remote launch)"
+        if remote_launch
+        else "Local PostgreSQL and Redis"
+    )
+    checks = check_local_services()
+    services_ok = all(check.ok for check in checks)
+    outdated = _outdated_postgres_container()
+    # A stopped outdated container is replaced when the services are next
+    # started; while services are up without it, something else serves them.
+    if services_ok and not (outdated and outdated.running):
+        click.echo(f"{label}: OK.")
+        return True
+    if services_ok:
+        click.echo(f"{label}: OK.")
+    else:
+        click.echo(f"{label}:")
+        report_service_checks(checks)
+    if outdated:
+        click.echo(
+            f"{_POSTGRES_CONTAINER} runs {outdated.image}, but PsyNet now runs "
+            f"{_POSTGRES_IMAGE}, which can't open its data. Replacing the "
+            "container starts the local database empty; the old data stays in "
+            f"{_kept_volumes(outdated)}."
+        )
+
+    if services_ok and not assume_yes:
+        if not _is_interactive():
+            click.echo(
+                "Warning: keeping it for now. Run 'psynet services ensure --yes' "
+                "to replace it.",
+                err=True,
+            )
+            return True
+        if not click.confirm(f"Replace {_POSTGRES_CONTAINER} now?", default=True):
+            return True
+    elif not assume_yes:
         if not _is_interactive():
             message = (
-                _missing_services_message(checks)
+                _missing_services_message(checks, remote_launch=remote_launch)
                 + "\n\nNon-interactive session: re-run with "
                 "'psynet services ensure --yes' to start Docker services "
                 "without prompting."
@@ -501,7 +629,7 @@ def ensure_local_services(*, assume_yes: bool = False, strict: bool = True) -> b
             "Start PostgreSQL and Redis with Docker now?",
             default=True,
         ):
-            message = _missing_services_message(checks)
+            message = _missing_services_message(checks, remote_launch=remote_launch)
             if strict:
                 raise click.ClickException(message)
             click.echo(f"Warning: {message}", err=True)
@@ -526,7 +654,7 @@ def ensure_local_services(*, assume_yes: bool = False, strict: bool = True) -> b
         "Started Docker containers, but services are still unreachable.\n"
         "If port 5432 or 6379 is already used by another install, stop that "
         "service or point PsyNet/Dallinger at the correct URLs.\n\n"
-        + _missing_services_message(checks)
+        + _missing_services_message(checks, remote_launch=remote_launch)
     )
     if strict:
         raise click.ClickException(message)

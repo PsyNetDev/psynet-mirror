@@ -8,7 +8,7 @@ Then act on the following PsyNet developer instructions:
 
 ## Source checkout setup
 
-Install PsyNet in editable mode with `uv pip install -e '.[dev,demos,slack]'`.
+Install PsyNet in editable mode with `uv pip install -e '.[dev,demos]'`.
 
 Demo directories contain only the authored experiment files; their unpinned
 `requirements.txt` files and missing constraints are intentional. Running
@@ -46,19 +46,29 @@ If a change is needed in Dallinger, make it there and submit a PR .
 
 ### Dallinger repo instructions
 
-Cloud Agents push to a Dallinger fork at `DALLINGER_FORK_URL` using the PAT `DALLINGER_GH_TOKEN`.
+Cloud Agents use the PAT `DALLINGER_GH_TOKEN` and a Dallinger fork at `DALLINGER_FORK_URL`.
+When the token can push to `Dallinger/Dallinger`, push feature branches there instead of to
+the fork: CI on PRs from a fork runs without the repository's secrets, so tests that call
+live services (such as the Prolific tests) fail.
 If these environment variables are not present, tell the user to follow these user instructions:
 
 #### User instructions
 
-1. Create a fine-grained GitHub PAT via the GitHub website.
-   - Scope it to the agent's fork of Dallinger only, with the following permissions:
-      - Contents: Read and write
-      - Pull requests: Read and write
-   - Set an expiry of 1 year or less (required for interacting with Dallinger organization).
+1. Create a fine-grained GitHub PAT via the GitHub website, with these permissions and
+   an expiry of 1 year or less (required for interacting with Dallinger organization):
+   - Contents: Read and write
+   - Pull requests: Read and write
+   - Workflows: Read and write, only if agents may change `.github/workflows/`
+
+   A fine-grained PAT has a single resource owner, so choose one of:
+   - If you have write access to `Dallinger/Dallinger` (preferred): resource owner
+     `Dallinger`, repository `Dallinger/Dallinger` only. An organization owner may need
+     to approve the token; until then, pushes to `Dallinger/Dallinger` are refused.
+   - Otherwise: resource owner your account, repository your Dallinger fork only.
 2. Save this token as a Cloud Agent secret named `DALLINGER_GH_TOKEN` via the Cursor website.
 3. Create a Dallinger fork on the GitHub website (e.g., `https://github.com/<your-username>/Dallinger`).
 4. Save the fork URL as a Cloud Agent secret named `DALLINGER_FORK_URL` via the Cursor website.
+   Agents clone the fork even when the token is owned by `Dallinger`, so both secrets are needed.
 
 #### Cloud Agent instructions
 
@@ -90,33 +100,63 @@ development headers (e.g. `libpq-dev`) and retry.
 
 Make changes and commit locally.
 
-Push: `git push -u origin <branch-name>`
+Push to the main repository: `git push -u upstream <branch-name>`.
+If GitHub refuses it with a permission error (HTTP 403), the token cannot write there,
+so push to the fork instead: `git push -u origin <branch-name>`. Other push failures,
+such as network errors, are not a reason to fall back to the fork. If the fork also
+refuses the push, stop and tell the user: the token is still waiting for organization
+approval or cannot write to either repository.
 
-Open a PR to upstream: `gh pr create --base master --head <your-username>:<branch-name>`
+Open a PR to upstream, writing the description to a file first:
 
-If your PsyNet PR depends on this new unmerged change to Dallinger,
-specify your fork in `pyproject.toml` (use a literal URL; environment
-variables are not expanded in `pyproject.toml`):
+- branch on the main repository: `gh pr create --repo Dallinger/Dallinger --base master --head <branch-name> --title "<title>" --body-file <file>`
+- branch on the fork: `gh pr create --repo Dallinger/Dallinger --base master --head <your-username>:<branch-name> --title "<title>" --body-file <file>`
+
+If your PsyNet PR depends on this new unmerged change to Dallinger, first
+make sure the Dallinger branch contains any Dallinger commit that the
+PsyNet target branch already pins: merge that commit in if not (it may be
+on Dallinger's `master` or on another unmerged branch), and push. Then,
+once that Dallinger PR is open, replace the Dallinger entry in
+`pyproject.toml` with a pin on the full commit SHA of the branch head, not
+the branch name, and update the comment above it to say which unreleased
+Dallinger changes the pin carries. PsyNet's bootstrap and CI tooling
+accept only a `>=X.Y.Z` lower bound whose `vX.Y.Z` tag exists, or a full
+40-character commit SHA on `github.com/Dallinger/Dallinger`. A commit on a
+fork branch can be fetched from `Dallinger/Dallinger` once its PR is open,
+so the URL is the same either way:
 
 ```toml
-# In [project].dependencies
-"dallinger[docker] @ git+https://github.com/<your-username>/Dallinger.git@<branch-name>",
+# In [project.optional-dependencies], under experiment
+"dallinger[docker] @ git+https://github.com/Dallinger/Dallinger.git@<commit-sha>",
 ```
+
+Then, from the PsyNet repository root, refresh the vendored CI constraints
+with `psynet dev ci update-dallinger-constraints`. Update the pin and
+refresh the constraints again after pushing new Dallinger commits that
+PsyNet needs.
+
+Return to a lower bound only once a Dallinger release contains every
+commit PsyNet needs, using that release's version as the bound, and
+refresh the constraints again.
 
 Use the GitHub CLI to find and read Dallinger job logs.
 Use the token `DALLINGER_GH_TOKEN` for all these commands (either via
 `gh auth login --with-token` above or by setting `GH_TOKEN` in the command).
 
-1. List recent runs:
-   - `gh run list --repo "$DALLINGER_FORK_URL" --limit 10`
-2. View logs for a specific run:
-   - `gh run view <run-id> --repo "$DALLINGER_FORK_URL" --log-failed`
-3. If the run is against upstream, use the canonical repo:
-   - `gh run list --repo https://github.com/Dallinger/Dallinger --limit 10`
+1. PR checks run on the canonical repo, including for PRs from a fork:
+   - `gh pr checks <pr-number> --repo https://github.com/Dallinger/Dallinger`
+2. Runs for a branch pushed to the main repository:
+   - `gh run list --repo https://github.com/Dallinger/Dallinger --branch <branch-name> --limit 10`
+3. View logs for a specific run:
    - `gh run view <run-id> --repo https://github.com/Dallinger/Dallinger --log-failed`
+4. Runs triggered by pushing to the fork run on the fork:
+   - `gh run list --repo "$DALLINGER_FORK_URL" --limit 10`
+   - `gh run view <run-id> --repo "$DALLINGER_FORK_URL" --log-failed`
 
 Local agents use a similar approach, but `~/Dallinger` should be created already by the user,
-and it may be a clone of the original repository, not a fork.
+and it may be a clone of the original repository, not a fork. In that case `origin` is
+`Dallinger/Dallinger`: skip adding an `upstream` remote, sync with `origin/master`, push with
+`git push -u origin <branch-name>` and use the main-repository form of `gh pr create`.
 
 ## CI status checks (GitLab)
 
@@ -143,6 +183,26 @@ GET https://gitlab.com/api/v4/projects/<project_id>/jobs/<job_id>/trace
 ```
 
 This is the preferred approach for agents when verifying CI status or logs.
+
+CI minutes are limited. A merge request targeting `master` runs the full
+pipeline on every push, so push work in progress with
+`git push -o ci.skip`, which starts no pipeline, and rely on local tests
+until the branch is ready. Opening the merge request still starts one, so
+cancel it (`POST .../pipelines/<pipeline_id>/cancel`) unless you want that
+run. Once before asking for review or merging, start a merge request
+pipeline:
+
+```http
+POST https://gitlab.com/api/v4/projects/PsyNetDev%2FPsyNet/merge_requests/<iid>/pipelines
+```
+
+A plain `git push` starts nothing when the head was already pushed with
+`ci.skip`, and a branch pipeline skips the merge-request-only jobs, such
+as `changelog_check`, that merging requires.
+
+For Playwright-only fixes to nightly failures, add `run-nightly-playwright`
+when opening the MR against `master`. If you add it later, start a new MR
+pipeline. Check eligibility and expected jobs in `docs/developer/running_tests.rst`.
 
 Merge requests stacked on another branch (target branch neither `master` nor
 a `release-` branch) run only the fast checks; the pytest, Playwright, `docs`
@@ -189,11 +249,16 @@ When adding or updating Playwright E2E tests, follow these rules to reduce CI fl
 
 7. **Centralize shared navigation logic in harness helpers**:
    - Reuse `psynetHarness` helpers for gateway-page clearing, next-button waits, and prompt advancement.
+   - Optional prompts such as “Turn on sound” can disappear between `isVisible()` and `click()`. Give the click a short timeout within the remaining deadline, then recheck page readiness if it times out.
+   - Navigate away from participant pages, or close them, before stopping the experiment server.
+     `withExperiment` closes the participant page if navigation away is blocked.
    - Add new shared helpers when a robust pattern appears in multiple specs.
 
 8. **When fixing flakes, update both test comments and docs**:
    - Keep per-test section comments aligned with what is actually asserted.
    - Document new anti-flakiness patterns in dev docs/AGENTS when they become standard practice.
+   - Test forced server teardown with detached subprocesses on ephemeral ports,
+     covering both a parent that exits on SIGINT and one that must be killed.
 
 9. **Prefer deterministic step-by-step flows when the timeline is fixed**:
    - If experiment steps are known in advance, encode the exact sequence of expected prompts/actions.
@@ -223,7 +288,8 @@ Before finalizing a merge request, prompt the user to run an automatic code
 review. Suggest the repo-local Cursor command `/branch-review`, which invokes
 the `branch-review` skill at `.cursor/skills/branch-review/SKILL.md`. This
 specific command name avoids ambiguity with generic Cursor-provided review
-commands.
+commands. For repeated reviews of a feature MR, use the `branch-review-loop` skill
+(`.cursor/skills/branch-review-loop/SKILL.md`).
 
 If the user runs `/branch-review`, address any actionable findings before
 finalizing the merge request. If the user declines or the review is not run,
@@ -238,6 +304,15 @@ a public API or migration.
 
 When running `/branch-review`, always update the merge request title and
 description so they match the committed branch diff.
+
+## Recording follow-ups
+
+When a review or dogfood leaves a small follow-up worth doing later (such as
+a Known limitations item), open a GitLab issue for it, one issue per item,
+with a Problem and an Idea section, and link the issue from the merge request
+description. Draft the issue and ask the user before creating it, unless they
+have already approved. Create it with `glab issue create` or the GitLab API
+(`GITLAB_TOKEN`).
 
 ## CLI development
 
@@ -272,6 +347,33 @@ Avoid very long tests with extensive monkeypatching unless there is no practical
 alternative; if monkeypatching is necessary, keep it minimal and focused on
 observable behavior rather than internal implementation details.
 
+### Running work in parallel
+
+`pytest` from this checkout and each `psynet test local` run get their own
+database, Redis server and port, so several can run at once, including from
+agents working in other worktrees. Test sessions in the same experiment
+directory wait for each other automatically. Don't queue test runs behind your
+own lock or wait for other agents' tests to finish. A test session and a
+`psynet debug local` server (with or without `--isolated`) refuse to share an
+experiment directory, because both replace its generated files; to test an
+experiment while debugging it, run the tests from a git worktree.
+
+To test another branch without switching this checkout, use a git worktree.
+Set `PYTHONPATH` for both `pytest` and `psynet` commands there, because the
+editable install points at this checkout:
+
+```bash
+git worktree add /tmp/wt-<branch> <branch>
+cd /tmp/wt-<branch> && PYTHONPATH=/tmp/wt-<branch> python -m pytest tests/isolated/<file>.py
+cd /tmp/wt-<branch>/demos/<dir> && PYTHONPATH=/tmp/wt-<branch> psynet test local
+```
+
+`psynet debug local`, `psynet deploy local` (also with `--docker`) and the
+Playwright specs, which start `psynet debug local`, use the shared database,
+Redis and port (5000 by default), so only one of them can run at a time.
+Subagents and parallel dogfood runs should use `psynet debug local --isolated`.
+Remove the worktrees when you are done. See `docs/developer/running_tests.rst`.
+
 ## Code organization and documentation
 
 - Prefer marking module-internal helper functions with a leading underscore. Keep public-looking names for functions that are intended to be imported or called from outside the module.
@@ -285,11 +387,33 @@ Avoid silently suppressing broad exceptions (for example `except Exception: pass
 If a broad exception must be caught for resilience, emit at least a warning-level log
 with useful context unless the path is intentionally noisy best-effort cleanup.
 
+## Backward compatibility
+
+Behavior that never reached a final PsyNet release (only on `master`, an
+alpha or a release candidate) needs no backward-compatibility code: change
+or remove it, and if users of those versions must act (for example, rerun
+`psynet scripts update`), say so in the changelog fragment.
+
 ## Database migrations
 
 We assume PsyNet experiments are short-lived and their databases do not need
 to persist across PsyNet version upgrades. As a result, avoid complicating
 code to support database migrations or backward-compatible schema changes.
+
+## Framework state on participants and other tables
+
+Do not store PsyNet's own state in `participant.var` (the `vars` column) or
+in other variable stores; they are for experiment authors' variables. Add a
+dedicated column instead (see Database migrations above). `vars` is one
+deferred JSON dict, so:
+
+- reading it costs an extra query per object, which adds up when a page or
+  barrier check reads it for every group member;
+- writing any key rewrites the whole dict, so a write made in another
+  participant's request (for example during a barrier check) can silently
+  undo the participant's own concurrent changes to other keys;
+- its `MutableDict` change tracking is easy to bypass (for example with
+  `set_committed_value`), and then changes are silently not saved.
 
 ## Docstrings
 
@@ -325,9 +449,9 @@ When you make changes to the PsyNet codebase:
    `psynet/locales` (`.po` / `.pot` files). Refresh them on the release
    branch with `psynet translate`, where `test_psynet_translations_up_to_date`
    runs. Until then a missing PsyNet catalog entry falls back to English with
-   a warning during test runs; `psynet debug` and experiment-owned catalogs
-   still raise. Tests that pin translated PsyNet copy should use
-   `is_release_branch()` from `psynet.utils`, or `release_branch_only` from
+   a warning during test runs and `psynet debug local`; sandbox deployments,
+   release-branch CI and experiment-owned catalogs still raise. Tests that
+   pin translated PsyNet copy should use `is_release_branch()` from `psynet.utils`, or `release_branch_only` from
    `psynet.pytest_psynet`.
 
 4. **Commit and push**: Commit all changes including changelog fragments (but not a regenerated `CHANGELOG.md`) and any pre-commit formatting fixes.

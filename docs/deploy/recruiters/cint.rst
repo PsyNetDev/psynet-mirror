@@ -35,7 +35,6 @@ needed, but not the payment.
            "publish_experiment": True,
            "title": "Put your experiment title here (Chrome browser, ~XX mins)",
            "contact_email_on_error": "you@example.org",
-           "organization_name": "Your institution",
        }
 
 ``recruiter_settings`` comes from
@@ -64,7 +63,13 @@ and ``show_reward`` to ``False``; CINT recruitment fails with
    early.
 -  ``collects_pii``: whether the survey collects personally identifiable
    information (default ``False``).
--  ``debug_recruiter``: set to ``True`` only for local testing.
+-  ``debug_recruiter``: set to ``True`` only for local testing. ``psynet
+   debug local`` then uses ``dev-lucid-recruiter``, which runs the CINT
+   recruitment code but simulates the server's requests to CINT instead of
+   sending them, so no survey is created. At the end, the participant's
+   browser is still sent to CINT, which shows an error page. Remote debug
+   deployments such as ``psynet debug ssh`` still use the real recruiter
+   and create a survey on CINT.
 
 .. code:: python
 
@@ -316,9 +321,17 @@ dashboard's errors regularly.
 Ending the study
 ----------------
 
-When you reach the target number of participants, set the survey to
-**Complete**, export the data again, and wait until no participants are
-still working before destroying the app (see
+PsyNet ends the survey for you. Once the participants who have finished plus
+those still working cover the target, it pauses entry by lowering the
+survey's quota, and it sets the survey to **Complete** once nobody is still
+working; if some of them fail and more participants are needed, it reopens
+entry. Don't set the survey to **Complete** yourself while participants are
+still working: Lucid records anyone who returns after that as "Survey Closed"
+rather than as a complete. To stop early, first stop new entrants by lowering the
+survey's quota to the number of completes it already has, wait until no
+participants are working, then set it to **Complete**.
+
+Then export the data again before destroying the app (see
 :doc:`/deploy/running_a_study`).
 
 .. image:: /_static/images/running_studies/recruiters/cint/termination.png

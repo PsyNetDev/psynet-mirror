@@ -93,11 +93,11 @@ from the PsyNet checkout:
     PIPELINE=$(curl -s "$P/pipelines?ref=master&source=push&status=success&per_page=1" | jq '.[0].id')
     DIR=$(mktemp -d)
     curl -s "$P/pipelines/$PIPELINE/jobs?per_page=100" \
-      | jq -r '.[] | select(.name | test("^(tests_python_3_13|playwright_e2e_)")) | "\(.id) \(.name)"' \
+      | jq -r '.[] | select(.name | test("^(tests_python_3_14|playwright_e2e_)")) | "\(.id) \(.name)"' \
       | while read -r id name shard; do
           i=${shard%/*}
           case $name in
-            tests_*) f=ci_durations_3.13_$i.json ;;
+            tests_*) f=ci_durations_3.14_$i.json ;;
             *) f=playwright-${name#playwright_e2e_}-$i-junit.xml ;;
           esac
           curl -sfL -o "$DIR/$f" "$P/jobs/$id/artifacts/public/$f" || echo "missing $f"
@@ -143,6 +143,53 @@ we plan to remove it in the future.
 The ``-s`` argument tells pytest to log live output from the test as it runs.
 This is normally a good idea for keeping track of what's going on.
 
+Tests reset their database and Redis and stop local servers that use them, so
+by default each local test session gets its own environment and leaves a
+running ``psynet debug local`` alone. The session prints where it runs, for
+example::
+
+    Using database dallinger_test_5100, Redis 127.0.0.1:6479 and port 5100.
+
+It claims a free web port 100 or more above your ``base_port`` (so from 5100
+by default), uses the database ``<database>_test_<port>`` next to
+``DATABASE_URL`` and starts a private ``redis-server``, so several test
+sessions can also run at once. Both are removed when the session ends. If ``redis-server`` isn't installed (for example when Redis runs only in
+Docker), the session uses a spare database number on your Redis server
+instead, which keeps its data apart but can still send live notifications to a
+debug server's participants. That database is emptied when the session ends. If the environment can't be set up, the session stops
+with an error rather than falling back to your database.
+``psynet debug local --isolated`` gives a debug server the same environment
+(see :ref:`running_several_local_experiments`).
+
+Each session has its own database, but all of them share your PostgreSQL
+server and its ``max_connections`` limit (100 by default). Several sessions at
+once, or a performance test with a few hundred bots, can use up that limit;
+PostgreSQL then refuses connections with "sorry, too many clients already", and
+PsyNet says that the server ran out of connections. Run fewer bots or sessions
+at once, stop other local experiments, or raise ``max_connections`` in
+``postgresql.conf`` (``psql -c 'SHOW config_file'`` shows where it is) and
+restart PostgreSQL.
+
+This applies to ``pytest`` runs from the PsyNet checkout, to experiments
+whose ``pytest.ini`` loads ``-p psynet.pytest_environment`` (run ``psynet
+scripts update`` in older experiments) and to ``psynet test local``.
+``psynet test local --existing`` tests a server that is already running, so it
+isn't isolated. CI jobs (where ``CI`` is set) always use their configured
+services.
+
+Isolation covers services, not files: tests still create and remove generated
+files in the experiment directory. Each session therefore holds a lock on the
+directory: sessions in the same directory wait for each other, and a session
+refuses to start while ``psynet debug`` (which holds the same lock) is serving
+it, as ``psynet debug local`` refuses a directory that a session is using.
+Run the tests from a copy of the experiment (such as a git worktree) instead.
+
+Set ``PSYNET_TEST_ENVIRONMENT=shared`` to use your current database, Redis and
+port, for example if your PostgreSQL user can't create databases. The session
+then prints a warning, because it resets those services and stops any debug
+server that uses them. ``PSYNET_TEST_ENVIRONMENT`` accepts only ``isolated``
+(the default) and ``shared``; any other value is an error.
+
 In most IDEs, you can run tests through the integrated test interface
 or by right-clicking on test files/functions and selecting "Run Test" or "Debug Test".
 The debugger will work with breakpoints as expected.
@@ -178,13 +225,45 @@ using Playwright's UI mode during development:
 .. code-block:: shell
 
     npm install
-    npx playwright install chromium
+    npm run playwright:install
     HEADLESS=false npx playwright test --ui
 
 These tests launch demo experiments locally, so you still need PostgreSQL and
 Redis running (same as for the pytest-driven e2e tests). They need Node 20 or
 later, and ``participant_recording.spec.js`` also needs ``ffmpeg`` and
 ``ffprobe`` on ``PATH``.
+
+Browser projects
+^^^^^^^^^^^^^^^^
+
+``playwright.config.js`` defines one project per browser: ``chromium``,
+``firefox`` and ``webkit`` (the engine behind Safari), plus three mobile
+emulations: ``iphone`` (iPhone 15 on WebKit), ``android`` (Pixel 7 on
+Chromium) and ``ipad`` (an iPad that reports itself as a Mac, as iPadOS Safari
+does). Without ``--project``, every spec runs on every project, so pick one:
+
+.. code-block:: shell
+
+    npx playwright test tests/playwright/demos/sliders.spec.js --project firefox
+
+``npm run playwright:test`` runs the chromium project only.
+
+On a Linux distribution that Playwright does not support yet,
+``npx playwright install`` cannot find WebKit and Firefox builds for it. Set
+``PLAYWRIGHT_HOST_PLATFORM_OVERRIDE`` to the closest supported release, for
+example ``PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 npm run
+playwright:install``, and install any system libraries the browsers then
+report as missing.
+
+Firefox cannot fake a screen to capture, so specs that record the screen only
+pass on Firefox in a headed browser on an X display. CI runs Firefox headed on
+Xvfb. On a Wayland desktop, run it on X11 instead, or Firefox asks the
+desktop for permission to share the screen:
+
+.. code-block:: shell
+
+    env -u WAYLAND_DISPLAY MOZ_ENABLE_WAYLAND=0 HEADLESS=false \
+        npx playwright test tests/playwright/demos/video_feature.spec.js --project firefox
 
 Mode tags
 ^^^^^^^^^
@@ -196,16 +275,56 @@ option:
 * ``@inplace-only`` — requires default ``inplace_timeline_transitions``
 * ``@legacy-only`` — requires ``inplace_timeline_transitions=false``
 
+Also tag tests that record video with ``@media``
+(``{ tag: ["@both", "@media"] }``). Linux WebKit has no ``MediaRecorder``, and
+the mobile projects emulate only screen size, touch and user agent, so
+``webkit``, ``iphone``, ``android`` and ``ipad`` skip them.
+
 GitLab CI selects suites with ``--grep`` instead of hardcoding file paths:
 
-* ``playwright_e2e_default`` runs ``@both|@inplace-only``
-* ``playwright_e2e_legacy`` runs ``@both|@legacy-only``
+* ``playwright_e2e_default`` runs ``@both|@inplace-only`` on chromium
+* ``playwright_e2e_legacy`` runs ``@both|@legacy-only`` on chromium
 
 Each job runs in three shards. ``psynet dev ci playwright-files`` chooses each
 shard's spec files using the durations in ``ci/test_durations.json``, so a new
 spec file needs no CI changes.
 
-Both jobs also run ``node tests/playwright/check-mode-tags.js``, which fails if
+Two more jobs cover the other browser projects, in the default mode:
+
+* ``playwright_e2e_browsers`` normally runs on Firefox and WebKit for
+  the spec files listed in its ``PLAYWRIGHT_FILES``.
+  Add a spec there when it covers behaviour that differs between browsers.
+* ``playwright_e2e_nightly`` runs the full default-mode suite on ``firefox``,
+  ``webkit``, ``iphone``, ``android`` and ``ipad``, in three shards each.
+  The nightly schedule selects it with ``NIGHTLY_E2E=1``.
+
+Testing a nightly failure before merging
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For a fix such as a change to ``tests/playwright/psynetHarness.js``, add
+the ``run-nightly-playwright`` label when opening the merge request against
+``master``. If you add the label later, start a new merge request pipeline.
+The label applies only when at least one JavaScript file under
+``tests/playwright/`` changes and the only other edits are ``AGENTS.md``
+or ``changelog.d/*.md``. Otherwise normal CI applies.
+
+Look for 15 nightly jobs **instead of** the two Firefox and WebKit smoke
+jobs. Both Chromium modes and the three lightweight checks still run.
+Pytest, the combined test report and the docs build are skipped. The same
+selection applies on the merge train, which can reuse passing results for
+an identical tree.
+
+Browser-specific failures and mode tags
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+When a spec fails on one browser because of a known bug, mark it with
+``test.fail(browserName === "...", "...")`` and link the issue, so the job
+stays green until the bug is fixed and then reports the fix. ``test.fail``
+expects the test to fail every time, and a timeout does not count as a
+failure: when the bug makes the spec hang or fail only sometimes, use
+``test.skip`` with the same condition and note instead.
+
+Playwright jobs run ``node tests/playwright/check-mode-tags.js``, which fails if
 any test is missing one of those tags. When adding a new lifecycle fixture,
 prefer ``@inplace-only`` unless the assertions adapt to both modes (as demos
 and ``managed_page_javascript`` do with ``@both``).
@@ -272,9 +391,12 @@ count to the session count plus two spares so concurrent last-arrival work can
 overlap every waiter hold-resume POST without starving a waiter Redis subscribe.
 A short HTTP 503 on hold-resume is the
 ``NOWAIT`` busy retry when those requests hit the same participant row;
-the in-request retry waits 250ms; if that is still busy, one delayed
-``queued hold wake`` runs. The suite still fails a busy retry that lasts
-500ms or more. An in-page probe that counts hold wakes or schedule calls must
+the browser retries once after 250ms; if that is still busy, one delayed
+``queued hold wake`` runs. Playwright judges a busy 503 only by the same hang
+cap as other requests, because its duration varies with CI load; the
+unit test ``test_process_response_ready_hold_resume_locks_with_nowait``
+checks that hold-resume uses ``NOWAIT``. An in-page
+probe that counts hold wakes or schedule calls must
 swallow ``psynet.resumeTimelineHold`` and call
 ``window.__settleTimelineHoldResume`` before installing its counters. The helper
 waits for ``resumeInFlight`` to clear and then yields one ``setTimeout(0)``: a
@@ -347,6 +469,14 @@ hold-resume POST without starving a waiter Redis subscribe. The
 default vs legacy *job* split is still in-place vs full reload
 (``inplace_timeline_transitions``), not Flask vs gunicorn.
 
+Specs still stop their own servers with ``stopExperiment`` in a ``finally``
+block. A test that times out may never get there, so an automatic fixture in
+``tests/playwright/fixtures.js`` also stops any server that
+``startExperiment`` started and nothing stopped, before the next test needs
+the port. Specs must therefore import ``test`` from
+``tests/playwright/fixtures.js``, not from ``@playwright/test``, and must not
+share one server between tests.
+
 Optional environment variables:
 
 - ``PSYNET_USE_LEGACY_DEBUG=1``: add ``--legacy`` to the debug command.
@@ -370,9 +500,10 @@ Example using uv-backed startup for a single Playwright test:
 Finding Playwright CI artifacts in GitLab
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Playwright artifacts are uploaded by the ``playwright_e2e_default`` and
-``playwright_e2e_legacy`` jobs. Each has three shards (``1/3`` to ``3/3``),
-and each shard uploads the artifacts of its own spec files.
+Playwright artifacts are uploaded by every Playwright job. The chromium jobs
+``playwright_e2e_default`` and ``playwright_e2e_legacy`` have three shards
+(``1/3`` to ``3/3``), and each shard uploads the artifacts of its own spec
+files.
 
 To view them in GitLab:
 
@@ -384,8 +515,9 @@ Uploaded artifacts include:
 
 - ``playwright-report/``: Playwright HTML report (open ``playwright-report/index.html``).
 - ``test-results/``: per-test failure assets (screenshots, traces, videos).
-- ``public/playwright-<mode>-<shard>-junit.xml``: JUnit XML used for test report
-  integration and for refreshing ``ci/test_durations.json``.
+- ``public/playwright-<mode>-<project>-<shard>-junit.xml``: JUnit XML used for
+  test report integration and, for the chromium project, for refreshing
+  ``ci/test_durations.json``.
 
 
 Debugging tests via Docker
@@ -454,3 +586,9 @@ the next ``commit()`` call.
 
 Note that we almost always combine ``with_for_update`` with ``.populate_existing``;
 the latter is important for ensuring that object attributes are updated to their latest values.
+
+Participant rows are an exception: a locked participant load that waits can
+join the participant's current trial as it was before the wait. Use
+``get_participant(..., for_update=True)`` or the ``get_participant_from_*``
+getters with ``for_update=True``; see
+:ref:`sqlalchemy-lock-participant-row-first`.

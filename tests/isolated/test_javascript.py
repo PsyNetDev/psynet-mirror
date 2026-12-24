@@ -74,12 +74,22 @@ def _page_participant(**overrides):
         unique_id="participant-1",
         page_uuid="page-1",
         id=7,
+        failed=False,
+        active_barriers={},
         active_sync_groups={},
+        waiting_barrier_id=None,
     )
     participant.__dict__.update(overrides)
     return participant
 
 
+@pytest.fixture
+def outside_waiting_logic(monkeypatch):
+    """Skip the barrier waiting-page lookup, which needs a loaded experiment."""
+    monkeypatch.setattr("psynet.sync.waiting_page_config", lambda *_args: None)
+
+
+@pytest.mark.usefixtures("outside_waiting_logic")
 def test_ungrouped_page_omits_arrival_updates(monkeypatch):
     """Solo pages must not open the partner-ready websocket."""
 
@@ -91,6 +101,7 @@ def test_ungrouped_page_omits_arrival_updates(monkeypatch):
     assert "arrival_updates" not in page.attributes(_page_participant())
 
 
+@pytest.mark.usefixtures("outside_waiting_logic")
 def test_grouped_page_includes_arrival_updates(monkeypatch):
     monkeypatch.setattr(
         "psynet.sync.pending_arrival_notice_for",
@@ -104,8 +115,8 @@ def test_grouped_page_includes_arrival_updates(monkeypatch):
 
 
 def test_arrival_notice_payload_without_a_participant():
-    assert arrival_notice_payload(None) == {"notice": None}
-    assert arrival_notice_payload("") == {"notice": None}
+    assert arrival_notice_payload(None) == {"notice": None, "group_ready": []}
+    assert arrival_notice_payload("") == {"notice": None, "group_ready": []}
 
 
 def test_hold_page_omits_arrival_updates_even_when_grouped(monkeypatch):
@@ -360,6 +371,39 @@ def test_timeline_timing_omits_unclosed_phases():
     assert "render;" not in header
 
 
+@pytest.mark.parametrize("total_ms, level", [(100.0, "DEBUG"), (1500.0, "INFO")])
+def test_only_slow_requests_log_their_timing_at_info(caplog, total_ms, level):
+    from flask import Flask, make_response
+
+    from psynet.experiment import Experiment
+
+    with Flask(__name__).app_context(), caplog.at_level("DEBUG", logger="psynet"):
+        Experiment._apply_timeline_timing(
+            make_response("ok"),
+            participant_id=1,
+            phases={},
+            total_ms=total_ms,
+            mode=None,
+        )
+    [record] = [r for r in caplog.records if "GET /timeline timing" in r.message]
+    assert record.levelname == level
+
+
+@pytest.mark.parametrize(
+    "key, expected",
+    [("-----", "Participant 1 done."), ("NOTE", "NOTE Participant 1 done.")],
+)
+def test_experiment_log_uses_the_psynet_logger(caplog, capsys, key, expected):
+    from types import SimpleNamespace
+
+    from psynet.experiment import Experiment
+
+    with caplog.at_level("INFO", logger="psynet"):
+        Experiment.log(SimpleNamespace(verbose=True), "Participant 1 done.", key)
+    assert caplog.messages == [expected]
+    assert capsys.readouterr().out == ""
+
+
 def test_html_timeline_lock_timeout_returns_html_busy_page(monkeypatch):
     import sqlalchemy
     from flask import Flask
@@ -467,6 +511,8 @@ def test_process_response_reraises_transient_lock_errors(monkeypatch):
     handled = {}
 
     class Query:
+        session = SimpleNamespace(execute=lambda statement: None)
+
         def with_for_update(self, **kwargs):
             return self
 
@@ -490,6 +536,10 @@ def test_process_response_reraises_transient_lock_errors(monkeypatch):
         Experiment,
         "_participant_request_query",
         classmethod(lambda cls: Query()),
+    )
+    monkeypatch.setattr(
+        "psynet.media_upload._expire_participant_recordings",
+        lambda participant_id: None,
     )
 
     with pytest.raises(sqlalchemy.exc.OperationalError):
@@ -606,13 +656,17 @@ def test_response_render_error_after_commit_reloads_timeline_when_transient(
         "psynet.experiment.success_response",
         lambda **kwargs: ("reload", kwargs),
     )
+    receipts = {"recording_uploads": [{"id": "7"}], "recording_upload_server_time": "t"}
     result = Experiment._handle_response_render_error(
         FakeExperiment(),
         participant_id=1,
         error=err,
+        recording_receipts=receipts,
     )
     assert result[0] == "reload"
     assert result[1]["page"]["attributes"]["requires_full_page_reload"] is True
+    # Committed recordings must still be uploaded before the reload.
+    assert result[1]["recording_uploads"] == receipts["recording_uploads"]
     assert "error" not in handled
     assert rolled_back == [True]
 
@@ -662,10 +716,10 @@ def test_jspsych_page_configures_timeline_module():
         time_estimate=1,
         js_dependencies=["/static/jspsych.js"],
         css_links=["/static/jspsych.css"],
-        js_vars={"welcome": "Hello"},
+        page_config={"welcome": "Hello"},
     )
 
-    assert page.js_vars == {
+    assert page.page_config == {
         "welcome": "Hello",
         "jspsych_timeline_module": "/static/reaction-time-task.js",
     }

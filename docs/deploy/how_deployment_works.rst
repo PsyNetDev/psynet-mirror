@@ -51,8 +51,10 @@ Remote deployments need a Git repository with at least one commit. PsyNet
 records the deployed commit and whether any file in the deployment plan had
 uncommitted changes, including untracked or Git-ignored files. Changes to
 files outside the plan, or elsewhere in a parent repository, don't count.
-``psynet export`` compares this record with your local checkout and warns if
-they differ. Commit your changes before a live deployment so that the
+``psynet export`` compares this record with your local checkout and, if they
+differ, lists the differences and asks you to confirm before exporting
+(without a terminal it refuses unless you pass ``--allow-project-mismatch``;
+see :doc:`/data/exporting_data`). Commit your changes before a live deployment so that the
 recorded commit matches what was deployed.
 
 The server
@@ -62,11 +64,17 @@ The server is a Linux machine that you can reach over SSH, such as an AWS EC2
 instance that Dallinger provisions for you, a virtual machine from another
 cloud provider, or a machine run by you or your institution. You register it
 with Dallinger once; after that, deployment, export and destroy commands
-select it with ``--server``. Registration installs Docker if needed. The first
-deployment starts services that all experiments on the server share: a
-PostgreSQL database server, a Caddy web server that routes each experiment's
-address to it and obtains HTTPS certificates, and a Dozzle log viewer. One
-server can host several experiments at once.
+select it with ``--server``. Registration installs Docker if needed. With
+classic ingress, the server also runs services that all experiments on it
+share: a PostgreSQL database server, a Caddy web server that routes each
+experiment's address to it and obtains HTTPS certificates, and a Dozzle log
+viewer. ``dallinger docker-ssh servers add`` and ``dallinger ec2 provision``
+start them when they set up a new server. Deployments only add their own
+address to Caddy, so they don't interrupt the other experiments (see
+:ref:`ssh_server_shared_services`).
+With Cloudflare ingress, each experiment instead has its own
+database and tunnel, and there is no Dozzle (see :ref:`ssh_server_cloudflare`).
+One server can host several experiments at once.
 
 To collect data on a single computer, for example in the lab or in the field,
 ``psynet deploy local`` runs the experiment on your own computer instead. It
@@ -80,8 +88,39 @@ Each deployed experiment is an **app**, named with ``--app``. An app has its
 own Docker containers, its own database on the server's PostgreSQL instance,
 and its own address, ``https://<app>.<domain>``, where ``<domain>`` is the
 server's DNS name. Participants see the app name in the address. PsyNet
-refuses to deploy an app whose name is already in use on the server, so a
-redeployment needs a new name or the old app destroyed first.
+refuses to deploy a new app whose name is already in use on the server. To
+ship a fix to a running app, update it in place with ``--update`` (see
+:ref:`ssh_server_updating`); otherwise use a new name or destroy the old app
+first.
+
+.. _deployment_security_headers:
+
+Security headers
+----------------
+
+Every response from the experiment server, including error pages, sends:
+
+- ``Referrer-Policy: strict-origin-when-cross-origin``, so other sites see
+  only the experiment's address, never a participant URL with its
+  ``unique_id``;
+- ``X-Content-Type-Options: nosniff``, so browsers refuse a script or
+  stylesheet served with the wrong content type; give such files standard
+  extensions such as ``.js`` and ``.css``;
+- ``X-Frame-Options: SAMEORIGIN``, so other sites cannot show the experiment
+  in a frame.
+
+An experiment that must be framed by another site can remove the header in
+its own ``after_request``. Dallinger calls this method on the experiment
+class, so define it as a class method:
+
+.. code-block:: python
+
+    class Exp(psynet.experiment.Experiment):
+        @classmethod
+        def after_request(cls, request, response):
+            response = super().after_request(request, response)
+            response.headers.pop("X-Frame-Options", None)
+            return response
 
 Recruiters
 ----------
@@ -106,9 +145,9 @@ Each app has a **dashboard** at ``https://<app>.<domain>/dashboard`` for
 following participants' progress, reading logs, browsing the database and
 exporting data (see :ref:`experiment_dashboard`). It uses the
 ``dashboard_user`` and ``dashboard_password`` from your configuration; if no
-password is set, a random one is generated for each deployment. The deployment
-command prints the dashboard address and credentials and saves them under
-``~/psynet-data/launch-data``.
+password is set, a random one is generated for each deployment. ``psynet
+deploy ssh`` prints the dashboard address and user, and saves them with the
+password under ``~/psynet-data/launch-data`` (see :ref:`ssh_server_launch_info`).
 
 Debug and live deployments
 --------------------------

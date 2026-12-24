@@ -5,16 +5,22 @@ if TYPE_CHECKING:
     from psynet.trial.main import TrialNode
 
 import copy
+import enum
+import hashlib
+import hmac
 import inspect
 import json
+import logging
+import os
 import random
 import re
 import time
-import uuid
 import warnings
 from collections import Counter
-from datetime import datetime
-from functools import cached_property
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import datetime, timedelta
+from functools import cached_property, wraps
 from importlib import resources
 from statistics import median
 from types import FunctionType
@@ -22,6 +28,8 @@ from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Unio
 
 from bs4 import BeautifulSoup
 from dallinger import db
+from dallinger.models import timenow
+from dallinger.realtime.utils import is_number
 from dominate import tags
 from jsonpickle.util import importable_name
 from markupsafe import Markup
@@ -32,11 +40,12 @@ from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.orm.collections import attribute_mapped_collection
 
 from . import templates
+from .async_job import _deprecated_async_processes
 from .data import SQLBase, SQLMixin, register_table
 from .db import forbid_commits
 from .field import PythonObject
 from .serialize import is_lambda_function, prepare_function_for_serialization
-from .static_resources import version_static_urls
+from .static_resources import package_static_url, version_static_urls
 from .utils import (
     NoArgumentProvided,
     call_function,
@@ -45,18 +54,33 @@ from .utils import (
     get_args,
     get_locale,
     get_logger,
+    get_translator,
     log_time_taken,
     merge_dicts,
     pretty_format_seconds,
     render_string_with_translations,
     serialise,
     unserialise_datetime,
+    warn_from_caller,
 )
 
 if TYPE_CHECKING:
     from .participant import Participant
 
 logger = get_logger()
+
+# Seconds after a page's ``time_limit`` that an answer still counts as given in time.
+TIME_LIMIT_GRACE_SECONDS = 5
+# Seconds before a page's ``time_limit`` that the browser may already report it reached.
+TIME_LIMIT_EARLY_SECONDS = 2
+
+
+class _TimeLimitAnswer(enum.Enum):
+    CURRENT_ANSWER = "current answer"
+
+
+CURRENT_ANSWER = _TimeLimitAnswer.CURRENT_ANSWER
+"""Pass as a page's ``time_limit_answer`` to record what the participant has entered when time runs out."""
 
 
 def _normalize_javascript_urls(urls, argument_name):
@@ -99,9 +123,19 @@ def _normalize_js_page_code(code, argument_name="js_page_code"):
     return normalized
 
 
-# Common Window names that legacy ``window.<js_vars key>`` access would
+def _page_config_argument(page_config, js_vars):
+    """Return ``page_config``, accepting the deprecated ``js_vars`` instead."""
+    if js_vars is not None:
+        warn_from_caller("js_vars has been renamed to page_config.", FutureWarning)
+        if page_config is not None:
+            raise ValueError("Pass page_config or js_vars, not both.")
+        page_config = js_vars
+    return {} if page_config is None else page_config
+
+
+# Common Window names that legacy ``window.<page_config key>`` access would
 # silently read instead of the page value. Not exhaustive; authors should
-# still prefer ``psynet.var``.
+# still prefer ``psynet.pageConfig``.
 _JS_VAR_WINDOW_COLLISION_KEYS = frozenset(
     {
         "alert",
@@ -134,18 +168,20 @@ _JS_VAR_WINDOW_COLLISION_KEYS = frozenset(
 )
 
 
-def _warn_js_var_window_collisions(js_vars):
-    """Warn when js_vars keys would not get a legacy window accessor."""
-    if not js_vars:
+def _warn_js_var_window_collisions(page_config):
+    """Warn when page_config keys would not get a legacy window accessor."""
+    if not page_config:
         return
-    collisions = sorted(key for key in js_vars if key in _JS_VAR_WINDOW_COLLISION_KEYS)
+    collisions = sorted(
+        key for key in page_config if key in _JS_VAR_WINDOW_COLLISION_KEYS
+    )
     if not collisions:
         return
     names = ", ".join(repr(key) for key in collisions)
     warnings.warn(
-        "js_vars keys collide with existing window properties "
+        "page_config keys collide with existing window properties "
         f"({names}). Legacy window.<key> reads will not see the page "
-        "value; use psynet.var instead. Common collisions include "
+        "value; use psynet.pageConfig instead. Common collisions include "
         "name, status, event, and history.",
         UserWarning,
         stacklevel=3,
@@ -292,6 +328,25 @@ class Trigger(dict):
         super().__init__(triggering_event=triggering_event, delay=float(delay))
 
 
+def _earliest_event_time(events, event_id, visiting=frozenset()):
+    """Return the earliest time, in seconds after the page loads, at which ``event_id`` can fire.
+
+    Unknown events, events without triggers (fired by JavaScript) and cycles
+    count as immediate.
+    """
+    event = events.get(event_id)
+    if event is None or event_id in visiting:
+        return 0.0
+    visiting = visiting | {event_id}
+    times = [
+        _earliest_event_time(events, trigger["triggering_event"], visiting)
+        + (trigger.get("delay") or 0.0)
+        for trigger in event.get("is_triggered_by") or []
+    ]
+    combine = min if event.get("trigger_condition") == "any" else max
+    return combine(times, default=0.0) + (event.get("delay") or 0.0)
+
+
 def get_template(name):
     assert isinstance(name, str)
     path_all_templates = resources.files(templates)
@@ -313,6 +368,11 @@ class Elt:
     expected_repetitions = None
     id = None
     created_within_page_maker = False
+    # Set on the page makers that run after a trial is finalized (feedback
+    # and show_after_trial) and everything they produce.
+    _after_trial = False
+    # Set on the show_after_trial page maker and everything it produces.
+    _between_trials = False
 
     def __init__(self):
         self.links = {}
@@ -379,9 +439,17 @@ class WebSocketElt(Elt):
     channel : str
         The Redis channel name this Elt subscribes to. If ``None``, no
         subscribers will be registered.
+    requires_checked_connection : bool
+        If ``True``, ``handle_message`` is called only for messages sent
+        through ``dallinger.openExperimentSocket({scope: psynetTemplateData.websocketScope})``,
+        whose connection PsyNet has checked belongs to ``participant``, and runs
+        on the web process holding that socket. Messages on the channel from
+        ``/chat`` sockets are ignored, because they can name any participant.
+        Defaults to ``False``.
     """
 
     channel = None
+    requires_checked_connection = False
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -494,9 +562,20 @@ class AsyncCodeBlock(EltCollection):
         then. The function keeps running in the background. ``on_timeout``
         must not commit the database session.
 
-    content:
+    waiting_message:
         Only relevant if ``wait=True``; overlay message while waiting.
         Markup is allowed. Omit to keep the stock wait copy.
+
+    priority:
+        Priority of the function's :class:`~psynet.async_job.WorkerAsyncJob`,
+        ``"high"`` or ``"low"``. Defaults to ``"high"`` if ``wait=True``,
+        because the participant is waiting for it, and ``"low"`` otherwise.
+
+    cpu_heavy:
+        Required. ``True`` if the function computes for long, such as an
+        analysis or model fit, so that it runs in a CPU worker; ``False`` if
+        it mostly waits, for example on a web API or the database. See the
+        ``cpu_heavy`` parameter of :class:`~psynet.async_job.WorkerAsyncJob`.
     """
 
     def __init__(
@@ -505,10 +584,19 @@ class AsyncCodeBlock(EltCollection):
         wait: bool = True,
         expected_wait: Optional[float] = None,
         check_interval: float = 2.0,
-        content: Optional[str] = None,
+        waiting_message: Optional[str] = None,
         max_wait_time: float = 20.0,
         on_timeout: Optional[Callable] = None,
+        priority: Optional[str] = None,
+        cpu_heavy: Optional[bool] = None,
     ):
+        from psynet.async_job import check_cpu_heavy, check_priority
+
+        if priority is None:
+            priority = "high" if wait else "low"
+        check_priority(priority)
+        check_cpu_heavy(cpu_heavy, "AsyncCodeBlock")
+
         if is_lambda_function(function):
             raise ValueError(
                 "Asynchronous code blocks require named functions rather than lambda functions."
@@ -529,9 +617,11 @@ class AsyncCodeBlock(EltCollection):
         self.wait = wait
         self.expected_wait = expected_wait
         self.check_interval = check_interval
-        self.content = content
+        self.waiting_message = waiting_message
         self.max_wait_time = max_wait_time
         self.on_timeout = on_timeout
+        self.priority = priority
+        self.cpu_heavy = cpu_heavy
 
     def resolve(self):
         return join(
@@ -541,55 +631,57 @@ class AsyncCodeBlock(EltCollection):
         )
 
     def initiate(self, participant, code_block):
-        from psynet.process import WorkerAsyncProcess
+        from psynet.async_job import WorkerAsyncJob
 
         code_block_id = code_block.id
-        stale = participant.awaited_async_code_block_process
+        stale = participant.awaited_async_code_block_job
         if stale is not None:
             if stale.pending and not stale.failed:
-                if self.wait and self.matches_pending_process(stale, code_block_id):
+                if self.wait and self.matches_pending_job(stale, code_block_id):
                     logger.warning(
-                        "Participant %s already has an async code block process "
-                        "(id=%s) pending; waiting for the existing process instead "
+                        "Participant %s already has an async code block job "
+                        "(id=%s) pending; waiting for the existing job instead "
                         "of starting a duplicate.",
                         participant.id,
                         stale.id,
                     )
                     return
                 raise RuntimeError(
-                    "Participant already has an async code block process pending, this shouldn't happen."
+                    "Participant already has an async code block job pending, this shouldn't happen."
                 )
-            # The previous process finished (successfully or with failure) but its
+            # The previous job finished (successfully or with failure) but its
             # ``wrap_up`` was never executed -- e.g. the participant was rerouted
             # off the wait page (back button, dashboard force_advance, recruiter
             # rejection flow re-entering an AsyncCodeBlock, ...). Rather than
             # leaving the participant permanently stuck, clear the stale
-            # reference and start a fresh process.
+            # reference and start a fresh job.
             logger.warning(
-                "Participant %s already had a %s async code block process "
+                "Participant %s already had a %s async code block job "
                 "(id=%s) attached when initiating a new one; clearing the "
                 "stale reference and continuing.",
                 participant.id,
                 "failed" if stale.failed else "finished",
                 stale.id,
             )
-            participant.awaited_async_code_block_process = None
+            participant.awaited_async_code_block_job = None
 
-        participant.awaited_async_code_block_process = WorkerAsyncProcess(
+        participant.awaited_async_code_block_job = WorkerAsyncJob(
             call_function_with_context,
             label="AsyncCodeBlock",
             participant=participant,
+            priority=self.priority,
+            cpu_heavy=self.cpu_heavy,
             arguments=dict(
                 function=self.function,
                 participant=participant,
                 code_block_id=code_block_id,
             ),
-        )
+        ).enqueue()
 
-    def matches_pending_process(self, process, code_block_id):
+    def matches_pending_job(self, job, code_block_id):
         try:
-            pending_function = process.arguments["function"]
-            pending_code_block_id = process.arguments["code_block_id"]
+            pending_function = job.arguments["function"]
+            pending_code_block_id = job.arguments["code_block_id"]
         except (KeyError, TypeError):
             return False
 
@@ -607,17 +699,17 @@ class AsyncCodeBlock(EltCollection):
 
         return join(
             wait_while(
-                condition=lambda participant: not self.process_is_finished(participant),
+                condition=lambda participant: not self.job_is_finished(participant),
                 expected_wait=self.expected_wait,
                 check_interval=self.check_interval,
                 max_wait_time=self.max_wait_time,
                 log_message="Waiting for async code block to finish.",
-                content=self.content,
+                waiting_message=self.waiting_message,
                 on_timeout=None
                 if self.on_timeout is None
                 else self._call_on_timeout_unless_finished,
             ),
-            CodeBlock(lambda: logger.info("Finished waiting for async code block.")),
+            CodeBlock(lambda: logger.debug("Finished waiting for async code block.")),
         )
 
     def _call_on_timeout_unless_finished(self, participant):
@@ -625,20 +717,20 @@ class AsyncCodeBlock(EltCollection):
 
         A failed function has already been reported through ``handle_error``.
         """
-        process = participant.awaited_async_code_block_process
-        if process is not None and (process.finished or process.failed):
+        job = participant.awaited_async_code_block_job
+        if job is not None and (job.finished or job.failed):
             return
         call_function_with_context(self.on_timeout, participant=participant)
 
-    def process_is_finished(self, participant):
-        process = participant.awaited_async_code_block_process
-        if process.failed:
-            raise RuntimeError("The awaited async code block process failed.")
-        assert process.finished or process.pending
-        return process.finished
+    def job_is_finished(self, participant):
+        job = participant.awaited_async_code_block_job
+        if job.failed:
+            raise RuntimeError("The awaited async code block job failed.")
+        assert job.finished or job.pending
+        return job.finished
 
     def wrap_up(self, participant):
-        participant.awaited_async_code_block_process = None
+        participant.awaited_async_code_block_job = None
 
 
 class StartFixElt(Elt):
@@ -767,6 +859,9 @@ class ReactiveGoTo(GoTo):
             experiment=experiment,
             participant=participant,
         )
+        # Keys 0 and 1 compare equal to False and True, so check the type too.
+        if all(type(key) is bool for key in self.targets):
+            val = bool(val)
         try:
             return self.targets[val]
         except KeyError:
@@ -885,6 +980,17 @@ class MediaSpec:
         for modality in self.data.values():
             counter += len(modality)
         return counter
+
+    @property
+    def urls(self):
+        """The URLs of the files and batches to download, by media type."""
+        res = {}
+        for media_type, media in self.data.items():
+            for value in media.values():
+                url = value if isinstance(value, str) else value["url"]
+                if url not in res.setdefault(media_type, []):
+                    res[media_type].append(url)
+        return res
 
     def add(self, modality: str, entries: dict):
         if modality not in self.data:
@@ -1122,25 +1228,74 @@ def _loaded_active_sync_groups(participant):
     return {} if not groups else groups
 
 
+def _update_unfinished_trial_answer(participant):
+    """Copy ``participant.answer`` to the participant's current trial while it runs.
+
+    So a barrier inside :meth:`~psynet.trial.main.Trial.show_trial` can read the
+    answers given so far from ``trial.answer``. The copy stops once the trial is
+    complete or failed, so pages the participant reaches after leaving a failed
+    trial do not overwrite its answer. Finalisation still writes the formatted
+    answer, also on a trial that failed while it ran.
+    """
+    if participant.current_trial_id is None:
+        return
+    trial = participant.current_trial
+    if trial is None or trial.complete or trial.failed:
+        return
+    answer = participant.answer
+    trial.answer = dict(answer) if isinstance(answer, dict) else answer
+
+
 def _is_timeline_hold(page):
     """Return whether ``page`` is a timeline hold overlay."""
     return bool(getattr(page, "is_timeline_hold", False))
 
 
-def new_page_uuid():
-    """Return a page uuid that does not depend on seeded ``random``.
+_logged_waiting_reasons = set()
 
-    ``Experiment.make_uuid()`` draws from the process RNG, which bots seed.
-    Timeline hold records have a global unique constraint on ``page_uuid``.
+
+def _log_waiting_for_the_server(where, page, reason, level=logging.DEBUG):
+    """Say why the browser waits for the server ``where`` (``"after"`` or ``"before showing"``) ``page``.
+
+    Each reason is logged once per page class and label, so that authors can
+    find out why a page isn't shown without waiting. Trial makers that
+    prepare trials in advance log at INFO, as their author asked for this;
+    timeline pages log at DEBUG, as most of their waits are expected.
     """
-    return str(uuid.uuid4())
+    key = (where, type(page).__name__, page.label, reason)
+    if key not in _logged_waiting_reasons:
+        _logged_waiting_reasons.add(key)
+        logger.log(
+            level,
+            "The browser waits for the server %s %s %r, because %s.",
+            where,
+            type(page).__name__,
+            page.label,
+            reason,
+        )
+
+
+def make_page_uuid(participant, visit, page_key):
+    """Identify the participant's ``visit``-th page, which is ``page_key``.
+
+    The page UUID follows from the page and when it is shown, so the server
+    can tell the browser the page UUIDs of pages it shows in advance without
+    storing them. Visits are counted, so page UUIDs never repeat, which
+    timeline hold records rely on. ``/response`` accepts an answer only for
+    the current page UUID, so the UUID ends with a hash keyed by the
+    participant's ``unique_id``, which other clients don't know.
+    """
+    page = f"{participant.id}-{visit}-{page_key}"
+    key = participant.unique_id.encode()
+    return f"{page}-{hmac.new(key, page.encode(), hashlib.sha256).hexdigest()[:16]}"
 
 
 def _arrival_updates_for(page, participant):
     """Return partner-ready websocket config, or None when it cannot be used.
 
     Hold pages already subscribe to the same channel. Participants with no
-    sync group can never receive a ``GroupBarrier`` arrival notice. When
+    sync group only get a notice if they were removed from a group on this
+    page. When
     membership is not already loaded, a cheap existence check decides
     whether to open the websocket.
     """
@@ -1153,14 +1308,15 @@ def _arrival_updates_for(page, participant):
         from psynet.sync import _has_active_sync_group
 
         in_group = _has_active_sync_group(participant)
-    if not in_group:
+    from psynet.sync import _arrival_notice_fields, _removed_from_group_notice
+
+    if not in_group and _removed_from_group_notice(participant) is None:
         return None
-    from psynet.sync import pending_arrival_notice_for
     from psynet.timeline_hold import _timeline_hold_channel
 
     return {
         "channel": _timeline_hold_channel(participant.id),
-        "notice": pending_arrival_notice_for(participant),
+        **_arrival_notice_fields(participant),
     }
 
 
@@ -1178,6 +1334,13 @@ class Page(Elt):
 
     time_estimate:
         Time estimated for the page.
+
+    background_recording:
+        Optional background video alongside the ordinary answer: ``"camera"``,
+        ``"screen"``, ``"both"``, or a
+        :class:`~psynet.background_recording.VideoRecordConfig`. Clips are optional
+        by default; ``required=True`` holds finalization and fails the parent trial
+        if its recording is missing. See :doc:`/code/pages/recording`.
 
     template_path:
         Path to the jinja2 template to use for the page.
@@ -1221,14 +1384,23 @@ class Page(Elt):
 
     template_arg:
         Dictionary of arguments to pass to the jinja2 template.
+        ``{{ ... }}`` escapes plain strings; pass HTML as ``markupsafe.Markup``
+        or a ``dominate`` tag, and write values inside ``<script>`` with
+        ``| tojson``.
 
     label:
         Internal label to give the page, used for example in results saving.
 
+    page_config:
+        Dictionary that configures the page's JavaScript, read as
+        ``psynet.pageConfig``, such as a task's timings. It is the same for
+        every trial the page shows; what changes between trials goes in
+        ``contents``. See :doc:`/code/pages/custom_front_ends`. Legacy access
+        through matching ``window`` properties is deprecated and controlled by
+        ``legacy_js_var_globals``.
+
     js_vars:
-        Dictionary of page-scoped values exposed to JavaScript through
-        ``psynet.var``. Legacy access through matching ``window`` properties is
-        deprecated and controlled by ``legacy_js_var_globals``.
+        Deprecated name of ``page_config``.
 
     js_links:
         Deprecated list of classic JavaScript files executed as linked classic
@@ -1240,7 +1412,9 @@ class Page(Elt):
 
     js_page_modules:
         Optional JavaScript files activated for each page. Each file must export
-        an ``activate(context)`` function and may return a cleanup function.
+        an ``activate(context)`` function, which may return a cleanup function,
+        or ``{update, cleanup}`` to show a trial's ``contents`` (see
+        :doc:`/code/trials/keeping_a_task_on_one_page`).
 
     js_page_code:
         Optional inline JavaScript activation code, supplied as a string, list,
@@ -1283,7 +1457,11 @@ class Page(Elt):
         Optional list of links to CSS stylesheets to include in the page.
 
     contents:
-        Optional dictionary to store some experiment specific data. For example, in an experiment about melodies, the contents property might look something like this: {”melody”: [1, 5, 2]}.
+        Optional dictionary of what this page shows, such as a trial's
+        stimulus and parameters, for example ``{"melody": [1, 5, 2]}``. The
+        page's JavaScript reads it as ``psynet.page.contents``, and a page
+        module's ``update`` receives it for each trial. It can change from one
+        trial to the next, which ``page_config`` can't.
 
     save_answer:
         If ``True`` (default), then the answer generated by the page is saved to ``participant.answer``,
@@ -1338,9 +1516,12 @@ class Page(Elt):
         or by calling `psynet.trial.registerEvent("trialPrepare")` in JS).
 
     bot_response
-        Optional function to call when this page is consumed by a bot.
-        This will override any ``bot_response`` function specified in the class's
-        ``bot_response`` method.
+        Optional fixed answer, function, or :class:`~psynet.bot.BotResponse` defining how bots
+        respond to this page, in the same forms as for :class:`~psynet.modular_page.Control`.
+        If set, it overrides the page's :meth:`~psynet.timeline.Page.get_bot_response` method
+        (and, on a :class:`~psynet.modular_page.ModularPage`, the control's bot response).
+        ``bot_response=None`` makes bots submit an answer of ``None``;
+        leave it unset to use the default bot response.
 
     validate
         Optional validation function to use for the participant's response.
@@ -1360,12 +1541,60 @@ class Page(Elt):
         For example, a validation function testing that the answer contains exactly 3 characters might look like this:
         ``lambda answer: "Answer must contain exactly 3 characters!" if len(answer) != 3 else None``.
 
+    time_limit
+        Optional seconds the participant has on this page. When they run
+        out, the page submits itself and ``time_limit_answer`` is recorded.
+
+        - The server counts from when the participant reached the page, so
+          reloading the page does not restart the clock.
+        - An answer that reaches the server more than 5 seconds after the
+          limit counts as late and is treated the same way.
+        - Answers given because of the time limit skip validation, and their
+          :attr:`Response.time_limit_reached` is ``True``.
+        - The page shows "N s left" at the top. An element with the attribute
+          ``data-psynet-seconds-left`` in the page's content shows the
+          countdown instead.
+        - Just before the page submits itself, the browser dispatches a
+          ``psynet:timeLimitReached`` event on ``document``, so custom
+          JavaScript can stage its state in ``psynet.response.staged`` (kept
+          only with ``time_limit_answer=CURRENT_ANSWER``, on pages without a
+          built-in control).
+        - Cannot be combined with ``session_id``.
+
+    time_limit_answer
+        The answer recorded when ``time_limit`` runs out (default ``None``),
+        so passing it without ``time_limit`` raises an error.
+        Pass :data:`CURRENT_ANSWER` to record what the participant has
+        entered so far instead: the page's controls submit their current
+        answer, which is formatted as usual but not validated, so
+        ``format_answer`` should accept an incomplete answer. If the page has
+        no answer to submit, ``None`` is recorded. An answer that arrives
+        more than 5 seconds after the limit is kept the same way.
+
+    render_in_advance
+        Whether PsyNet may render the page while the participant is still on
+        the page before it, so that it appears without waiting for the server
+        (default ``True``). This applies to pages directly in the timeline and
+        to trial pages that a trial maker prepares in advance. Pass ``False``
+        if the page shows something that the previous answer changes, for
+        example in a custom template or ``pre_render``.
+
+    show_back_button
+        Whether the page has a Back button where the participant can go back
+        to the page before it (default ``True``). PsyNet shows it only on
+        :class:`~psynet.modular_page.ModularPage` pages with a Next button,
+        directly after a page that collects no answer and has a Next button,
+        such as :class:`~psynet.page.InfoPage`, and that the browser could show
+        without waiting for the server. So it never returns to a question, a trial page, or past a
+        code block, a conditional or a page whose ``on_complete`` is
+        overridden.
+
 
     Attributes
     ----------
 
     contents : dict
-        A dictionary containing experiment specific data.
+        What this page shows, such as a trial's stimulus and parameters.
 
     session_id : str
         If session_id is not None, then it must be a string. If two consecutive pages occur with the same session_id, then when it's time to move to the second page, the browser will not navigate to a new page, but will instead update the Javascript variable psynet.page with metadata for the new page, and will trigger an event called pageUpdated. This event can be listened for with Javascript code like window.addEventListener(”pageUpdated”, ...).
@@ -1383,6 +1612,20 @@ class Page(Elt):
     requires_full_page_reload = False
     expect_scrolling = False
     skip_beforeunload = False
+    # Set by trial makers that prepare their trials in advance: the next
+    # pages that the browser can show before the server confirms them, and
+    # the URLs of the next pages' files by media type.
+    upcoming_pages = None
+    upcoming_media = None
+    # What the page UUID says the page is, set by trials for their pages;
+    # otherwise the page's position in the timeline.
+    _page_key = None
+    # Set on a page rendered for the browser to swap in later: the page
+    # UUID it will have, which it carries rather than the participant's.
+    _page_uuid = None
+    # Likewise the progress it will show.
+    _progress = None
+    _rendered_in_advance = False
 
     def __init__(
         self,
@@ -1394,6 +1637,7 @@ class Page(Elt):
         template_fragment_str: Optional[str] = None,
         template_arg: Optional[Dict] = None,
         label: str = "untitled",
+        page_config: Optional[Dict] = None,
         js_vars: Optional[Dict] = None,
         js_links: Optional[Sequence[str]] = None,
         js_dependencies: Optional[Sequence[str]] = None,
@@ -1419,9 +1663,21 @@ class Page(Elt):
         requires_full_page_reload: bool = False,
         expect_scrolling: Optional[bool] = None,
         delegated_render: bool = False,
+        background_recording=None,
+        time_limit: Optional[float] = None,
+        time_limit_answer=None,
+        render_in_advance: bool = True,
+        show_back_button: bool = True,
     ):
         super().__init__()
 
+        from .background_recording import _normalize_config
+
+        self.background_recording = _normalize_config(
+            background_recording,
+            self,
+            delegated=delegated_render,
+        )
         legacy_js_links = _normalize_javascript_urls(js_links, "js_links")
         legacy_scripts = _normalize_js_page_code(scripts, "scripts")
         if legacy_js_links:
@@ -1440,8 +1696,7 @@ class Page(Elt):
 
         if template_arg is None:
             template_arg = {}
-        if js_vars is None:
-            js_vars = {}
+        page_config = _page_config_argument(page_config, js_vars)
         if contents is None:
             contents = {}
         if css_links is None:
@@ -1505,8 +1760,8 @@ class Page(Elt):
         self._spa_template_contract_warning_shown = False
         self.template_arg = template_arg
         self.label = label
-        self.js_vars = js_vars
-        _warn_js_var_window_collisions(js_vars)
+        self.page_config = page_config
+        _warn_js_var_window_collisions(page_config)
         self.legacy_js_links = legacy_js_links
         self.legacy_scripts = legacy_scripts
         self.js_dependencies = _normalize_javascript_urls(
@@ -1560,6 +1815,21 @@ class Page(Elt):
         self.session_id = session_id
         self.save_answer = save_answer
         self.start_trial_automatically = start_trial_automatically
+        if time_limit is not None and time_limit < 0:
+            raise ValueError(f"time_limit must not be negative, got {time_limit}.")
+        if time_limit is not None and session_id is not None:
+            # Same-session updates keep the page's scripts, so the countdown
+            # would not restart and could submit the next page.
+            raise ValueError("A page cannot have both time_limit and session_id.")
+        if time_limit is None and time_limit_answer is not None:
+            raise ValueError(
+                "time_limit_answer is the answer recorded when the page's "
+                "time_limit runs out, so it needs a time_limit."
+            )
+        self.time_limit = time_limit
+        self.time_limit_answer = time_limit_answer
+        self.render_in_advance = render_in_advance
+        self.show_back_button = show_back_button
         if show_abort_button is not None:
             warnings.warn(
                 "Page(show_abort_button=...) is deprecated; "
@@ -1665,6 +1935,11 @@ class Page(Elt):
 
         if not isinstance(res, BotResponse):
             res = BotResponse(answer=res)
+        if res.time_limit_reached and self.time_limit is None:
+            raise ValueError(
+                f"The bot returned BotResponse(time_limit_reached=True), but page "
+                f"'{self.label}' has no time_limit to run out."
+            )
 
         return res
 
@@ -1672,10 +1947,13 @@ class Page(Elt):
         """
         This function is used when a bot simulates a participant responding to a given page.
         In the simplest form, the function just returns the value of the
-        answer that the bot returns.
+        answer that the bot returns, which is saved without passing through ``format_answer``.
         For more sophisticated treatment, the function can return a
         ``BotResponse`` object which contains other parameters
         such as ``blobs`` and ``metadata``.
+        PsyNet's built-in answer controls return ``BotResponse(raw_answer=...)`` with
+        what the browser would submit, so that bot answers pass through the same
+        ``format_answer`` methods as browser answers.
         """
         raise NotImplementedError
 
@@ -1707,11 +1985,24 @@ class Page(Elt):
             "trialStopped": Event(is_triggered_by="trialStop"),
         }
 
-    def __json__(self, participant):
-        return {
-            "attributes": self.attributes(participant),
-            "contents": self.contents,
-        }
+    @property
+    def min_duration(self):
+        """Return the shortest time, in seconds, before a participant can submit this page.
+
+        This is the earliest time at which the page's ``submitEnable`` event can
+        fire, following the delays of its triggers (see :class:`Event`), for
+        example a recording's duration or an audio meter's ``min_time``.
+        Events that only the page's JavaScript fires, such as the end of a
+        media prompt, count as immediate, so this is a lower bound. Bots that
+        simulate page times (``time_factor`` above 0) never submit sooner.
+        """
+        return _earliest_event_time(self.events, "submitEnable")
+
+    def __json__(self, participant, layout_key=None):
+        attributes = self.attributes(participant)
+        if layout_key is not None:
+            attributes["layout_key"] = layout_key
+        return {"attributes": attributes, "contents": self.contents}
 
     def attributes(self, participant):
         """
@@ -1722,18 +2013,34 @@ class Page(Elt):
         """
         from psynet.page import UnityPage
 
+        from .background_recording import _browser_config
+        from .experiment import get_experiment
+
         attributes = {
             "session_id": self.session_id,
             "type": type(self).__name__,
             "unique_id": participant.unique_id,
-            "page_uuid": participant.page_uuid,
+            "page_uuid": self._browser_page_uuid(participant),
             "is_unity_page": isinstance(self, UnityPage),
             "requires_full_page_reload": self.requires_full_page_reload,
             "expect_scrolling": self.expect_scrolling,
+            "shows_trials_itself": self._shows_trials_itself(),
+            "background_recording": (
+                _browser_config(self, get_experiment(), participant)
+                if self.background_recording is not None
+                else None
+            ),
         }
+        if self.upcoming_media:
+            attributes["upcoming_media"] = self.upcoming_media
         arrival_updates = _arrival_updates_for(self, participant)
         if arrival_updates is not None:
             attributes["arrival_updates"] = arrival_updates
+        from psynet.sync import waiting_page_config
+
+        waiting = waiting_page_config(self, participant)
+        if waiting is not None:
+            attributes["waiting"] = waiting
         return attributes
 
     @property
@@ -1755,8 +2062,74 @@ class Page(Elt):
         return ""
 
     def consume(self, experiment, participant):
-        participant.page_uuid = new_page_uuid()
         participant.page_count += 1
+        participant.page_uuid = make_page_uuid(
+            participant, participant.page_count, self._key(participant)
+        )
+        notice = participant.group_removal_notice
+        if notice is not None and notice.get("next_page"):
+            # A notice for the next page, such as after timing out at a barrier.
+            participant.group_removal_notice = {
+                "page_uuid": participant.page_uuid,
+                "text": notice["text"],
+            }
+        # A barrier's late_after counts from this deadline: the time_limit's
+        # if there is one, otherwise ends_by's. Pages shown in waiting logic
+        # don't set it, since a member waiting at a barrier isn't late.
+        if self.time_limit is not None:
+            participant.page_deadline = timenow() + timedelta(seconds=self.time_limit)
+            deadline = participant.page_deadline
+        else:
+            deadline = self.ends_by(experiment, participant)
+        if deadline is not None and participant.waiting_barrier_id is None:
+            for link in participant.sync_group_links:
+                if link.active:
+                    link.page_deadline = deadline
+
+    def ends_by(self, experiment, participant):
+        """
+        Return the time by which this page will have ended at the latest, or
+        ``None`` if it can last as long as the participant likes. A
+        :class:`~psynet.sync.GroupBarrier`'s ``late_after`` counts from then,
+        plus 10 seconds, as it does from a timed page's deadline. A page with a
+        ``time_limit`` ends by its deadline anyway, so this is for pages that
+        end by other means, such as a live game's page.
+        """
+        return None
+
+    def _time_limit_seconds_left(self, participant) -> Optional[float]:
+        """Return the seconds left before this page's ``time_limit``, or ``None`` without one."""
+        if self.time_limit is None or participant.page_deadline is None:
+            return None
+        return max(0.0, (participant.page_deadline - timenow()).total_seconds())
+
+    def _time_limit_seconds_to_wait(self, metadata, participant) -> Optional[float]:
+        """Return the seconds left if the browser reports the time limit too early.
+
+        The browser's flag is trusted only around the deadline, so an edited
+        or early page cannot end the time limit early. A bot's flag, from
+        ``BotResponse(time_limit_reached=True)``, counts at once, so bot tests
+        need not wait for the deadline.
+        """
+        from .bot import Bot
+
+        if metadata.get("time_limit_reached") is not True:
+            return None
+        if isinstance(participant, Bot):
+            return None
+        seconds_left = self._time_limit_seconds_left(participant)
+        if seconds_left is None or seconds_left <= TIME_LIMIT_EARLY_SECONDS:
+            return None
+        return seconds_left
+
+    def _time_limit_reached(self, metadata, participant) -> bool:
+        """Return whether this answer is given because the time limit ran out."""
+        if self.time_limit is None or participant.page_deadline is None:
+            return False
+        if metadata.get("time_limit_reached") is True:
+            return self._time_limit_seconds_to_wait(metadata, participant) is None
+        grace = timedelta(seconds=TIME_LIMIT_GRACE_SECONDS)
+        return timenow() > participant.page_deadline + grace
 
     def on_complete(self, experiment, participant):
         pass
@@ -1772,8 +2145,6 @@ class Page(Elt):
         client_ip_address=None,
         answer=NoArgumentProvided,
     ):
-        from psynet.trial.main import Trial
-
         if raw_answer == NoArgumentProvided and answer == NoArgumentProvided:
             raise ValueError("At least one of raw_answer and answer must be provided.")
         if blobs is None:
@@ -1781,15 +2152,44 @@ class Page(Elt):
         if metadata is None:
             metadata = {}
 
+        if self.background_recording is not None:
+            from .background_recording import _browser_config
+
+            _browser_config(self, experiment, participant)
+
+        from .sync import _removed_late_on_current_page
+
+        too_late_for_group = bool(
+            participant.sync_group_links
+        ) and _removed_late_on_current_page(participant)
+
         resp = Response(
             participant=participant,
             label=self.label,
             page_type=type(self).__name__,
+            trial=_trial_owning_page(participant),
         )
         db.session.add(resp)
 
-        trial = participant.current_trial
+        resp._recording_parent = _page_trial(self, participant) or participant
 
+        timed_out = self._time_limit_reached(metadata, participant)
+        if timed_out:
+            metadata = {**metadata, "time_limit_reached": True}
+            if self.time_limit_answer is not CURRENT_ANSWER:
+                answer = self.time_limit_answer
+                # Only an answer the server supplies may skip the choices check.
+                resp._server_time_limit_answer = True
+            elif raw_answer is None:
+                answer = None
+        else:
+            # The flag skips validation, so only the server may set it.
+            metadata = {k: v for k, v in metadata.items() if k != "time_limit_reached"}
+        metadata = {k: v for k, v in metadata.items() if k != "too_late_for_group"}
+        if too_late_for_group:
+            metadata = {**metadata, "too_late_for_group": True}
+        if self._time_limit_counts(participant):
+            participant.timed_out_since_barrier = timed_out
         if answer == NoArgumentProvided:
             answer = self.format_answer(
                 raw_answer,
@@ -1797,7 +2197,7 @@ class Page(Elt):
                 metadata=metadata,
                 experiment=experiment,
                 participant=participant,
-                trial=participant.current_trial,
+                trial=_page_trial(self, participant),
                 response=resp,
             )
 
@@ -1814,21 +2214,60 @@ class Page(Elt):
         resp.answer = answer
         resp.metadata = combined_metadata
 
-        if isinstance(trial, Trial):
-            trial.response = resp
-            if trial.time_taken is None:
-                trial.time_taken = resp.metadata["time_taken"]
-            else:
-                trial.time_taken += resp.metadata["time_taken"]
-
         participant.browser_platform = metadata.get(
             "platform", "Browser platform info could not be retrieved."
         )
 
         return resp
 
+    def _recording_capture_sources(self):
+        """List the camera/screen sources this page captures, whatever the upload path.
+
+        The browser releases shared capture streams that the next page does not
+        list, so the camera light and screen-sharing banner turn off after the
+        last recording page while consecutive recording pages reuse them.
+        """
+        from .modular_page import VideoRecordControl
+
+        control = getattr(self, "control", None)
+        if isinstance(control, VideoRecordControl):
+            return list(control.recording_sources)
+        if self.background_recording is not None:
+            return list(self.background_recording.sources)
+        return []
+
+    def _time_limit_counts(self, participant):
+        """Whether this page's time limit updates the participant's and trial's timeout flags.
+
+        Untimed pages, pages shown while waiting at a barrier, and the pages
+        after a trial, such as feedback or a break whose time limit only moves
+        it on, keep the flags from the last timed page.
+        """
+        return (
+            self.time_limit is not None
+            and participant.waiting_barrier_id is None
+            and not self._after_trial
+        )
+
+    def _reject_impossible_answer(self, answer):
+        """Return a :class:`FailedValidation` for an answer the page cannot produce.
+
+        The experiment runs this check on every submitted response before
+        :meth:`validate`, so overriding :meth:`validate` does not skip it.
+        """
+        return None
+
     def _accept_response(self, resp, experiment, participant):
         """Save an answer that passed validation and run ``on_complete``."""
+        trial = resp.trial
+        if trial is not None:
+            trial.response = resp
+            if self._time_limit_counts(participant):
+                trial.time_limit_reached = resp.time_limit_reached
+            page_time = resp.metadata.get("time_taken")
+            if page_time is not None:
+                trial.time_taken = (trial.time_taken or 0) + page_time
+
         if self.save_answer:
             if participant.answer_accumulation_depth:
                 answers = participant.answer
@@ -1836,6 +2275,7 @@ class Page(Elt):
                 flag_modified(participant, "answer")
             else:
                 participant.answer = resp.answer
+            _update_unfinished_trial_answer(participant)
             participant.answer_is_fresh = True
             if isinstance(self.save_answer, str):
                 participant.var.set(self.save_answer, resp.answer)
@@ -1930,6 +2370,19 @@ class Page(Elt):
         """
         return raw_answer
 
+    def check_ready_for_response(self, experiment, participant):
+        """
+        Check whether the page can accept the participant's response yet.
+        PsyNet calls it before reading the response. Return ``None`` to accept
+        it, as the default does, or a
+        :class:`psynet.timeline.ResponseNotReady` to refuse it for now, for
+        example on a page that waits for something else to finish. The page
+        then shows the refusal's message and resends the same response after
+        its ``retry_after`` seconds. A refused response leaves nothing in the
+        database.
+        """
+        return None
+
     def validate(self, response, **kwargs):
         """
         Takes the :class:`psynet.timeline.Response` object
@@ -1983,6 +2436,19 @@ class Page(Elt):
         """
         pass
 
+    _pre_rendered = False
+
+    def _pre_render_once(self):
+        """Run ``pre_render``, unless it already ran for this request.
+
+        Trial makers that prepare trials in advance pre-render pages early to
+        compare them; the request then skips running ``pre_render`` again.
+        """
+        if not self._pre_rendered:
+            with forbid_commits(f"{type(self).__name__}.pre_render"):
+                self.pre_render()
+            self._pre_rendered = True
+
     def early_exit_available(self, experiment, participant) -> bool:
         """Return whether this page may offer the participant an early exit.
 
@@ -2007,6 +2473,21 @@ class Page(Elt):
             or get_config().get("show_early_exit_button", False)
         )
 
+    @property
+    def js_vars(self):
+        """Deprecated name of ``page_config``."""
+        warn_from_caller("Page.js_vars has been renamed to page_config.", FutureWarning)
+        return self.page_config
+
+    @js_vars.setter
+    def js_vars(self, value):
+        warn_from_caller("Page.js_vars has been renamed to page_config.", FutureWarning)
+        self.page_config = value
+
+    def _page_config_for(self, experiment, participant):
+        """The page's ``page_config`` when it renders for ``participant``."""
+        return self.page_config
+
     def render(self, experiment, participant, partial_mode=False):
         from .utils import get_config
 
@@ -2014,16 +2495,49 @@ class Page(Elt):
             raise NotImplementedError(
                 f"{type(self).__name__} delegates rendering and must override render()."
             )
+        full_page_layout_key = None
+        if not partial_mode and (
+            self.upcoming_pages is not None or self._module_shows_the_next_trials()
+        ):
+            # Fragments carry their key beside the HTML; a full page needs a
+            # partial render to compute the same key. It is passed to the
+            # template rather than stored, as timeline pages are shared by all
+            # participants.
+            full_page_layout_key = self.layout_key(
+                self.render(experiment, participant, partial_mode=True),
+                experiment,
+                participant,
+            )
 
         # Architecture: docs/developer/page_lifecycle.rst
         # `partial_mode` is an internal render shape used for inplace
         # transitions. The public timeline route now serves full pages (plus
         # mode=json), while /response embeds this fragment payload directly.
-        internal_js_vars = {
+        from .background_recording import _browser_config
+        from .modular_page import RecordControl
+
+        page_state = {
+            "backgroundRecording": _browser_config(self, experiment, participant),
             "uniqueId": participant.unique_id,
-            "pageUuid": participant.page_uuid,
+            "pageUuid": self._browser_page_uuid(participant),
             "dynamicallyUpdateProgressBarAndReward": self.dynamically_update_progress_bar_and_reward,
+            "recordingCaptureSources": self._recording_capture_sources(),
         }
+        seconds_left = self._time_limit_seconds_left(participant)
+        if seconds_left is not None:
+            _p = get_translator(context=True)
+            page_state["timeLimit"] = {
+                "secondsLeft": seconds_left,
+                "text": _p("time_limit", "{SECONDS} s left"),
+                "currentAnswer": self.time_limit_answer is CURRENT_ANSWER,
+            }
+        control = getattr(self, "control", None)
+        if isinstance(control, RecordControl):
+            page_state["asynchronousUploadSources"] = (
+                control.recording_sources
+                if control._uses_async_upload(experiment)
+                else None
+            )
         locale = get_locale()
         config = get_config()
         # The SPA template contract applies to author-provided template source,
@@ -2031,29 +2545,36 @@ class Page(Elt):
         self._check_spa_template_contract(
             inplace_timeline_transitions=config.get("inplace_timeline_transitions"),
         )
-        js_vars = {**self.js_vars, **internal_js_vars}
+        page_config = self._page_config_for(experiment, participant)
         inplace_timeline_transitions = config.get("inplace_timeline_transitions")
         show_early_exit_button = self.early_exit_available(experiment, participant)
-        if show_early_exit_button:
-            early_exit_plan = experiment.prepared_voluntary_exit_plan(participant)
-        else:
-            early_exit_plan = None
 
         css_links = version_static_urls(self.css_links + experiment.css_links)
         legacy_js_links = version_static_urls(self.legacy_js_links)
         js_dependencies = version_static_urls(self.js_dependencies)
-        js_page_modules = version_static_urls(self.js_page_modules)
+        js_page_modules = self.js_page_modules
+        if seconds_left is not None:
+            js_page_modules = [
+                *js_page_modules,
+                package_static_url("psynet", "scripts/time-limit.js"),
+            ]
+        js_page_modules = version_static_urls(js_page_modules)
 
         all_template_args = {
             **self.template_arg,
-            "js_vars": js_vars,
+            "page_config": page_config,
+            "page_state": page_state,
             "page": self,
+            "full_page_layout_key": full_page_layout_key,
             "initial_download_progress": self.initial_download_progress,
             "time_reward": "%.2f" % participant.time_reward,
             "performance_reward": "%.2f" % participant.performance_reward,
             "total_reward": "%.2f"
             % (participant.performance_reward + participant.time_reward),
-            "progress_percentage": round(participant.progress * 100),
+            "progress_percentage": round(
+                (participant.progress if self._progress is None else self._progress)
+                * 100
+            ),
             "contact_email_on_error": config.get("contact_email_on_error"),
             "experiment_title": config.get("title"),
             "app_id": experiment.app_id,
@@ -2065,12 +2586,24 @@ class Page(Elt):
             "js_dependencies": js_dependencies,
             "js_page_code": self.js_page_code,
             "js_page_modules": js_page_modules,
-            "css": self.css + experiment.css,
+            "css": [Markup(x) for x in self.css + experiment.css],
             "css_links": css_links,
             "events": self.events,
             "trial_progress_display_config": self.progress_display,
             "attributes": self.attributes,
             "contents": self.contents,
+            "back_button": experiment.timeline._back_button(participant, self),
+            # A reply carries these beside its fragment.
+            "upcoming_pages": (
+                None
+                if partial_mode
+                else self._upcoming_pages_payload(experiment, participant)
+            ),
+            "previous_page": (
+                None
+                if partial_mode
+                else self._previous_page_payload(experiment, participant)
+            ),
             "locale": locale,
             "partial_mode": partial_mode,
             "inplace_timeline_transitions": inplace_timeline_transitions,
@@ -2078,10 +2611,6 @@ class Page(Elt):
             "show_early_exit_button": show_early_exit_button,
             "show_abort_button": show_early_exit_button,
             "show_termination_button": show_early_exit_button,
-            "early_exit_confirmation": (
-                early_exit_plan.confirmation if early_exit_plan else None
-            ),
-            "early_exit_offer_id": early_exit_plan.plan_id if early_exit_plan else None,
             "aggressive_termination_on_no_focus": self.aggressive_termination_on_no_focus,
         }
         rendered = render_string_with_translations(
@@ -2255,18 +2784,18 @@ class Page(Elt):
         return pos + close.end()
 
     @staticmethod
-    def _timeline_fragment_inner_html(html):
-        """Return the inner HTML of ``#psynet-timeline-fragment`` without parsing.
+    def _timeline_fragment_inner_html(html, element_id="psynet-timeline-fragment"):
+        """Return the inner HTML of the ``div`` with ``element_id`` without parsing.
 
-        Partial-mode templates emit that wrapper as the document root. Nested
-        ``div`` matching skips ``script``, ``style``, and ``template`` bodies
-        and HTML comments so JSON or markup inside those regions cannot close
-        the fragment early.
+        Partial-mode templates emit ``#psynet-timeline-fragment`` as the
+        document root. Nested ``div`` matching skips ``script``, ``style``,
+        and ``template`` bodies and HTML comments so JSON or markup inside
+        those regions cannot close the element early.
         """
-        marker = 'id="psynet-timeline-fragment"'
+        marker = f'id="{element_id}"'
         marker_idx = html.find(marker)
         if marker_idx < 0:
-            marker = "id='psynet-timeline-fragment'"
+            marker = f"id='{element_id}'"
             marker_idx = html.find(marker)
         if marker_idx < 0:
             return None
@@ -2355,6 +2884,227 @@ class Page(Elt):
             parts.append(html[open_end + 1 : skip_to])
             pos = skip_to
         return "".join(parts)
+
+    @property
+    def prefetch_urls(self):
+        """The URLs of the files the page shows, by media type.
+
+        Trial makers that prepare trials in advance send these for the next
+        trials' pages, so the browser can download them early.
+        """
+        return self.media.urls
+
+    def _show_in_advance(self):
+        """Whether the page can show trials before the server confirms them.
+
+        Only a :class:`~psynet.page.JSPage` can, as its module's ``update``
+        shows each trial, and only if it needs nothing PsyNet sets up for each
+        page, such as a time limit, recording, media or a full page reload,
+        and doesn't override ``consume``, which would run only once the
+        server serves the trial, or ``on_complete``, which may change what
+        comes next.
+        """
+        return (
+            self._module_shows_the_next_trials()
+            and not self.media.urls
+            and type(self).consume is Page.consume
+            and type(self).on_complete is Page.on_complete
+        )
+
+    def _module_shows_the_next_trials(self):
+        """Whether the page's module can show the next trials the server serves, keeping the page.
+
+        The reply's layout key tells the browser whether the server's page
+        still matches the one on screen. Unlike swapping in a page rendered
+        in advance, this needs no ``can_swap_in_advance``, so a subclass of
+        :class:`~psynet.page.JSPage` keeps its page too.
+        """
+        return self._shows_trials_itself() and not any(
+            self._needs_the_server_because().values()
+        )
+
+    def _shows_trials_itself(self):
+        """Whether the page's JavaScript shows each trial through ``update``, as a :class:`~psynet.page.JSPage`'s does."""
+        return False
+
+    def _browser_page_uuid(self, participant):
+        """The page UUID that the browser submits the page's answer with."""
+        if self._rendered_in_advance:
+            return self._page_uuid
+        return participant.page_uuid
+
+    def _key(self, participant):
+        """What the page UUID says the page is: its trial's, or its position in the timeline."""
+        return self._page_key or ".".join(str(i) for i in participant.elt_id)
+
+    def _upcoming_pages_payload(self, experiment, participant):
+        """Describe ``upcoming_pages`` for the browser, each by the page UUID it will have.
+
+        A :class:`~psynet.page.JSPage` shows the next page from its
+        ``contents``; other pages are sent rendered, for the browser to swap in.
+        """
+        upcoming = self.upcoming_pages
+        if upcoming is None:
+            upcoming = experiment.timeline._pages_rendered_in_advance(participant, self)
+        if upcoming is None:
+            return None
+        payload = []
+        progress, answered = participant.progress, self
+        own_layout_key = None
+        for offset, page in enumerate(upcoming, start=1):
+            page_uuid = make_page_uuid(
+                participant, participant.page_count + offset, page._page_key
+            )
+            progress = participant._progress_after(answered.time_estimate, progress)
+            if page._rendered_in_advance:
+                page._page_uuid = page_uuid
+                page._progress = progress
+                html = page.render(experiment, participant, partial_mode=True)
+                layout_key = page.layout_key(html, experiment, participant)
+                if answered._show_in_advance() and page._show_in_advance():
+                    if own_layout_key is None:
+                        own_layout_key = self.layout_key(
+                            self.render(experiment, participant, partial_mode=True),
+                            experiment,
+                            participant,
+                        )
+                    if layout_key and layout_key == own_layout_key:
+                        # The JSPage on screen shows it through update().
+                        payload.append(
+                            {"page_uuid": page_uuid, "contents": page.contents}
+                        )
+                        answered = page
+                        continue
+                payload.append(
+                    {
+                        "page_uuid": page_uuid,
+                        "html": html,
+                        "contents": page.contents,
+                        "layout_key": layout_key,
+                    }
+                )
+            else:
+                payload.append({"page_uuid": page_uuid, "contents": page.contents})
+            answered = page
+        return payload
+
+    def _previous_page_payload(self, experiment, participant):
+        """The page before this one, rendered for the Back button with the page UUID it will have."""
+        previous = experiment.timeline._page_to_go_back_to(participant, self)
+        if previous is None or not previous.render_in_advance:
+            # Without a page rendered in advance, Back asks the server.
+            return None
+        # Timeline pages are shared by all participants.
+        previous = copy.copy(previous)
+        previous._page_uuid = make_page_uuid(
+            participant,
+            participant.page_count + 1,
+            ".".join(str(i) for i in previous.id),
+        )
+        _, previous._progress = experiment.timeline._back_restore_point(
+            participant, previous
+        )
+        previous._rendered_in_advance = True
+        previous._pre_render_once()
+        html = previous.render(experiment, participant, partial_mode=True)
+        return {
+            "page_uuid": previous._page_uuid,
+            "html": html,
+            "contents": previous.contents,
+            "layout_key": previous.layout_key(html, experiment, participant),
+        }
+
+    def _may_reject_answers(self):
+        """Whether the server may turn down the page's answers, for example to ask for a missing one."""
+        return (
+            self._validate_function is not None
+            or type(self).validate is not Page.validate
+            or type(self).check_ready_for_response is not Page.check_ready_for_response
+        )
+
+    def _swap_components(self):
+        """The page and what it is built from, each of which must allow being swapped in."""
+        return [self]
+
+    def _needs_the_server_because(self):
+        """What the server sets up as it serves the page and sees through as it is answered."""
+        return {
+            "it has a time limit": self.time_limit is not None,
+            "it records in the background": self.background_recording is not None,
+            "it needs a full page reload": self.requires_full_page_reload,
+            "it has a session_id": self.session_id is not None,
+        }
+
+    def _cannot_be_left_early_because(self):
+        """Say why the browser can't show the next page before the server has this page's answer, or return ``None``.
+
+        The answer reaches the server after the next page is on screen, so
+        the server must accept any answer.
+        """
+        reasons = {
+            "it holds the timeline": self.is_timeline_hold,
+            # It may change what the next page shows, or move the participant elsewhere.
+            "it overrides on_complete": type(self).on_complete is not Page.on_complete,
+            **self._needs_the_server_because(),
+            "the server may turn its answers down (validate or "
+            "check_ready_for_response)": self._may_reject_answers(),
+        }
+        return next((reason for reason, found in reasons.items() if found), None)
+
+    def _cannot_be_rendered_early_because(self):
+        """Say why the page can't be rendered before the server serves it, or return ``None``.
+
+        A page rendered early, while an earlier page is on screen, is shown
+        to the participant (swapped in, or for Back) as if the server had
+        served it. So the page's class and those of its prompt and control
+        must each set ``can_swap_in_advance = True`` in their own class body,
+        saying that they render the same then as when served and run as usual
+        when swapped in; a subclass doesn't inherit this, as it may add
+        behaviour that isn't safe. The page also mustn't set something up as
+        the participant reaches it, render itself, or need what the server
+        sets up as it serves each page.
+        """
+        if self.is_timeline_hold:
+            return "it holds the timeline"
+        undeclared = [
+            type(component).__name__
+            for component in self._swap_components()
+            if not vars(type(component)).get("can_swap_in_advance", False)
+        ]
+        if undeclared:
+            return f"{', '.join(undeclared)} doesn't set can_swap_in_advance"
+        reasons = {
+            **self._needs_the_server_because(),
+            "it overrides consume": type(self).consume is not Page.consume,
+            "it renders itself (delegated_render)": self.template_kind == "delegated",
+        }
+        return next((reason for reason, found in reasons.items() if found), None)
+
+    def layout_key(self, fragment_html, experiment, participant):
+        """Identify the page's ``#main-body``, JavaScript, ``page_config``, media and events in a partial render.
+
+        A predicted trial page is only reused for the next trial if the two
+        keys match, so that the page modules' ``update`` can show it.
+        """
+        main_body = self._timeline_fragment_inner_html(fragment_html, "main-body")
+        if main_body is None:
+            return None
+        layout = json.dumps(
+            [
+                main_body,
+                self.js_page_modules,
+                self.js_dependencies,
+                self.js_page_code,
+                self.legacy_js_links,
+                self.legacy_scripts,
+                self._page_config_for(experiment, participant),
+                self.media.data,
+                self.events,
+            ],
+            default=str,
+            sort_keys=True,
+        )
+        return hashlib.sha256(layout.encode()).hexdigest()[:16]
 
     @staticmethod
     def _extract_partial_render(rendered_html):
@@ -2558,7 +3308,8 @@ class PageMaker(Elt):
             experiment=experiment,
             participant=participant,
         )
-        res = join(res)
+        # The timeline needs an element to advance past.
+        res = join(res) or [NullElt()]
 
         for elt in res:
             if isinstance(elt, StartModule):
@@ -2582,6 +3333,10 @@ class PageMaker(Elt):
             elt.id = position + [i]
             elt.created_within_page_maker = True
             elt.links = {**self.links, **elt.links}
+            if self._after_trial:
+                elt._after_trial = True
+            if self._between_trials:
+                elt._between_trials = True
         return res
 
     def impute_time_estimates(self, elts):
@@ -2634,16 +3389,35 @@ class Timeline:
         )
         default_branches.update(branch_kwargs)
         self.terminal_branch_names = frozenset(default_branches)
+        self.experiment_class = None
+        """The experiment class that this timeline belongs to, set when that class is defined."""
 
         self.elts = OrderedDict()
         self.elts["main"] = join(*args, SuccessfulEndPage())
         for name, content in default_branches.items():
             self.elts[name] = join(content)
 
+        self._compile()
+
+    def _compile(self):
         self.modules, self.module_list = self.compile_modules()
         self.check_elts()
         self.add_elt_ids()
         self.estimated_time_credit = CreditEstimate(list(self.all_elts))
+
+    def insert_at_start(self, *elts):
+        """Insert elements at the start of the main branch and recompile the timeline."""
+        for elt in self.all_elts:
+            elt.id = None
+        self.elts["main"] = join(*elts, self.elts["main"])
+        for attr in (
+            "trial_makers",
+            "has_growable_trial_makers",
+            "has_barriers",
+            "has_sync_groups",
+        ):
+            self.__dict__.pop(attr, None)
+        self._compile()
 
     @property
     def all_elts(self):
@@ -2694,6 +3468,23 @@ class Timeline:
         self.check_for_time_estimate()
         self.check_modules()
         self.check_barrier_ids()
+        self.check_group_policies()
+
+    def check_group_policies(self):
+        """Check that groupers say what happens when late members shrink their groups, and how newcomers are admitted."""
+        from .sync import check_admission_points, check_group_dropout_policies
+
+        check_group_dropout_policies(self._barriers())
+        check_admission_points(self._barriers())
+
+    def _barriers(self):
+        """Yield the barrier behind each timeline element that has one."""
+        from .sync import Barrier
+
+        for elt in self.all_elts:
+            barrier = elt if isinstance(elt, Barrier) else elt.links.get("barrier")
+            if isinstance(barrier, Barrier):
+                yield barrier
 
     def check_barrier_ids(self):
         """Reject one barrier ID used with different release behavior.
@@ -2703,14 +3494,10 @@ class Timeline:
         definitions in the same timeline must use distinct IDs.
         """
         from .barrier_spec import behavior_hash
-        from .sync import Barrier
 
         seen = {}
         hashes = {}
-        for elt in self.all_elts:
-            barrier = elt if isinstance(elt, Barrier) else elt.links.get("barrier")
-            if not isinstance(barrier, Barrier):
-                continue
+        for barrier in self._barriers():
             digest = hashes.get(id(barrier))
             if digest is None:
                 digest = behavior_hash(barrier)
@@ -2769,6 +3556,28 @@ class Timeline:
             for e in self.all_elts
             if isinstance(e, RegisterTrialMaker)
         }
+
+    @cached_property
+    def has_growable_trial_makers(self):
+        """Return whether any registered trial maker can grow chain networks."""
+        return any(
+            _is_growable_trial_maker(trial_maker)
+            for trial_maker in self.trial_makers.values()
+        )
+
+    @cached_property
+    def has_barriers(self):
+        """Return whether the timeline defines any synchronization barriers."""
+        return any(self._barriers())
+
+    @cached_property
+    def has_sync_groups(self):
+        """Return whether the timeline defines any sync-group barriers or groupers."""
+        from .sync import GroupBarrier, Grouper
+
+        return any(
+            isinstance(barrier, (Grouper, GroupBarrier)) for barrier in self._barriers()
+        )
 
     def get_trial_maker(self, trial_maker_id):
         try:
@@ -2849,6 +3658,178 @@ class Timeline:
             selected = selected[index]
 
         return selected
+
+    def _page_to_render_in_advance(self, participant, page):
+        """The timeline page after ``page``, if the browser can show it before ``page`` is answered.
+
+        Only a page directly after a top-level page qualifies, so no code runs
+        between the two, and pages outside page makers show the same content
+        to every participant. ``page`` must also allow being left before the
+        server has its answer, and the following page being rendered early.
+        """
+        from .utils import get_config
+
+        if (
+            len(participant.elt_id) != 2
+            or page.id != participant.elt_id
+            or page.upcoming_pages is not None
+            or participant.group_removal_notice is not None
+            or not get_config().get("inplace_timeline_transitions")
+        ):
+            return None
+        branch, index = participant.elt_id
+        elts = self.elts[branch]
+        following = elts[index + 1] if index + 1 < len(elts) else None
+        if not isinstance(following, Page) or not following.render_in_advance:
+            return None
+        reason = page._cannot_be_left_early_because()
+        if reason is not None:
+            _log_waiting_for_the_server("after", page, reason)
+            return None
+        reason = following._cannot_be_rendered_early_because()
+        if reason is not None:
+            _log_waiting_for_the_server("before showing", following, reason)
+            return None
+        return following
+
+    def _page_to_go_back_to(self, participant, page):
+        """The timeline page before ``page``, if the participant can go back to it."""
+        if self._back_button(participant, page) == "enabled":
+            branch, index = page.id
+            previous = self.elts[branch][index - 1]
+            if self._back_restore_point(participant, previous) is not None:
+                return previous
+        return None
+
+    def _record_back_restore_point(self, participant, page):
+        """Remember the time credit and progress before ``page`` is answered, for Back.
+
+        Only a page that the next page can go back to gets a restore point;
+        any other page ends the run of pages Back can return through, so the
+        list is cleared.
+        """
+        position = page.id
+        if (
+            position is not None
+            and len(position) == 2
+            and self._can_go_back(position[0], position[1] + 1)
+        ):
+            participant.back_restore_points = [
+                *(participant.back_restore_points or []),
+                [list(position), participant.time_credit, participant.progress],
+            ]
+        elif participant.back_restore_points:
+            participant.back_restore_points = []
+
+    def _back_restore_point(self, participant, previous):
+        """The ``(time_credit, progress)`` from before ``previous`` was answered, or ``None``."""
+        points = participant.back_restore_points or []
+        if points and points[-1][0] == list(previous.id):
+            return points[-1][1], points[-1][2]
+        return None
+
+    def _back_button(self, participant, page):
+        """How ``page`` shows its Back button: ``"enabled"``, ``"disabled"`` or ``None``.
+
+        Back is enabled when the page can go back to the page before it, as
+        described in :meth:`_can_go_back`. A page that the next page can go
+        back to shows it disabled, so it doesn't appear from nowhere on the
+        next page.
+        """
+        from .modular_page import NextButton
+        from .utils import get_config
+
+        position = page.id
+        if (
+            position is None
+            or len(position) != 2
+            or participant.answer_accumulation_depth
+            or participant.group_removal_notice is not None
+            or not get_config().get("inplace_timeline_transitions")
+        ):
+            return None
+        branch, index = position
+        if self._can_go_back(branch, index):
+            return "enabled"
+        if (
+            self._can_go_back(branch, index + 1)
+            and page.show_back_button
+            and any(isinstance(b, NextButton) for b in getattr(page, "buttons", ()))
+        ):
+            return "disabled"
+        return None
+
+    def _can_go_back(self, branch, index):
+        """Whether the page at ``index`` in ``branch`` can go back to the page before it.
+
+        As with pages rendered in advance, both pages must be next to each
+        other directly in the timeline, so no code runs between them, and
+        must show the same to every participant. Back sits beside Next, so
+        the page must have a Next button, and so must the earlier page, so
+        that the participant can move on from it again. The earlier page must collect no
+        answer, so going back never revises one, and must not override
+        ``on_complete``, which would run again. Neither page may be one a
+        barrier shows while the participant waits, as a release moves the
+        participant on from there.
+        """
+        from .modular_page import ModularPage, NextButton, NullControl
+
+        elts = self.elts[branch]
+        if not 0 < index < len(elts):
+            return False
+        page, previous = elts[index], elts[index - 1]
+
+        def has_next_button(page):
+            return any(isinstance(b, NextButton) for b in getattr(page, "buttons", ()))
+
+        return (
+            isinstance(page, Page)
+            and page.show_back_button
+            and has_next_button(page)
+            and not page.is_timeline_hold
+            and "barrier" not in page.links
+            and page._cannot_be_rendered_early_because() is None
+            and not page._recording_capture_sources()
+            and isinstance(previous, ModularPage)
+            and has_next_button(previous)
+            and isinstance(previous.control, NullControl)
+            and not previous.is_timeline_hold
+            and "barrier" not in previous.links
+            and previous._cannot_be_rendered_early_because() is None
+            and type(previous).on_complete is Page.on_complete
+        )
+
+    def go_back(self, experiment, participant):
+        """Show the participant the page before the current one again.
+
+        The time credit and progress return to what they were before that
+        page was answered, as they are given again when the participant
+        moves on again.
+        """
+        page = self.get_current_elt(experiment, participant)
+        previous = self._page_to_go_back_to(participant, page)
+        if previous is None:
+            raise ValueError(f"Can't go back from page {page.id}.")
+        participant.time_credit, participant.progress = self._back_restore_point(
+            participant, previous
+        )
+        participant.back_restore_points = participant.back_restore_points[:-1]
+        participant.elt_id = list(previous.id)
+        previous.consume(experiment, participant)
+        return previous
+
+    def _pages_rendered_in_advance(self, participant, page):
+        """The pages that the browser can show after ``page``."""
+        following = self._page_to_render_in_advance(participant, page)
+        if following is None:
+            return None
+        # Timeline pages are shared by all participants, and the payload sets
+        # the page UUID it will have.
+        following = copy.copy(following)
+        following._page_key = ".".join(str(i) for i in following.id)
+        following._rendered_in_advance = True
+        following._pre_render_once()
+        return [following]
 
     @log_time_taken
     def advance_page(self, experiment, participant):
@@ -2973,9 +3954,84 @@ def estimate_duration(logic):
     return CreditEstimate(elts).get_max("time")
 
 
+def _is_growable_trial_maker(trial_maker):
+    """Return True if *trial_maker* is a chain trial maker whose networks can grow."""
+    from .trial.chain import ChainTrialMaker
+    from .trial.static import StaticNetwork
+
+    if not isinstance(trial_maker, ChainTrialMaker):
+        return False
+    if trial_maker.network_class is not StaticNetwork:
+        return True
+    # The standard selector requires head.can_spawn, which StaticNetwork
+    # clears. An override at any stage can select different candidates.
+    return any(
+        getattr(type(trial_maker), method) is not getattr(ChainTrialMaker, method)
+        for method in (
+            "get_networks_ready_to_grow",
+            "ready_to_grow_network_id_select",
+            "network_ready_to_grow_condition",
+            "local_head_ready_condition",
+        )
+    )
+
+
+def _page_trial(page, participant):
+    """Return the trial that ``page``'s recordings belong to, or ``None``.
+
+    Feedback pages keep the trial that just finished, but pages from
+    :meth:`~psynet.trial.main.TrialMaker.show_after_trial` don't.
+    """
+    return None if page._between_trials else participant.current_trial
+
+
+def _trial_owning_page(participant):
+    """Return the trial whose pages the participant is on, or ``None``."""
+    from psynet.trial.main import Trial
+
+    trial = participant.current_trial
+    # Pages after _finalize_trial (feedback, or pages before the next
+    # trial is prepared) leave current_trial set but don't belong to it.
+    # A failed participant's trial never completes, and their remaining
+    # pages (such as the unsuccessful-end page) don't belong to it either.
+    if isinstance(trial, Trial) and not trial.complete and not participant.failed:
+        return trial
+    return None
+
+
 class FailedValidation:
     def __init__(self, message="Invalid response, please try again."):
         self.message = message
+
+
+class ResponseNotReady:
+    """Returned by a page's
+    :meth:`~psynet.timeline.Page.check_ready_for_response` to refuse a
+    response the page can accept only later.
+
+    The page resends the response by itself, so use it for a wait that ends
+    without the participant, such as a game still being saved. To have the
+    participant change their response, return a
+    :class:`~psynet.timeline.FailedValidation` from ``validate`` instead.
+    Neither a browser nor a bot stops resending, so if the wait might never
+    end, raise an error from ``check_ready_for_response`` once it has gone
+    on too long.
+
+    Parameters
+    ----------
+
+    message
+        The message shown to the participant while the page waits.
+
+    retry_after
+        The number of seconds after which the page resends the response.
+    """
+
+    def __init__(self, message, retry_after=1):
+        if not (is_number(retry_after) and retry_after > 0):
+            raise ValueError("retry_after must be a positive number.")
+        self.message = message
+        self.retry_after = retry_after
 
 
 @register_table
@@ -3011,6 +4067,19 @@ class Response(_Response):
     successful_validation: bool
         Whether the response validation was successful,
         allowing the participant to advance to the next page.
+
+    trial_id: int
+        ID of :attr:`trial`.
+
+    trial
+        The :class:`~psynet.trial.main.Trial` whose pages
+        (:meth:`~psynet.trial.main.Trial.show_trial`) the participant
+        submitted this response on, including submissions rejected by
+        validation. ``None`` for pages outside a trial, including feedback
+        pages and pages submitted after the participant failed.
+        Recordings follow a different rule: a recording made on a feedback
+        page (:meth:`~psynet.trial.main.Trial.show_feedback`) is stored with
+        the trial that just finished.
     """
 
     participant_id = Column(Integer, ForeignKey("participant.id"), index=True)
@@ -3019,11 +4088,15 @@ class Response(_Response):
         back_populates="all_responses",
         foreign_keys=[participant_id],
     )
+    trial_id = Column(Integer, ForeignKey("trial.id"), index=True)
+    trial = relationship("psynet.trial.main.Trial", foreign_keys=[trial_id])
 
     question = Column(String)
     answer = Column(PythonObject)
     page_type = Column(String)
     successful_validation = Column(Boolean)
+    recording_receipt_hash = Column(String, index=True)
+    recording_receipt = Column(PythonObject)
 
     # metadata is a protected attribute in SQLAlchemy, hence the underscore
     # and the functional setter/getter.
@@ -3041,7 +4114,28 @@ class Response(_Response):
     def metadata(self, metadata):
         self.metadata_ = metadata
 
-    async_processes = relationship("AsyncProcess")
+    @property
+    def time_limit_reached(self) -> bool:
+        """Whether the page's ``time_limit`` ran out before this answer was given.
+
+        See :class:`~psynet.timeline.Page`.
+        """
+        return bool((self.metadata or {}).get("time_limit_reached"))
+
+    @property
+    def too_late_for_group(self) -> bool:
+        """Whether this answer arrived after the participant's group went on without them.
+
+        It is ``True`` when a barrier removed the participant from their group
+        for being late (``late_after``, with any ``late_action``) while they were on this
+        page, whether the group carried on or was dissolved. The group didn't
+        use the answer, so a move in a game, for example, usually shouldn't
+        count.
+        """
+        return bool((self.metadata or {}).get("too_late_for_group"))
+
+    async_jobs = relationship("AsyncJob")
+    async_processes = _deprecated_async_processes
     # assets = relationship(
     #     "Asset", collection_class=attribute_mapped_collection("label_or_key")
     # )
@@ -3055,11 +4149,12 @@ class Response(_Response):
         page_type,
         answer=None,
         metadata=None,
+        trial=None,
     ):
         self.participant_id = participant.id
+        self.trial = trial
         self.question = label
         self.page_type = page_type
-        self.metadata = metadata
         self.answer = answer
         self.metadata = metadata
 
@@ -3073,8 +4168,48 @@ def is_list_of(x, what):
     return True
 
 
-def join(*args):
+def join(*args, stop_if: Optional[Callable] = None):
+    """Join timeline elements, lists of elements and collections into one list.
+
+    Parameters
+    ----------
+    args
+        Elements, lists or tuples of them, collections such as barriers or
+        trial makers, and functions (which become :class:`CodeBlock` s).
+        ``None`` is skipped.
+    stop_if
+        Optional function taking ``participant`` and/or ``experiment``.
+        If given, it is checked before each argument, and once it returns
+        ``True`` the participant skips the remaining arguments. Each
+        argument runs whole once started, so pass ``join(...)`` as one
+        argument for steps that must not be separated. A list or tuple is
+        one argument too: unpack it, as in ``join(*steps, stop_if=...)``,
+        to check between its elements. For example,
+        ``join(rules_page, game_starts_barrier, stop_if=left_group)``
+        skips the barrier for a participant who left their group while
+        reading the rules. Rounds of a group game are cued trials, which
+        run whole anyway.
+        Use :func:`for_loop` with ``stop_if`` to stop a loop, and a
+        :func:`conditional` after the ``join`` to show something to those
+        who stopped.
+    """
     from .asset import AssetSpecification
+
+    if stop_if is not None:
+        return join(
+            *(
+                conditional(
+                    lambda participant, experiment: (
+                        not call_function_with_context(
+                            stop_if, participant=participant, experiment=experiment
+                        )
+                    ),
+                    arg,
+                )
+                for arg in args
+                if arg is not None
+            )
+        )
 
     list_classes = (list, tuple)
 
@@ -3105,11 +4240,6 @@ def join(*args):
 
 class StartWhile(NullElt):
     def __init__(self, label):
-        # targets = {
-        #     True: self,
-        #     False: end_while
-        # }
-        # super().__init__(condition, targets)
         super().__init__()
         self.label = label
 
@@ -3120,53 +4250,177 @@ class EndWhile(NullElt):
         self.label = label
 
 
-def _while_loop_state_key(label, key):
-    """Return the bug-compatible participant-var key for while-loop state."""
-    # Keep the duplicated suffix so in-progress participants and existing
-    # experiment code continue to resolve the same stored keys.
-    prefix = f"__{label}__{key}"
-    return f"{prefix}__{key}"
+def _while_loop_state_key(loop_key, key):
+    """Return the participant-var key under which a while loop stores ``key``."""
+    return f"__{loop_key}__{key}"
 
 
-def _get_while_loop_start_time(participant, label):
+def _get_while_loop_start_time(participant, loop_key):
     """Return the authoritative server start time for a while loop."""
     value = participant.var.get(
-        _while_loop_state_key(label, "loop_start_time"), default=None
+        _while_loop_state_key(loop_key, "loop_start_time"), default=None
     )
     return None if value is None else unserialise_datetime(value)
 
 
-def _while_loop_timed_out(participant, label, max_loop_time, now=None):
+def _while_loop_timed_out(participant, loop_key, max_loop_time, now=None):
     """Return whether a while loop has reached its maximum duration."""
     if max_loop_time is None:
         return False
     if now is None:
         now = datetime.now()
-    started_at = _get_while_loop_start_time(participant, label)
+    started_at = _get_while_loop_start_time(participant, loop_key)
     return (
         started_at is not None and (now - started_at).total_seconds() >= max_loop_time
     )
 
 
+def _elt_key(elt, prefix):
+    """Return a participant-state key for ``elt`` based on its timeline position.
+
+    Elements get positional ids when the timeline is built, and elements made by
+    a page maker get its id plus their index, so the key stays the same each
+    time the page maker rebuilds them. A loop's callbacks find ``elt`` through
+    an attribute of the element running them, not through a closure, because
+    an enclosing ``while_loop`` runs copies of its elements and
+    :func:`_copy_elts` points each copy's attributes at the other copies.
+    """
+    if elt.id is None:
+        raise RuntimeError(
+            f"{elt} has no timeline position yet, so its {prefix} state has no key. "
+            "Was it left out of the timeline?"
+        )
+    return prefix + json.dumps(elt.id, separators=(",", ":"))
+
+
+def _accepts_deprecated_labels(ignore=(), removed_positional=None):
+    """Let a timeline construct accept deprecated label arguments, warning the caller.
+
+    A string first argument, the old positional label, is passed on as
+    ``label=``. Keyword arguments named in ``ignore`` (possibly including
+    ``label``) are dropped. ``removed_positional`` maps an argument name to
+    its old position after the label. The argument at that position is
+    dropped if the call passed a positional label, or if it is a ``bool``,
+    which the old call passed there before its label was deleted. Each call
+    gives one warning naming everything it dropped, because Dallinger shows
+    only one warning per line.
+    """
+
+    def decorator(func):
+        name = func.__name__
+
+        def warn(message):
+            warnings.warn(
+                f"{message} This will stop working in a future PsyNet version.",
+                FutureWarning,
+                stacklevel=3,
+            )
+
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            dropped = []
+            positional_label = bool(args) and isinstance(args[0], str)
+            if positional_label:
+                if "label" in kwargs:
+                    raise TypeError(f"{name}() got two labels.")
+                if "label" in ignore:
+                    dropped.append(f"a label (positional argument 1, {args[0]!r})")
+                else:
+                    kwargs["label"] = args[0]
+                    warn(
+                        f"{name}() no longer takes a label (positional argument 1, "
+                        f"{args[0]!r}); delete it, or pass it as {name}(..., label=...)."
+                    )
+                args = args[1:]
+            for arg, position in (removed_positional or {}).items():
+                if len(args) > position and (
+                    positional_label or isinstance(args[position], bool)
+                ):
+                    number = position + 1 + positional_label
+                    dropped.append(
+                        f"{arg} (positional argument {number}, {args[position]!r})"
+                    )
+                    args = args[:position] + args[position + 1 :]
+            for arg in ignore:
+                if arg in kwargs:
+                    del kwargs[arg]
+                    dropped.append(f"{arg}=")
+            if dropped:
+                pronoun = {1: "it", 2: "both"}.get(len(dropped), "them")
+                warn(
+                    f"{name}() no longer takes {' or '.join(dropped)}; "
+                    f"delete {pronoun}."
+                )
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
+
+
+def _default_while_loop_label(condition):
+    """Name a while loop after its condition, e.g. ``ready`` or ``lambda@experiment.py:42``."""
+    name = getattr(condition, "__name__", None)
+    if name and name != "<lambda>":
+        return name
+    code = getattr(condition, "__code__", None)
+    if code is None:
+        return "while_loop"
+    return f"lambda@{os.path.basename(code.co_filename)}:{code.co_firstlineno}"
+
+
+_released_pass_barrier_id = ContextVar("psynet_released_pass_barrier_id", default=None)
+
+
+@contextmanager
+def _ending_released_pass(barrier_id):
+    """End each ``while_loop`` reached in the released waiting pass of this barrier."""
+    token = _released_pass_barrier_id.set(barrier_id)
+    try:
+        yield
+    finally:
+        _released_pass_barrier_id.reset(token)
+
+
+def _in_released_pass(participant):
+    """Return whether this request is skipping the participant's released waiting pass.
+
+    Re-entering the same barrier in this request starts a new, unreleased
+    visit, whose waiting logic runs as usual.
+    """
+    from .sync import _has_left_barrier
+
+    barrier_id = _released_pass_barrier_id.get()
+    return (
+        barrier_id is not None
+        and participant.waiting_barrier_id == barrier_id
+        and _has_left_barrier(participant, barrier_id)
+    )
+
+
+@_accepts_deprecated_labels()
 def while_loop(
-    label: str,
     condition: Callable,
     logic,
     expected_repetitions: int,
-    max_loop_time: float = None,
+    max_loop_time: Optional[Union[float, Callable]] = None,
     fix_time_credit=True,
     fail_on_timeout=True,
     on_timeout: Optional[Callable] = None,
+    extend_while: Optional[Callable] = None,
+    label: Optional[str] = None,
+    _ends_in_released_pass=True,
 ):
     """
     Loops a series of elts while a given criterion is satisfied.
     The criterion function is evaluated once at the beginning of each loop.
+    Inside a barrier's ``waiting_logic``, the loop ends at its next check
+    once the barrier releases the participant. This also ends PsyNet's own
+    waits in that pass, such as waiting for a trial or for asynchronous
+    processing.
 
     Parameters
     ----------
-
-    label:
-        Internal label to assign to the construct.
 
     condition:
         A function with up to two arguments named ``participant`` and ``experiment``,
@@ -3175,6 +4429,8 @@ def while_loop(
 
     logic:
         An elt (or list of elts) to display while ``condition`` returns ``True``.
+        The loop uses copies of these elts, so a ``GoTo`` outside the loop
+        can't target one of them.
 
     expected_repetitions:
         The number of times the loop is expected to be seen by a given participant.
@@ -3182,8 +4438,12 @@ def while_loop(
         of the total experiment.
 
     max_loop_time:
-        The maximum time in seconds for staying in the loop. Once exceeded, the participant is
-        is presented the ``UnsuccessfulEndPage``. Default: None.
+        The maximum time in seconds for staying in an active loop. Once exceeded,
+        the participant is presented the ``UnsuccessfulEndPage`` unless
+        ``fail_on_timeout`` is False. Default: None (unlimited).
+        May also be a callable accepting ``participant`` and/or ``experiment``
+        and returning seconds or None. It is evaluated once on entering the loop;
+        polling does not restart or recalculate the budget.
 
     fix_time_credit:
         Whether participants should receive the same time credit irrespective of whether
@@ -3199,36 +4459,75 @@ def while_loop(
         Optional callable invoked when ``max_loop_time`` is exceeded.
         Called with ``participant=...``.
 
+    extend_while:
+        Optional callable accepting ``participant`` and/or ``experiment``,
+        checked at the start of each pass through the loop. Whenever it
+        returns ``True``, the loop does not time out on that pass and the
+        ``max_loop_time`` clock restarts from zero.
+
+    label:
+        Name of the loop in logs and in the ``while_loop:<label>`` failure tag
+        given on timeout. Defaults to the name of ``condition``, or for a
+        lambda its file and line, e.g. ``lambda@experiment.py:42``.
+
     Returns
     -------
 
     list
         A list of elts that can be embedded in a timeline using :func:`psynet.timeline.join`.
     """
+    if label is None:
+        label = _default_while_loop_label(condition)
+
     start_while = StartWhile(label)
     end_while = EndWhile(label)
 
-    logic = join(logic)
-    logic = multiply_expected_repetitions(logic, expected_repetitions)
+    logic = multiply_expected_repetitions(_copy_elts(join(logic)), expected_repetitions)
 
-    def condition_wrapped(participant, experiment):
+    def condition_wrapped(participant, experiment, self):
+        if _ends_in_released_pass and _in_released_pass(participant):
+            return False
         result = call_function_with_context(
-            condition, participant=participant, experiment=experiment
+            condition, participant=participant, experiment=experiment, _elt=self
         )
-        logger.info(f"Evaluating while_loop ({label}) condition: result = {result}")
+        logger.debug(f"Evaluating while_loop ({label}) condition: result = {result}")
         return result
 
-    conditional_logic = join(logic, GoTo(start_while))
+    def loop_key(elt):
+        return _elt_key(elt._while_loop_start, "while_loop")
 
-    if max_loop_time is not None:
+    def state_key(elt, key):
+        return _while_loop_state_key(loop_key(elt), key)
 
-        def max_loop_time_condition(participant, experiment):
-            return _while_loop_timed_out(participant, label, max_loop_time)
+    def start_loop(participant, experiment, self):
+        """Snapshot the loop's start and runtime budget once per entry."""
+        participant.var.set(
+            state_key(self, "loop_start_time"), serialise(datetime.now())
+        )
+        if callable(max_loop_time):
+            participant.var.set(
+                state_key(self, "loop_max_time"),
+                call_function_with_context(
+                    max_loop_time, participant=participant, experiment=experiment
+                ),
+            )
 
-    else:
-
-        def max_loop_time_condition(participant, experiment):
+    def max_loop_time_condition(participant, experiment, self):
+        """Check elapsed time against the budget saved on entry."""
+        if extend_while is not None and call_function_with_context(
+            extend_while, participant=participant, experiment=experiment
+        ):
+            participant.var.set(
+                state_key(self, "loop_start_time"),
+                serialise(datetime.now()),
+            )
             return False
+        limit = (
+            participant.var.get(state_key(self, "loop_max_time"))
+            if callable(max_loop_time)
+            else max_loop_time
+        )
+        return _while_loop_timed_out(participant, loop_key(self), limit)
 
     from .page import UnsuccessfulEndPage
 
@@ -3254,37 +4553,32 @@ def while_loop(
 
     time_estimate = CreditEstimate(logic).get_max("time")
 
+    # A resolved condition exits before checking timeouts. For example, returning
+    # to an inactive browser tab must not time out work that has already finished.
+    timeout_check = conditional(
+        max_loop_time_condition,
+        after_timeout_logic,
+        # The while loop includes its own progress bounds, so we don't need to bound progress
+        # within this inner component.
+        bound_progress=False,
+        time_estimate=0.0,
+    )
+    start_loop_elt = CodeBlock(start_loop)
+    for elt in [start_loop_elt, *timeout_check]:
+        elt._while_loop_start = start_while
+
+    conditional_logic = join(timeout_check, logic, GoTo(start_while))
+
     elts = join(
-        CodeBlock(
-            lambda participant: participant.var.set(
-                _while_loop_state_key(label, "loop_start_time"),
-                serialise(datetime.now()),
-            )
-        ),
+        start_loop_elt,
         start_while,
         conditional(
-            "max_loop_time_condition",
-            lambda participant, experiment: call_function_with_context(
-                max_loop_time_condition,
-                participant=participant,
-                experiment=experiment,
-            ),
-            after_timeout_logic,
-            # The while loop includes its own progress bounds, so we don't need to bound progress
-            # within this inner component.
-            bound_progress=False,
-            log_chosen_branch=False,
-            time_estimate=0.0,
-        ),
-        conditional(
-            label,
             condition_wrapped,
             conditional_logic,
             # The while loop includes its own progress bounds, so we don't need to bound progress here.
             # Moreover, this conditional contains a GoTo, which will cause the progress bound logic
             # to fail if enabled here.
             bound_progress=False,
-            log_chosen_branch=False,
             time_estimate=time_estimate,
         ),
         end_while,
@@ -3304,13 +4598,14 @@ def check_branches(branches):
     return branches
 
 
+@_accepts_deprecated_labels(
+    ignore=("label", "log_chosen_branch"), removed_positional={"log_chosen_branch": 4}
+)
 def switch(
-    label: str,
     function: Callable,
     branches: dict,
     fix_time_credit: bool = False,
     bound_progress: bool = True,
-    log_chosen_branch: bool = True,
     time_estimate: float = None,
 ):
     """
@@ -3319,9 +4614,6 @@ def switch(
 
     Parameters
     ----------
-
-    label:
-        Internal label to assign to the construct.
 
     function:
         A function with up to two arguments named ``participant`` and ``experiment``,
@@ -3342,9 +4634,6 @@ def switch(
         exits the conditional construct, the progress estimate will be the same as if the participant
         had taken the branch with the maximum time credit. Defaults to ``True``.
 
-    log_chosen_branch:
-        Whether to keep a log of which participants took each branch; defaults to ``True``.
-
     time_estimate:
         An optional time estimate to use for the switch construct. If not provided, the time estimate
         will be estimated by computing time estimates for all branches and taking the maximum.
@@ -3359,7 +4648,7 @@ def switch(
 
     all_branch_starts = dict()
     all_elts = []
-    end_switch = EndSwitch(label)
+    end_switch = EndSwitch()
 
     for branch_name, branch_elts in branches.items():
         branch_start = StartSwitchBranch(branch_name)
@@ -3369,11 +4658,9 @@ def switch(
         all_elts = all_elts + [branch_start] + branch_elts + [branch_end]
 
     start_switch = StartSwitch(
-        label,
         function,
         branch_start_elts=all_branch_starts,
         end_switch=end_switch,
-        log_chosen_branch=log_chosen_branch,
     )
     combined_elts = [start_switch] + all_elts + [end_switch]
 
@@ -3395,34 +4682,14 @@ def switch(
 
 
 class StartSwitch(ReactiveGoTo):
-    def __init__(
-        self, label, function, branch_start_elts, end_switch, log_chosen_branch=True
-    ):
-        if log_chosen_branch:
-
-            def function_2(experiment, participant):
-                val = call_function_with_context(
-                    function,
-                    experiment=experiment,
-                    participant=participant,
-                )
-                log_entry = [label, val]
-                participant.append_branch_log(log_entry)
-                return val
-
-            super().__init__(function_2, targets=branch_start_elts)
-        else:
-            super().__init__(function, targets=branch_start_elts)
-        self.label = label
+    def __init__(self, function, branch_start_elts, end_switch):
+        super().__init__(function, targets=branch_start_elts)
         self.branch_start_elts = branch_start_elts
         self.end_switch = end_switch
-        self.log_chosen_branch = log_chosen_branch
 
 
 class EndSwitch(NullElt):
-    def __init__(self, label):
-        super().__init__()
-        self.label = label
+    pass
 
 
 class StartSwitchBranch(NullElt):
@@ -3437,14 +4704,15 @@ class EndSwitchBranch(GoTo):
         self.name = name
 
 
+@_accepts_deprecated_labels(
+    ignore=("label", "log_chosen_branch"), removed_positional={"log_chosen_branch": 5}
+)
 def conditional(
-    label: str,
     condition: Callable,
     logic_if_true,
     logic_if_false=None,
     fix_time_credit: bool = False,
     bound_progress: bool = True,
-    log_chosen_branch: bool = True,
     time_estimate: float = None,
 ):
     """
@@ -3453,13 +4721,11 @@ def conditional(
     Parameters
     ----------
 
-    label:
-        Internal label to assign to the construct.
-
     condition:
         A function with up to two arguments named ``participant`` and ``experiment``,
-        that is executed once the participant reaches the corresponding part of the timeline,
-        returning a Boolean.
+        that is executed once the participant reaches the corresponding part of the timeline.
+        Its result is converted with ``bool()``, so a truthy value such as a number or a
+        non-empty list chooses ``logic_if_true``.
 
     logic_if_true:
         An elt (or list of elts) to display if ``condition`` returns ``True``.
@@ -3477,9 +4743,6 @@ def conditional(
         exits the conditional construct, the progress estimate will be the same as if the participant
         had taken the branch with the maximum time credit. Defaults to ``True``.
 
-    log_chosen_branch:
-        Whether to keep a log of which participants took each branch; defaults to ``True``.
-
     time_estimate:
         An optional time estimate to use for the conditional construct. If not provided, the time estimate
         will be estimated by computing time estimates for the two branches and taking the maximum.
@@ -3491,7 +4754,6 @@ def conditional(
         A list of elts that can be embedded in a timeline using :func:`psynet.timeline.join`.
     """
     return switch(
-        label,
         function=condition,
         branches={
             True: logic_if_true,
@@ -3499,23 +4761,8 @@ def conditional(
         },
         fix_time_credit=fix_time_credit,
         bound_progress=bound_progress,
-        log_chosen_branch=log_chosen_branch,
         time_estimate=time_estimate,
     )
-
-
-class ConditionalElt(Elt):
-    def __init__(self, label: str):
-        super().__init__()
-        self.label = label
-
-
-class StartConditional(ConditionalElt):
-    pass
-
-
-class EndConditional(ConditionalElt):
-    pass
 
 
 def with_fixed_progress(elts: List[Elt], time_credit: float):
@@ -3563,6 +4810,33 @@ def with_fixed_time_credit(elts, time_credit):
     return join(start_fix, elts, end_fix)
 
 
+def _copy_elts(elts: List[Elt]) -> List[Elt]:
+    """Return shallow copies of ``elts`` that refer to each other instead of the originals.
+
+    Lets a loop scale its elements' estimates without changing elements that
+    are used elsewhere too, or that are resolved again later. An element that
+    appears twice gets a copy for each place; references go to the first.
+    """
+    copies = [copy.copy(elt) for elt in elts]
+    first_copy = {}
+    for original, elt_copy in zip(elts, copies):
+        first_copy.setdefault(id(original), elt_copy)
+
+    def remap(value):
+        if isinstance(value, Elt):
+            return first_copy.get(id(value), value)
+        if isinstance(value, dict) and any(isinstance(v, Elt) for v in value.values()):
+            return {key: remap(item) for key, item in value.items()}
+        if isinstance(value, list) and any(isinstance(v, Elt) for v in value):
+            return [remap(item) for item in value]
+        return value
+
+    for elt in copies:
+        elt.__dict__.update({name: remap(value) for name, value in vars(elt).items()})
+        elt.links = dict(getattr(elt, "links", {}))
+    return copies
+
+
 def multiply_expected_repetitions(logic, factor: float):
     assert isinstance(logic, Elt) or is_list_of(logic, Elt)
     if isinstance(logic, Elt):
@@ -3602,6 +4876,9 @@ class ModuleState(SQLBase, SQLMixin):
     started = Column(Boolean, default=False)
     finished = Column(Boolean, default=False)
     early_exited = Column(Boolean, default=False)
+    #: Counts the participant's visits to the module, from 1, as when a loop
+    #: repeats it.
+    run_index = Column(Integer)
 
     asset_links = relationship(
         "AssetModuleState",
@@ -4092,17 +5369,56 @@ class RecruitmentCriterion(NullElt):
         self.function = function
 
 
-FOR_LOOP_STACK_DEPTH = -1
-
-
+@_accepts_deprecated_labels(ignore=("label",))
 def for_loop(
     *,
-    label: str,
     iterate_over: Union[Sequence, Callable[..., Sequence]],
     logic: Union["TimelineLogic", Callable[..., "TimelineLogic"]],
     time_estimate_per_iteration: Optional[float] = None,
     expected_repetitions=None,
+    stop_if: Optional[Callable] = None,
 ):
+    """
+    Repeats a unit of timeline logic once for each item in a list.
+
+    Nested for loops each keep their own state, so they need no labels.
+
+    Parameters
+    ----------
+
+    iterate_over:
+        The items to loop over, or a function with up to two arguments named
+        ``participant`` and ``experiment`` that returns them. The function is
+        called once, when the participant enters the loop.
+
+    logic:
+        The timeline logic for each iteration, or a function that takes the
+        current item as its first argument (plus optionally ``participant``
+        and ``experiment``) and returns that logic. The function cannot create
+        modules or trial makers.
+
+    time_estimate_per_iteration:
+        Expected duration of one iteration in seconds. Required if ``logic``
+        is a function; otherwise estimated from ``logic``.
+
+    expected_repetitions:
+        Expected number of iterations, used for progress and time estimates.
+        Inferred from ``iterate_over`` if omitted; required if ``iterate_over``
+        is a function that takes arguments.
+
+    stop_if:
+        Optional function with up to two arguments named ``participant`` and
+        ``experiment``, checked before each iteration. Once it returns ``True``
+        the loop ends, after the iteration in progress has finished. For
+        example, ``stop_if=left_team`` ends a game's rounds once the
+        participant has left their team.
+
+    Returns
+    -------
+
+    list
+        A list of elts that can be embedded in a timeline using :func:`psynet.timeline.join`.
+    """
     if time_estimate_per_iteration is None:
         if callable(logic):
             raise ValueError(
@@ -4122,9 +5438,11 @@ def for_loop(
                 )
             return len(iterate_over())
 
-    def setup(experiment, participant):
+    def state_key(elt):
+        return _elt_key(elt._for_loop_setup, "for_loop")
+
+    def setup(experiment, participant, self):
         nonlocal iterate_over
-        nonlocal label
         if callable(iterate_over):
             lst = call_function_with_context(
                 iterate_over,
@@ -4133,30 +5451,17 @@ def for_loop(
             )
         else:
             lst = iterate_over
-        state = {"lst": lst, "index": 0}
-        # participant.for_loops.append(state)
-        if label in participant.for_loops:
-            raise ValueError(
-                f"Duplicated for_loop label detected: {label}. "
-                "This suggests that you have tried to nest two for loops with the same label, "
-                "which is not permitted. Please disambiguate the labels."
-            )
-        participant.for_loops[label] = state
+        participant.for_loops[state_key(self)] = {"lst": lst, "index": 0}
         flag_modified(participant, "for_loops")
 
-    def wrapup(experiment, participant):
-        nonlocal label
-        del participant.for_loops[label]
+    def wrapup(experiment, participant, self):
+        del participant.for_loops[state_key(self)]
         flag_modified(participant, "for_loops")
 
-    def content(experiment, participant):
-        # global FOR_LOOP_STACK_DEPTH
-        # FOR_LOOP_STACK_DEPTH += 1
-        # state = participant.for_loops[FOR_LOOP_STACK_DEPTH]
+    def content(experiment, participant, self):
         if not callable(logic):
             return logic
-        nonlocal label
-        state = participant.for_loops[label]
+        state = participant.for_loops[state_key(self)]
         lst = state["lst"]
         index = state["index"]
         input = lst[index]
@@ -4167,24 +5472,26 @@ def for_loop(
             participant=participant,
         )
 
-    def should_stay_in_loop(participant):
-        nonlocal label
-        # state = participant.for_loops[-1]
-        state = participant.for_loops[label]
-        return state["index"] < len(state["lst"])
+    def should_stay_in_loop(participant, experiment, _elt):
+        state = participant.for_loops[state_key(_elt)]
+        if state["index"] >= len(state["lst"]):
+            return False
+        return stop_if is None or not call_function_with_context(
+            stop_if, participant=participant, experiment=experiment
+        )
 
-    def increment_counter(participant):
-        # state = participant.for_loops[-1]
-        nonlocal label
-        state = participant.for_loops[label]
+    def increment_counter(participant, self):
+        state = participant.for_loops[state_key(self)]
         state["index"] += 1
         flag_modified(participant, "for_loops")
 
-    return join(
-        CodeBlock(setup),
+    setup_elt = CodeBlock(setup)
+
+    elts = join(
+        setup_elt,
         while_loop(
-            "for_loop",
             should_stay_in_loop,
+            label="for_loop",
             logic=join(
                 PageMaker(content, time_estimate_per_iteration),
                 CodeBlock(increment_counter),
@@ -4195,14 +5502,18 @@ def for_loop(
                 else estimate_num_repetitions(iterate_over)
             ),
             fix_time_credit=False,
+            _ends_in_released_pass=False,
         ),
         CodeBlock(wrapup),
     )
+    for elt in elts:
+        elt._for_loop_setup = setup_elt
+    return elts
 
 
+@_accepts_deprecated_labels(ignore=("label",))
 def sequence(
     *,
-    label: str,
     function: Callable,
     logic: list,
 ):
@@ -4213,9 +5524,6 @@ def sequence(
 
     Parameters
     ----------
-
-    label:
-        Internal label to assign to the construct.
 
     function:
         A function with up to two arguments named ``participant`` and ``experiment``,
@@ -4264,16 +5572,13 @@ def sequence(
         participant.sequences.pop()
         flag_modified(participant, "sequences")
 
-    label = f"sequence_{label}"
-
     return join(
         CodeBlock(initialize_sequence),
         while_loop(
-            label=label,
+            label="sequence",
             condition=sequence_is_not_finished,
             logic=join(
                 switch(
-                    label=label,
                     function=get_current_position,
                     branches={i: logic[i] for i in range(sequence_length)},
                 ),
@@ -4281,12 +5586,14 @@ def sequence(
             ),
             expected_repetitions=sequence_length,
             fix_time_credit=False,
+            _ends_in_released_pass=False,
         ),
         CodeBlock(tear_down_sequence),
     )
 
 
-def randomize(*, label, logic):
+@_accepts_deprecated_labels(ignore=("label",))
+def randomize(*, logic):
     """
     Randomizes the order of a series of logical units.
     This could be used, for example, to randomize the order of a series of questionnaires.
@@ -4295,9 +5602,6 @@ def randomize(*, label, logic):
     Parameters
     ----------
 
-    label:
-        Internal label to assign to the construct.
-
     logic:
         A list to be randomized.
         Each element should be a unit of timeline logic, for example a trial maker
@@ -4305,7 +5609,6 @@ def randomize(*, label, logic):
     """
     n = len(logic)
     return sequence(
-        label=label,
         function=lambda participant: random.sample(range(n), k=n),
         logic=logic,
     )

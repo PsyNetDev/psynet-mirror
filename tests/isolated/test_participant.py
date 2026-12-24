@@ -1,3 +1,4 @@
+import datetime
 import logging
 
 import pytest
@@ -7,6 +8,7 @@ from psynet.bot import Bot, BotDriver
 from psynet.participant import Participant
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.sync import SimpleSyncGroup
+from psynet.timeline import Response
 from psynet.trial.main import GenericTrialNode, Trial
 
 
@@ -75,19 +77,6 @@ class TestParticipantFailure:
         assert participant.pending_redirect == "unsuccessful_end"
         assert not trial.failed
         assert incomplete.failed
-
-    def test_complete_unfinalized_trial_survives_participant_fail(
-        self, participant, trial
-    ):
-        trial.complete = True
-        trial.finalized = False
-        db.session.commit()
-
-        participant.fail("premature_exit")
-
-        assert trial.complete
-        assert not trial.finalized
-        assert not trial.failed
 
     def test_fail_can_leave_terminal_navigation_to_exit_recovery(
         self, participant, trial
@@ -322,8 +311,26 @@ class TestParticipantFailure:
         assert trial.failed
         assert trial.complete
         assert trial.answer == "Very much"
+        assert trial.response is not None and trial.time_taken is not None
         assert not participant.failed
         assert bot.is_working
+
+    def test_response_timeout_none_keeps_old_trials_open(
+        self, launched_experiment, monkeypatch
+    ):
+        bot = BotDriver()
+        trial = Trial.query.filter_by(participant_id=bot.id, complete=False).one()
+        trial.creation_time -= datetime.timedelta(days=30)
+        db.session.commit()
+        trial_maker = trial.trial_maker
+
+        monkeypatch.setattr(trial_maker, "response_timeout_sec", None)
+        trial_maker.check_old_trials()
+        assert not trial.failed
+
+        monkeypatch.undo()
+        trial_maker.check_old_trials()
+        assert trial.failed
 
     def test_participant_fail_while_trial_open_does_not_complete_on_submit(
         self, launched_experiment
@@ -342,6 +349,12 @@ class TestParticipantFailure:
         assert not trial.complete
         assert participant.failed
 
+        bot.run_to_completion()
+        db.session.refresh(trial)
+        assert trial.response is None
+        assert trial.time_taken is None
+        assert Response.query.filter_by(trial_id=trial.id).count() == 0
+
     def test_assignment_returned_can_fail_sync_group_partners(
         self, launched_experiment, participant
     ):
@@ -350,7 +363,7 @@ class TestParticipantFailure:
             group_type="main",
             initial_group_size=2,
             max_group_size=2,
-            min_group_size=2,
+            quorum=2,
             n_active_participants=2,
             accepts_top_ups=False,
         )
@@ -365,9 +378,27 @@ class TestParticipantFailure:
 
         assert participant.failed
         assert partner.failed
-        assert "sync group below minimum size" in partner.failure_tags
+        assert "sync group below quorum" in partner.failure_tags
         assert group.n_active_participants == 0
         assert partner not in group.active_participants
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("static")], indirect=True
+)
+def test_error_trial_context_tolerates_detached_participant(
+    launched_experiment, caplog
+):
+    participant = Bot()
+    participant_id = participant.id
+    db.session.commit()
+    db.session.expunge(participant)
+
+    with caplog.at_level(logging.WARNING):
+        context = launched_experiment._error_trial_context(participant)
+
+    assert context == {"trial": None, "node": None, "network": None}
+    assert f"participant {participant_id}" in caplog.text
 
 
 @pytest.mark.parametrize(

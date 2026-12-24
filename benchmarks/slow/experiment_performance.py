@@ -138,7 +138,7 @@ class _BaseExperiment:
                 try:
                     with open(json_path) as fh:
                         output = json.load(fh)
-                    result = output["results"][0]
+                    result = {**output["results"][0], "export": output.get("export")}
                 except (OSError, json.JSONDecodeError, KeyError, IndexError) as exc:
                     raise RuntimeError(
                         f"failed to read psynet performance-test output for "
@@ -164,6 +164,17 @@ class _BaseExperiment:
 
     track_median_response_time_ms.unit = "ms"
     track_median_response_time_ms.pretty_name = "Median request time"
+
+    def track_export_time_s(self, data, *param_values):
+        export = self._result_for(data, *param_values)["export"]
+        if export is None:
+            raise RuntimeError("performance test recorded no export; was --no-export passed?")
+        if export["error"]:
+            raise RuntimeError(f"export failed: {export['error']}")
+        return export["duration_s"]
+
+    track_export_time_s.unit = "s"
+    track_export_time_s.pretty_name = "Export time"
 
 
 class Timeline(_BaseExperiment):
@@ -201,8 +212,8 @@ class StaticBig(_BaseExperiment):
         return super().setup_cache()
 
 
-class AsyncProcesses(_BaseExperiment):
-    demo_name = "async_processes"
+class AsyncJobs(_BaseExperiment):
+    demo_name = "async_jobs"
     demo_root = "tests/experiments"
     params = [[5], [2.0]]
 
@@ -212,8 +223,8 @@ class AsyncProcesses(_BaseExperiment):
     def track_median_queue_delay_ms(self, data, *param_values):
         value = self._result_for(data, *param_values)["q_delay_median"]
         if value is None:
-            raise RuntimeError("performance test recorded no async process queue delay")
+            raise RuntimeError("performance test recorded no async job queue delay")
         return value * 1000.0
 
     track_median_queue_delay_ms.unit = "ms"
-    track_median_queue_delay_ms.pretty_name = "async_processes Median queue delay"
+    track_median_queue_delay_ms.pretty_name = "async_jobs Median queue delay"

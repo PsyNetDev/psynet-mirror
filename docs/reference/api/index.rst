@@ -55,17 +55,22 @@ They are generated from the source code and grouped like the
    :maxdepth: 1
 
    participant
+   exit
    prescreen
    demography
    recruiters
    lucid
+   capacity
 
 .. toctree::
    :caption: Groups
    :maxdepth: 1
 
    sync
+   live_game
    chatroom
+   pseudonym
+   group_prompt
 
 .. toctree::
    :caption: Database
@@ -75,7 +80,7 @@ They are generated from the source code and grouped like the
    field
    serialize
    redis
-   process
+   async_job
 
 .. toctree::
    :caption: Testing

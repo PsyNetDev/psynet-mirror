@@ -1,3 +1,4 @@
+import numbers
 from typing import Optional
 
 from psynet.modular_page import (
@@ -51,7 +52,6 @@ class Language(Module):
             MotherTongue(),
             MoreThanOneLanguage(),
             conditional(
-                "more_than_one_language",
                 lambda experiment, participant: participant.answer == "yes",
                 LanguagesInOrderOfProficiency(),
             ),
@@ -86,7 +86,6 @@ class Dance(Module):
         self.elts = join(
             DanceSociallyOrProfessionally(),
             conditional(
-                "dance_socially_or_professionally",
                 lambda experiment, participant: (
                     participant.answer in ["socially", "professionally"]
                 ),
@@ -205,14 +204,13 @@ class Age(ModularPage):
             + " "
             + _p("age", "Your answer was: '{AGE}'").format(AGE=answer)
         )
-        try:
-            age = int(answer)
-            if not (0 < age < 120):
-                return FailedValidation(error_msg)
-            else:
-                return None
-        except ValueError:
+        if not (
+            isinstance(answer, numbers.Integral)
+            and not isinstance(answer, bool)
+            and 0 < answer < 120
+        ):
             return FailedValidation(error_msg)
+        return None
 
 
 class CountryDropdown(ModularPage):
@@ -242,7 +240,7 @@ class CountryDropdown(ModularPage):
 
     def validate(self, response, **kwargs):
         _p = get_translator(context=True)
-        if self.control.force_selection and response.answer == "":
+        if self.control.force_selection and response.answer in ("", None):
             return FailedValidation(
                 _p("country-select", "You need to select a country!")
             )
@@ -344,7 +342,7 @@ class MotherTongue(ModularPage):
 
     def validate(self, response, **kwargs):
         _p = get_translator(context=True)
-        if self.control.force_selection and response.answer == "":
+        if self.control.force_selection and response.answer in ("", None):
             return FailedValidation(
                 _p("language-select", "You need to select a language!")
             )
@@ -648,7 +646,7 @@ class LastTimeDanced(ModularPage):
         _p = get_translator(context=True)
         self.label = label
         self.prompt = _p(
-            "dance",
+            "last_time_danced",
             "When was the last time you danced? (choose the most accurate answer):",
         )
         self.time_estimate = 5
@@ -663,12 +661,12 @@ class LastTimeDanced(ModularPage):
                 "never_danced",
             ],
             [
-                _p("dance", "This week"),
-                _p("dance", "This month"),
-                _p("dance", "This year"),
-                _p("dance", "Some years ago"),
-                _p("dance", "Many years ago"),
-                _p("dance", "I never danced"),
+                _p("last_time_danced", "This week"),
+                _p("last_time_danced", "This month"),
+                _p("last_time_danced", "This year"),
+                _p("last_time_danced", "Some years ago"),
+                _p("last_time_danced", "Many years ago"),
+                _p("last_time_danced", "I never danced"),
             ],
             name="last_time_danced",
         )

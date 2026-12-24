@@ -270,8 +270,23 @@ def test_browser_cleanup_only_matches_this_database(monkeypatch):
     assert not is_psynet_chrome_process(_FakeProcess("chrome", [other_profile]))
 
     monkeypatch.setenv("base_port", "5000")
+    monkeypatch.setattr("dallinger.config.config", None)
     for url in ["http://127.0.0.1:5000/ad", "http://localhost:5000"]:
         assert is_psynet_chrome_process(_FakeProcess("chrome", [url]))
     assert not is_psynet_chrome_process(
         _FakeProcess("chrome", ["http://localhost:50000/"])
     )
+
+
+class _VanishingProcess:
+    def name(self):
+        raise SystemError(
+            "<built-in function proc_cmdline> returned a result with an exception set"
+        )
+
+
+def test_browser_cleanup_skips_a_process_that_vanishes_mid_inspection():
+    from psynet.command_line import is_chromedriver_process, is_psynet_chrome_process
+
+    assert not is_psynet_chrome_process(_VanishingProcess())
+    assert not is_chromedriver_process(_VanishingProcess())

@@ -29,10 +29,12 @@
         let fallbackType = 'ANSI';
         let keyboardType = fallbackType;
         let currentKeyboard = keyboardIDs.find(`[value="${keyboardID}"]`)[0];
+        // The layouts load asynchronously, so the participant may have left the page.
+        if (!currentKeyboard) return;
         let addLatinKeys = currentKeyboard.getAttribute('addLatinKeys') === 'true';
 
         if (autoCorrectType) {
-            keyboardType = currentKeyboard?.getAttribute('type') || fallbackType;
+            keyboardType = currentKeyboard.getAttribute('type') || fallbackType;
             $('#keyboardType').val(keyboardType);
         }
         keyboardState.instance = new InternationalKeyboard({
@@ -40,9 +42,9 @@
             containerID: 'keyboard',
             addLatinKeys,
             keyboardType,
-            cssStyle: psynet.var.cssStyle,
-            showKeys: psynet.var.showKeys,
-            highlightedKeys: psynet.var.highlightKeys
+            cssStyle: psynet.pageConfig.cssStyle,
+            showKeys: psynet.pageConfig.showKeys,
+            highlightedKeys: psynet.pageConfig.highlightKeys
         });
     }
 
@@ -54,30 +56,11 @@
         return { rawAnswer: keyboardIDs ? keyboardIDs.value : null };
     })
 
-    function disableButton() {
-        $("#next-button").prop("disabled", true);
-        $("#next-button-spinner").show();
-        $("#next-button-text").hide();
-    }
-
-    function enableButton() {
-        $("#next-button").prop("disabled", false);
-        $("#next-button-spinner").hide();
-        $("#next-button-text").show();
-    }
-
-    function onNextButton() {
-        let button = $("#next-button");
+    function onNextButton(button) {
         psynet.captureSubmissionControlState();
-        button.width(button.width());
-        button.height(button.height());
-        disableButton();
-
-        function onRejection() {
-            enableButton();
-        }
-
-        psynet.submitResponse(onRejection);
+        psynet.showSubmissionSpinner(button);
+        button.disabled = true;
+        psynet.submitResponse();
     }
 
     psynet.trial.onEvent("trialConstruct", function () {
@@ -110,17 +93,16 @@
         });
 
         psynet.addPageEventListener(nextButton, "click", function () {
-            if (isSubset(keyboardState.pressedKeys, psynet.var.pressKeys)) {
-                onNextButton();
+            if (isSubset(keyboardState.pressedKeys, psynet.pageConfig.pressKeys)) {
+                onNextButton(nextButton);
             } else {
-                psynet.alert(`{{gettext("You did not press all required keys.")}}`);
+                psynet.alert({{ gettext("You did not press all required keys.") | tojson }});
             }
         });
     });
 </script>
 
 <button type="button" id="next-button" class="btn btn-primary btn-lg submit" disabled>
-    <span id="next-button-spinner" class="spinner-border spinner-border-sm" role="status" aria-hidden="true" style="display: none"></span>
-    <span id="next-button-text">{{ gettext("Next") }}</span>
+    {{ gettext("Next") }}
 </button>
 {% endblock %}

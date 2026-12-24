@@ -868,13 +868,18 @@ def test_local_runner_holds_database_lock(tmp_path, monkeypatch):
         calls.append(("lock", _args))
         yield
 
-    monkeypatch.setattr("psynet.command_line.local_database_lock", locked)
-    monkeypatch.setattr(
-        "psynet.command_line._run_local_unlocked",
-        lambda *_args, **_kwargs: calls.append("run"),
-    )
+    class Launched(Exception):
+        pass
 
-    with working_directory(tmp_path):
+    def pre_launch(*_args, **_kwargs):
+        calls.append("run")
+        raise Launched
+
+    monkeypatch.setenv("_PSYNET_TEST_ENVIRONMENT_READY", "1")
+    monkeypatch.setattr("psynet.command_line.local_database_lock", locked)
+    monkeypatch.setattr("psynet.command_line._pre_launch", pre_launch)
+
+    with working_directory(tmp_path), pytest.raises(Launched):
         _run_local(None, False, None, False, True, "debug", Mock())
 
     assert calls[0][0] == "lock"

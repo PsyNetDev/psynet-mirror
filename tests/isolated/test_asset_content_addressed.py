@@ -1,6 +1,8 @@
 """Tests for content-addressed managed assets and access tokens."""
 
 import hashlib
+import os
+import warnings
 from pathlib import Path
 
 import pytest
@@ -8,7 +10,6 @@ import pytest
 from psynet.asset import (
     FileAsset,
     GeneratedAsset,
-    OnDemandAsset,
     _reject_obfuscate_arg,
 )
 from psynet.pytest_psynet import path_to_test_experiment
@@ -38,17 +39,25 @@ def test_file_asset_rejects_obfuscate_kwarg(tmp_path):
         FileAsset(input_path=str(path), obfuscate=0)
 
 
-def test_on_demand_asset_rejects_secret_kwarg():
-    with pytest.raises(TypeError, match="secret"):
-        OnDemandAsset(
-            function=lambda path: None,
-            extension=".txt",
-            secret="nope",
-        )
-
-
 def test_content_object_path_helper():
     assert content_object_path("abc") == "objects/sha256/abc"
+
+
+def test_generate_input_path_closes_the_temporary_file():
+    """The generated path stays on disk and its handle is already closed.
+
+    Python 3.14 warns if a ``NamedTemporaryFile`` is closed only by the
+    garbage collector, and pytest treats that warning as a test failure.
+    """
+    asset = GeneratedAsset(function=_write_generated_asset, extension=".txt")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ResourceWarning)
+        path = asset.generate_input_path()
+    try:
+        assert os.path.isfile(path)
+        assert os.path.getsize(path) == 0
+    finally:
+        os.remove(path)
 
 
 @pytest.mark.parametrize(

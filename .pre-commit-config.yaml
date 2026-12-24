@@ -1,6 +1,6 @@
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.6
+    rev: v0.17.5
     hooks:
       - id: ruff-check
         args: [--fix, --exit-non-zero-on-fix]
@@ -9,3 +9,11 @@ repos:
       - id: ruff-format
         types: [python]
         files: ^(tests|psynet|demos|docs)/
+  - repo: local
+    hooks:
+      - id: changelog-version
+        name: version matches pending breaking changes
+        language: python
+        entry: python psynet/dev/changelog.py
+        pass_filenames: false
+        files: ^(changelog\.d/|CHANGELOG\.md$|psynet/dev/changelog\.py$|psynet/version\.py$|pyproject\.toml$)

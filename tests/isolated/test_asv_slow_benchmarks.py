@@ -1,4 +1,6 @@
-from benchmarks.slow.experiment_performance import AsyncProcesses, Static
+import pytest
+
+from benchmarks.slow.experiment_performance import AsyncJobs, Static
 
 
 def test_slow_asv_tracks_median_response_time():
@@ -13,7 +15,7 @@ def test_slow_asv_tracks_median_response_time():
 
 
 def test_slow_asv_tracks_median_queue_delay_for_async_experiment():
-    benchmark = AsyncProcesses()
+    benchmark = AsyncJobs()
     data = {
         (5, 2.0): {
             "q_delay_median": 0.045,
@@ -21,6 +23,27 @@ def test_slow_asv_tracks_median_queue_delay_for_async_experiment():
     }
 
     assert benchmark.track_median_queue_delay_ms(data, 5, 2.0) == 45.0
+
+
+def test_slow_asv_tracks_export_time():
+    benchmark = Static()
+    data = {(5, 2.0): {"export": {"duration_s": 3.5, "error": None, "db_rows": {}}}}
+
+    assert benchmark.track_export_time_s(data, 5, 2.0) == 3.5
+
+
+@pytest.mark.parametrize(
+    "export, message",
+    [
+        ({"duration_s": 0.1, "error": "timeout", "db_rows": {}}, "export failed"),
+        (None, "--no-export"),
+    ],
+)
+def test_slow_asv_raises_without_export_time(export, message):
+    benchmark = Static()
+
+    with pytest.raises(RuntimeError, match=message):
+        benchmark.track_export_time_s({(5, 2.0): {"export": export}}, 5, 2.0)
 
 
 def test_slow_asv_no_longer_tracks_completion_window_metrics():

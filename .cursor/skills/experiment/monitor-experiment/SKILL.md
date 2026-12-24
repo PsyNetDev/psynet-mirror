@@ -67,11 +67,16 @@ Check participant flow:
 Check operational health:
 
 - app/server names match logs and deployment records;
-- no obvious error loop in logs;
+- no obvious error loop in logs (in group experiments, PostgreSQL's
+  `could not obtain lock on row in relation "participant"` or
+  `"sync_group"` errors are expected; see
+  `deploy/reference/troubleshooting`);
 - participant counts move as expected;
 - trial, module, and network tables grow coherently;
 - assets are not missing from the deployed environment;
 - resource usage or queue behavior is not obviously stalled;
+- after the last participant, the async job backlog drains: `psynet export
+  ssh` warns while jobs are pending, so export-and-handoff waits for it;
 - no known paid resources are left running beyond the approved scope.
 
 Check data integrity:

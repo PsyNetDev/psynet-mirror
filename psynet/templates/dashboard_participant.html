@@ -96,7 +96,7 @@
 
         {% if participant is not none %}
             function copyURLForResumingSession() {
-                let url = "{{ get_timeline_url(participant) }}";
+                let url = {{ get_timeline_url(participant).unescape() | tojson }};
                 navigator.clipboard.writeText(url).then(function() {
                   console.log("Copied URL to cliboard.");
                 });
@@ -209,6 +209,10 @@
         <tr>
             <td>Participant ID</td>
             <td>{{ participant.id }}</td>
+        </tr>
+        <tr>
+            <td>Pseudonym</td>
+            <td>{{ participant.pseudonym.name }}</td>
         </tr>
         <tr>
             <td>Worker ID</td>
@@ -335,4 +339,4 @@
     {% endif %}
 {% endmacro %}
 
-{% macro get_timeline_url(p) %}{{ app_base_url }}/timeline?unique_id={{ p.unique_id }}{% endmacro %}
+{% macro get_timeline_url(p) %}{{ app_base_url }}/timeline?unique_id={{ p.unique_id | urlencode }}{% endmacro %}

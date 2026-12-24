@@ -459,6 +459,7 @@ class CreateAndRateTrialMakerMixin(object):
         self.assert_is_positive_integer(n_creators)
         self.assert_is_positive_integer(n_raters)
         self.assert_correct_inheritance_elements()
+        rater_class._check_async_post_trial_cpu_heavy()
 
         if self.include_previous_iteration:
             error_msg = (
@@ -678,6 +679,8 @@ class CreateAndRateTrialMakerMixin(object):
         has_pending = any(phase == self.WAITING_FOR_CREATORS for _, phase in classified)
         if has_pending and self.wait_for_networks:
             return "wait"
+        if has_pending:
+            self._note_candidates_busy(participant)
         return []
 
     def get_finished_creations(self, node):

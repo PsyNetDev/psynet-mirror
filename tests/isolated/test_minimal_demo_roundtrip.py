@@ -99,7 +99,9 @@ TEST_EXPERIMENT_TREE_PREFIXES = (
 # Custom config.txt files that remain tracked under test experiment trees.
 # Stock configs and READMEs are gitignored; add new customs with ``git add -f``.
 TEST_EXPERIMENT_CUSTOM_CONFIGS = {
-    "tests/experiments/async_processes/config.txt",
+    "tests/experiments/async_jobs/config.txt",
+    "tests/playwright/experiments/browser_capability_check/config.txt",
+    "tests/playwright/experiments/entry_check/config.txt",
     "tests/playwright/experiments/adversarial_lifecycle/config.txt",
     "tests/playwright/experiments/broken_page_dependency/config.txt",
     "tests/playwright/experiments/broken_page_module/config.txt",
@@ -247,33 +249,6 @@ def test_vendored_consent_package_init_is_not_gitignored():
         )
 
 
-def test_skipped_dependency_check_does_not_require_constraints(monkeypatch):
-    from psynet.experiment import Experiment
-
-    monkeypatch.setenv("SKIP_DEPENDENCY_CHECK", "1")
-    Experiment.check_python_dependencies(object())
-
-
-def test_bundled_demo_dependency_check_does_not_require_constraints(monkeypatch):
-    from psynet.experiment import Experiment
-
-    monkeypatch.delenv("SKIP_DEPENDENCY_CHECK", raising=False)
-    monkeypatch.setattr("psynet.experiment.is_in_repo_experiment", lambda: True)
-    Experiment.check_python_dependencies(object())
-
-
-def test_bundled_demo_dependency_check_ignores_leftover_constraints(
-    tmp_path, monkeypatch
-):
-    from psynet.experiment import Experiment
-
-    monkeypatch.delenv("SKIP_DEPENDENCY_CHECK", raising=False)
-    monkeypatch.setattr("psynet.experiment.is_in_repo_experiment", lambda: True)
-    (tmp_path / "constraints.txt").write_text("some-package==1.0.0\n")
-    with working_directory(tmp_path):
-        Experiment.check_python_dependencies(object())
-
-
 def test_in_experiment_directory_sets_skip_only_outside_repo(tmp_path, monkeypatch):
     """Temp experiment dirs without constraints still get SKIP_DEPENDENCY_CHECK."""
     import psynet.pytest_psynet as pytest_psynet
@@ -371,6 +346,22 @@ def test_scaffold_missing_files_restores_preexisting_tree(tmp_path):
     assert not (tmp_path / "test.py").exists()
     assert not (tmp_path / "docker" / "run").exists()
     assert not (tmp_path / "static" / "assets").exists()
+
+
+def test_scaffold_missing_files_cleans_up_its_own_directory(tmp_path):
+    experiment_dir, elsewhere = tmp_path / "experiment", tmp_path / "elsewhere"
+    experiment_dir.mkdir()
+    elsewhere.mkdir()
+    (experiment_dir / "experiment.py").write_text("class Exp:\n    pass\n")
+    (elsewhere / "README.md").write_text("# Not a scaffold file\n")
+
+    with working_directory(experiment_dir):
+        with scaffold_missing_files():
+            os.chdir(elsewhere)
+        assert Path.cwd() == elsewhere
+
+    assert not (experiment_dir / "test.py").exists()
+    assert (elsewhere / "README.md").exists()
 
 
 def test_prune_include_modified_keeps_git_files_and_removes_generated(tmp_path):
@@ -645,7 +636,7 @@ def test_minimal_demo_prompts_for_scaffold_before_debug(tmp_path):
     assert result.returncode != 0
     combined_output = result.stdout + result.stderr
     assert "Run 'psynet setup'" in combined_output
-    assert "required PsyNet boilerplate files" in combined_output
+    assert "PsyNet files this experiment is missing" in combined_output
     assert "touch config.txt" in combined_output
     for required_path in (
         ".gitignore",

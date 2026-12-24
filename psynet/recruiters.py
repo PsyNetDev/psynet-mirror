@@ -50,9 +50,11 @@ Key design constraints for maintainers:
 """
 
 import hashlib
+import hmac
 import json
 import re
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import ceil
@@ -74,7 +76,8 @@ from dallinger.recruiters import (
     handle_recruitment_error,
 )
 from dallinger.utils import get_base_url
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String
+from markupsafe import Markup
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, select
 from sqlalchemy.orm import relationship
 from sqlalchemy.orm.exc import MultipleResultsFound, NoResultFound
 from sqlalchemy.sql import func
@@ -83,7 +86,7 @@ from . import exit as exit_domain
 from .consent import AudiovisualConsent, LucidConsent, OpenScienceConsent
 from .data import SQLBase, SQLMixin, register_table
 from .db import _check_external_call_allowed, _commit_external_call_state
-from .lucid import LucidService, get_lucid_service
+from .lucid import DevLucidService, LucidService, get_lucid_service
 from .notifier import _alert_researcher
 from .page import InfoPage
 from .participant import (
@@ -92,6 +95,7 @@ from .participant import (
     BONUS_STATUS_UNCONFIRMED,
     NO_BONUS_ATTEMPT_RESULT,
     Participant,
+    _lock_and_load_participant,
     bonus_is_settled,
     bonus_needs_review,
     bonus_transfer_already_claimed,
@@ -178,9 +182,8 @@ def _without_matching_bonus_entry(bonus_payments, amount):
 def _fetch_prolific_submission(prolificservice, assignment_id: str) -> dict | None:
     """Quiet raw submission GET via Dallinger.
 
-    Requires ``ProlificService.get_participant_submission(..., translate=False)``
-    (Dallinger PR #9779, or the first release that includes it). That
-    path goes through ``_req``, so ``DevProlificService`` can mock it,
+    Uses ``ProlificService.get_participant_submission(..., translate=False)``.
+    That path goes through ``_req``, so ``DevProlificService`` can mock it,
     keeps ``bonus_payments``, and returns ``None`` on a miss.
     """
     return prolificservice.get_participant_submission(assignment_id, translate=False)
@@ -221,12 +224,24 @@ def _latest_participant_for_worker_id(worker_id, for_update=False):
     """Return the most recent participant with this worker id, or ``None``."""
     if not worker_id:
         return None
-    query = Participant.query.filter_by(worker_id=worker_id).order_by(
-        Participant.id.desc()
-    )
-    if for_update:
-        query = query.with_for_update(of=Participant).populate_existing()
-    return query.first()
+    if not for_update:
+        return (
+            Participant.query.filter_by(worker_id=worker_id)
+            .order_by(Participant.id.desc())
+            .first()
+        )
+    locked_id = db.session.execute(
+        select(Participant.id)
+        .where(Participant.worker_id == worker_id)
+        .order_by(Participant.id.desc())
+        .limit(1)
+        .with_for_update()
+    ).scalar()
+    if locked_id is None:
+        return None
+    # This transaction already holds the row, so NOWAIT cannot fail and the
+    # helper skips a second lock.
+    return _lock_and_load_participant(Participant.query, locked_id, nowait=True)
 
 
 def _prolific_error_status(error: ProlificServiceException):
@@ -244,16 +259,10 @@ def _prolific_error_status(error: ProlificServiceException):
 def _prolific_lookup_error_is_retriable(error: Exception) -> bool:
     """Return whether a failed Prolific lookup is worth retrying.
 
-    Connection errors and timeouts reach PsyNet as ``requests`` exceptions
-    from Dallinger releases without Dallinger PR #10008
-    (https://github.com/Dallinger/Dallinger/pull/10008), and as a
+    Connection errors and timeouts reach PsyNet as a
     ``ProlificServiceException`` whose payload has an ``error`` but no
-    ``response`` from releases with it. Once PsyNet's minimum Dallinger
-    version includes that PR, drop the ``requests.RequestException``
-    handling here and at the call sites that mention this function.
+    ``response``.
     """
-    if isinstance(error, requests.RequestException):
-        return True
     try:
         payload = json.loads(str(error))
     except json.JSONDecodeError:
@@ -268,6 +277,20 @@ def _recruiter_class_by_name(name):
         return get_descendent_class_by_name(dallinger.recruiters.Recruiter, name)
     except AssertionError:
         return None
+
+
+def named_recruiter_class(config=None):
+    """Return the class of the recruiter named in the configuration, or ``None``.
+
+    Unlike :func:`configured_recruiter_class`, this ignores the debug-mode
+    stand-in and replay mode, so it gives the recruiter that a deployment
+    will use. It returns ``None`` when no recruiter is named or the name is
+    unknown.
+    """
+    if config is None:
+        config = get_config()
+    name = config.get("recruiter", None)
+    return _recruiter_class_by_name(name) if name else None
 
 
 def configured_recruiter_class(config=None):
@@ -317,6 +340,34 @@ def configured_recruiter_class(config=None):
     return dallinger.recruiters.MTurkRecruiter
 
 
+def recruits_real_participants(config=None):
+    """Return why the configured recruitment may bring real participants, or ``None``.
+
+    Live mode and any recruiter other than the test ones (development and
+    mock recruiters, Hot Air, generic, bots and simulated participants) may
+    bring real participants.
+    """
+    config = config or get_config()
+    if config.get("mode", None) == "live":
+        return "the experiment runs in live mode"
+    recruiter_class = configured_recruiter_class(config)
+    if recruiter_class is None:
+        return "the experiment's recruiter could not be identified"
+    if issubclass(
+        recruiter_class,
+        (
+            DevRecruiter,
+            MockRecruiter,
+            dallinger.recruiters.HotAirRecruiter,
+            dallinger.recruiters.BotRecruiter,
+            dallinger.recruiters.SimulatedRecruiter,
+            GenericRecruiter,
+        ),
+    ):
+        return None
+    return f"the experiment recruits with {recruiter_class.__name__}"
+
+
 def _abandon_overdue_participants(participants):
     """Mark participants abandoned from Dallinger's clock and commit.
 
@@ -326,6 +377,30 @@ def _abandon_overdue_participants(participants):
     for participant in participants:
         participant.status = "abandoned"
     db.session.commit()
+
+
+def _skip_opening_recruitment() -> dict:
+    """Return the ``open_recruitment`` payload for a launch that needs nobody."""
+    logger.warning(
+        "Recruitment was not opened, because no new participants are required: "
+        "either initial_recruitment_size is 0, or the experiment was redeployed "
+        "from an archive that needs nobody. No study or survey was created, and "
+        "PsyNet will not open one later. To recruit participants, redeploy."
+    )
+    return {
+        "items": [],
+        "message": "No new participants required; recruitment was not opened.",
+    }
+
+
+def _is_redeploying_from_archive() -> bool:
+    """Return whether this deployment is redeploying from an exported archive."""
+    from . import deployment_info
+
+    try:
+        return bool(deployment_info.read("redeploying_from_archive"))
+    except (FileNotFoundError, KeyError):
+        return False
 
 
 class PsyNetRecruiterMixin:
@@ -343,6 +418,10 @@ class PsyNetRecruiterMixin:
             exit_domain.ExitPath.RETURN_WITHOUT_PAYMENT,
         }
     )
+
+    #: Whether ``max_concurrent_participants`` may hold newcomers on the start
+    #: page. Only open-link recruiters support it; see :mod:`psynet.capacity`.
+    supports_max_concurrent_participants = False
 
     #: Whether participants are shown their accumulated reward when the
     #: experiment does not say either way. Recruiters that disburse money
@@ -833,6 +912,22 @@ class PsyNetRecruiterMixin:
             return None
         return view.bonus
 
+    @staticmethod
+    def _archive_remaining_participants(experiment=None) -> int | None:
+        """Return how many participants an archive redeploy still needs.
+
+        Returns ``None`` on other launches, or when the need cannot be
+        counted. ``0`` means that nothing should be opened. Errors propagate,
+        so that a failed calculation never opens paid recruitment.
+        """
+        if not _is_redeploying_from_archive():
+            return None
+        if experiment is None:
+            from .experiment import get_experiment
+
+            experiment = get_experiment()
+        return experiment._archive_remaining_participants_needed()
+
 
 class PsyNetExitPageMixin:
     """PsyNet's final page, for recruiters that have no exit page of their own.
@@ -863,6 +958,7 @@ class HotAirRecruiter(
 ):
     # Local debug recruitment pays nobody, so there is no reward to report.
     shows_reward_by_default = False
+    supports_max_concurrent_participants = True
 
     def has_external_bonus_payment(self) -> bool:
         """HotAir does not pay through an external recruitment platform."""
@@ -1093,6 +1189,24 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
             currency=get_config().get("currency", "$"),
         )
 
+    @staticmethod
+    def _unique_id_from_request(participant) -> dict[str, str]:
+        """Return ``{"unique_id": ...}`` if the current request carried it.
+
+        The page repeats only a credential its visitor already sent, so a
+        render path that never checked the visitor can't reveal it.
+        """
+        from flask import has_request_context, request
+
+        if not has_request_context():
+            return {}
+        unique_id = request.values.get("unique_id")
+        if unique_id and hmac.compare_digest(
+            unique_id.encode(), participant.unique_id.encode()
+        ):
+            return {"unique_id": unique_id}
+        return {}
+
     def error_page_presentation(
         self,
         *,
@@ -1184,6 +1298,7 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                 action_post_data={
                     "assignmentId": participant.assignment_id,
                     "participantId": str(participant.id),
+                    **self._unique_id_from_request(participant),
                 },
             )
 
@@ -1507,6 +1622,7 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
             "exit_recruiter_prolific_submitted.html",
             assignment_id=participant.assignment_id,
             participant_id=participant.id,
+            unique_id=participant.unique_id,
             submission_recorded=recorded,
             confirmation_heading=heading,
             confirmation_body=body,
@@ -1578,6 +1694,26 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
         # exit_code_type determines approval vs. screen-out payment.
         return self.submit_assignment()
 
+    @contextmanager
+    def _cap_prolific_recruitment_config(self, cap: int | None):
+        """Temporarily lower an explicit ``total_available_places`` to ``cap``."""
+        raw = cap is not None and self.config.get("prolific_recruitment_config", None)
+        explicit = json.loads(raw) if raw else {}
+        places = explicit.get("total_available_places")
+        if places is None or int(places) <= cap:
+            yield
+            return
+
+        logger.warning(
+            "Redeploying from archive: capping explicit "
+            "prolific_recruitment_config['total_available_places'] from %s to %i.",
+            places,
+            cap,
+        )
+        capped = json.dumps({**explicit, "total_available_places": cap})
+        with self.config.override({"prolific_recruitment_config": capped}, strict=True):
+            yield
+
     def open_recruitment(self, n: int = 1) -> dict:
         """Create the Prolific study, adding guidance when creation fails
         while screen-out payment is enabled.
@@ -1587,8 +1723,11 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
         PsyNet, so a workspace lacking the gate would fail here with an
         otherwise cryptic Prolific error.
         """
+        if n <= 0 or (remaining := self._archive_remaining_participants()) == 0:
+            return _skip_opening_recruitment()
         try:
-            return super().open_recruitment(n=n)
+            with self._cap_prolific_recruitment_config(remaining):
+                return super().open_recruitment(n=n)
         except ProlificServiceException:
             if self.pays_unsuccessful_participants_via_screen_out:
                 logger.error(
@@ -1600,6 +1739,16 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                     PROLIFIC_SCREEN_OUT_ACTION,
                 )
             raise
+
+    def recruit(self, n: int = 1):
+        """Request ``n`` more places, unless launch opened no study to add them to."""
+        if self.config.get("auto_recruit") and not self.is_in_progress:
+            logger.warning(
+                "Not recruiting: this deployment has no Prolific study. "
+                "To recruit more participants, redeploy the experiment."
+            )
+            return []
+        return super().recruit(n=n)
 
     def approve_hit(self, assignment_id: str):
         """COMPLETE an ACTIVE/TIMED-OUT row, or Approve one already AWAITING REVIEW."""
@@ -1680,8 +1829,7 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                 endpoint=f"/submissions/{assignment_id}/transition/",
                 json={"action": "COMPLETE", "completion_code": code},
             )
-        # requests.RequestException: see _prolific_lookup_error_is_retriable.
-        except (ProlificServiceException, requests.RequestException) as ex:
+        except ProlificServiceException as ex:
             handle_recruitment_error(ex)
             return False
         logger.info(
@@ -1906,7 +2054,6 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                 time_estimate=0.5,
             ),
             while_loop(
-                "wait_for_assignment_return",
                 condition=lambda participant: not participant.var.assignment_returned,
                 logic=join(
                     AsyncCodeBlock(
@@ -1914,9 +2061,9 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                         wait=True,
                         expected_wait=5.0,
                         check_interval=1.0,
+                        cpu_heavy=False,
                     ),
                     conditional(
-                        label="assignment_return_result",
                         condition=lambda participant: (
                             participant.var.assignment_returned
                         ),
@@ -1928,9 +2075,9 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                                 check_interval=1.0,
                                 max_wait_time=RETURN_FOR_BONUS_PAYMENT_MAX_WAIT,
                                 on_timeout=self._notify_return_for_bonus_payment_timeout,
+                                cpu_heavy=False,
                             ),
                             conditional(
-                                "return_for_bonus_credited",
                                 condition=self._return_for_bonus_credited,
                                 logic_if_true=InfoPage(
                                     _p(
@@ -1964,6 +2111,7 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
                     ),
                 ),
                 expected_repetitions=1,
+                label="wait_for_assignment_return",
             ),
         )
 
@@ -2013,8 +2161,7 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
             submission = recruiter.prolificservice.get_participant_submission(
                 participant.assignment_id
             )
-        # requests.RequestException: see _prolific_lookup_error_is_retriable.
-        except (ProlificServiceException, requests.RequestException) as error:
+        except ProlificServiceException as error:
             if not _prolific_lookup_error_is_retriable(error):
                 logger.error(
                     "Could not check Prolific submission status for assignment %s "
@@ -2090,6 +2237,8 @@ class ProlificRecruiter(
 ):
     def open_recruitment(self, n: int = 1) -> dict:
         response = super().open_recruitment(n)
+        if not self.current_study_id:
+            return response
 
         from .experiment import get_experiment
 
@@ -2108,6 +2257,8 @@ class ProlificRecruiter(
 
     def run_checks(self):
         super().run_checks()
+        if not self.current_study_id:
+            return
         logger.info("Polling Prolific API to check for unread messages")
         unread_messages = self.prolificservice.get_unread_messages()
         relevant_messages = []
@@ -2166,6 +2317,8 @@ class DevProlificRecruiter(
     def open_recruitment(self, n: int = 1) -> dict:
         """Open a simulated Prolific study, saying that nothing was created."""
         response = super().open_recruitment(n=n)
+        if not response["items"]:
+            return response
         response["message"] = (
             "Prolific study simulated in debug mode; nothing was created on Prolific"
         )
@@ -2542,10 +2695,14 @@ class LucidRecruiterException(Exception):
     """Custom exception for LucidRecruiter"""
 
 
+class LucidIdentifierMismatch(Exception):
+    """A request's Lucid identifiers name different respondents."""
+
+
 @dataclass
 class LucidRecruitmentStatus(RecruitmentStatus):
     survey_sid: str
-    survey_number: int
+    survey_number: int | None
     total_completes: int
     total_entrants: int
     total_screens: int
@@ -2559,7 +2716,7 @@ class LucidRecruitmentStatus(RecruitmentStatus):
     earnings_per_click: float
     system_conversion: int
     termination_loi: int
-    last_complete_date: datetime
+    last_complete_date: str | None
     config: dict
 
 
@@ -2699,8 +2856,12 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
         self.notifies_admin = admin_notifier(self.config)
         recruitment_config = json.loads(self.config.get("lucid_recruitment_config"))
 
-        self.lucidservice = get_lucid_service(self.config, recruitment_config)
+        self.lucidservice = self._create_lucid_service(recruitment_config)
         self.store = kwargs.get("store", RedisStore())
+
+    def _create_lucid_service(self, recruitment_config):
+        """Return the Lucid API client that this recruiter uses."""
+        return get_lucid_service(self.config, recruitment_config)
 
     def recruit(self, n=1):
         """Reopen entry if ``close_recruitment`` paused it; Lucid sends the entrants."""
@@ -2708,8 +2869,38 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
         return []
 
     def get_status(self, submissions=None) -> LucidRecruitmentStatus:
-        recruitment_config = json.loads(self.config.get("lucid_recruitment_config"))
+        raw_config = self.config.get("lucid_recruitment_config")
+        recruitment_config = json.loads(raw_config) if raw_config else {}
         survey_number = self.current_survey_number()
+        if survey_number is None:
+            logger.info(
+                "Skipping Lucid status check because no current survey number is recorded."
+            )
+            return LucidRecruitmentStatus(
+                recruiter_name=self.nickname,
+                participant_status_counts={},
+                study_id="",
+                study_status="",
+                study_cost=0,
+                currency="",
+                survey_sid="",
+                survey_number=None,
+                total_completes=0,
+                total_entrants=0,
+                total_screens=0,
+                completion_loi=0,
+                drop_off_rate=0,
+                conversion_rate=0,
+                incidence_rate=0,
+                cost_per_survey=0,
+                payment_per_hour=0,
+                earnings_per_click=0,
+                system_conversion=0,
+                termination_loi=0,
+                last_complete_date=None,
+                exchange_rate=0,
+                config=recruitment_config,
+            )
         summary = self.lucidservice.get_summary(survey_number)
         cost = summary["cost"]
         total_completes = summary["total_completes"]
@@ -2806,9 +2997,11 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
 
     def run_checks(self):
         self._recheck_paused_entry()
+        survey_number = self.current_survey_number()
+        if survey_number is None:
+            return
         logger.info("Polling Lucid API to count entry_df")
 
-        survey_number = self.current_survey_number()
         submissions = self.lucidservice.get_submissions(survey_number)
         if submissions is None or len(submissions) == 0:
             return
@@ -2843,6 +3036,13 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
                         if getattr(entrant, field) != row[api_field]:
                             setattr(entrant, field, row[api_field])
                             changed = True
+                    if (
+                        row.client_status == LucidService.COMPLETE_CLIENT_STATUS
+                        and entrant.completed_at is None
+                        and entrant.terminated_at is None
+                    ):
+                        entrant.completed_at = datetime.now()
+                        changed = True
                     if changed:
                         db.session.add(entrant)
                 else:
@@ -2857,6 +3057,11 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
                         lucid_panelist_id=row.panelist_id,
                         lucid_respondent_id=row.respondent_id,
                         lucid_supplier_id=row.supplier_id,
+                        completed_at=(
+                            datetime.now()
+                            if row.client_status == LucidService.COMPLETE_CLIENT_STATUS
+                            else None
+                        ),
                     )
                     db.session.add(entrant)
                 lucid_entrants.append(entrant)
@@ -2994,10 +3199,37 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
         """
         return self.store.get(self.get_survey_storage_key("survey_sid"))
 
+    @contextmanager
+    def _cap_lucid_recruitment_config(self, cap: int | None):
+        """Temporarily lower an explicit ``survey['Quota']`` to ``cap``."""
+        original = self.lucidservice.recruitment_config
+        quota = original["survey"].get("Quota") if cap is not None else None
+        if quota is None or int(quota) <= cap:
+            yield
+            return
+
+        logger.warning(
+            "Redeploying from archive: capping explicit "
+            "lucid_recruitment_config['survey']['Quota'] from %s to %i.",
+            quota,
+            cap,
+        )
+        self.lucidservice.recruitment_config = {
+            **original,
+            "survey": {**original["survey"], "Quota": cap},
+        }
+        try:
+            yield
+        finally:
+            self.lucidservice.recruitment_config = original
+
     def open_recruitment(self, n=1):
         """Open a connection to Lucid and create a survey."""
         from .experiment import get_experiment
         from .utils import get_config
+
+        if n <= 0:
+            return _skip_opening_recruitment()
 
         self.lucidservice.log(f"Opening initial recruitment for {n} participants.")
         if self.in_progress:
@@ -3006,6 +3238,9 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
             )
 
         experiment = get_experiment()
+        remaining = self._archive_remaining_participants(experiment)
+        if remaining == 0:
+            return _skip_opening_recruitment()
         wage_per_hour = get_config().get("wage_per_hour")
         estimated_duration = experiment.estimated_completion_time(wage_per_hour)
         create_survey_request_params = {
@@ -3019,9 +3254,10 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
             ),
         }
 
-        survey_info = self.lucidservice.create_survey(
-            self.config.get("publish_experiment"), **create_survey_request_params
-        )
+        with self._cap_lucid_recruitment_config(remaining):
+            survey_info = self.lucidservice.create_survey(
+                self.config.get("publish_experiment"), **create_survey_request_params
+            )
         self._record_current_survey_number(survey_info["SurveyNumber"])
         self._record_survey_sid(survey_info["SurveySID"])
 
@@ -3526,48 +3762,79 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
 
         return lucid_recruitment_config.get(key)
 
-    def get_participant(self, request):
-        assignment_id = request.values.get("assignmentId")
+    @staticmethod
+    def requested_assignment_id(request):
+        """Return the Lucid RID that a request names.
+
+        The RID may come from ``assignmentId``, ``RID`` or the part of
+        ``unique_id`` after the colon. Not from ``participant_id``: it is
+        sequential, and the page this request renders shows the participant's
+        RID.
+
+        Parameters
+        ----------
+        request : flask.Request
+            The incoming request.
+
+        Returns
+        -------
+        str
+            The RID.
+
+        Raises
+        ------
+        ValueError
+            If the request names no RID or ``unique_id`` is malformed.
+        LucidIdentifierMismatch
+            If the supplied identifiers name different RIDs.
+        """
+        candidates = {
+            "assignmentId": request.values.get("assignmentId"),
+            "RID": request.values.get("RID"),
+        }
         unique_id = request.values.get("unique_id")
-        participant_id = request.values.get("participant_id")
-        rid = request.values.get("RID")
-        participant = None
+        if unique_id is not None:
+            worker_id, colon, unique_id_rid = unique_id.partition(":")
+            if not (worker_id and colon and unique_id_rid):
+                raise ValueError("unique_id must have the form 'worker_id:RID'.")
+            candidates["unique_id"] = unique_id_rid
 
-        if assignment_id is None:
-            if unique_id is not None:
-                assignment_id = unique_id.split(":")[1]
-            elif rid is not None:
-                assignment_id = rid
-            elif participant_id is not None:
-                participant = (
-                    Participant.query.with_for_update(of=Participant)
-                    .populate_existing()
-                    .get(int(participant_id))
-                )
-                assignment_id = participant.assignment_id
+        supplied = {key: value for key, value in candidates.items() if value}
+        if not supplied:
+            raise ValueError("The request names no Lucid RID.")
+        if len(set(supplied.values())) > 1:
+            raise LucidIdentifierMismatch(
+                f"The request names different Lucid RIDs: {sorted(supplied)}."
+            )
+        return next(iter(supplied.values()))
 
-        assert assignment_id is not None, "Could not determine assignment_id."
+    def get_participant(self, assignment_id):
+        """Return the participant with this Lucid RID, or ``None``.
 
-        if participant is None:
-            try:
-                participant = Participant.query.filter_by(
-                    assignment_id=assignment_id
-                ).one()
-            except NoResultFound:
-                logger.warning(
-                    f"No Participant for Lucid RID '{assignment_id}' found. "
-                    "This can happen when users are terminated before completing recruitment "
-                    "(e.g., mobile detection, wrong browser, or other early termination)."
-                )
-            except MultipleResultsFound:
-                logger.error(
-                    f"Multiple participants for Lucid RID '{assignment_id}' found. This should never happen."
-                )
+        Parameters
+        ----------
+        assignment_id : str
+            The Lucid RID, as returned by :meth:`requested_assignment_id`.
 
-        if participant is not None:
-            self.link_lucid_rid_to_participant(participant)
+        Returns
+        -------
+        Participant or None
+            The participant, or ``None`` if no participant has this RID.
 
-        return participant
+        Raises
+        ------
+        MultipleResultsFound
+            If several participants have this RID.
+        """
+        try:
+            return Participant.query.filter_by(assignment_id=assignment_id).one()
+        except NoResultFound:
+            logger.warning(
+                f"No Participant for Lucid RID '{assignment_id}' found. "
+                "This can happen when users are terminated before completing recruitment "
+                "(e.g., mobile detection, wrong browser, or other early termination)."
+            )
+            return None
 
     @property
     def termination_time_in_s(self):
@@ -3592,34 +3859,54 @@ class BaseLucidRecruiter(PsyNetRecruiterMixin, dallinger.recruiters.CLIRecruiter
     def change_lucid_status(self, status):
         _check_external_call_allowed()
         survey_number = self.current_survey_number()
-        service = get_lucid_service()
-        service.change_status(survey_number, status)
-        LucidStatus.query.order_by(LucidStatus.id.desc()).first().status = status
+        if survey_number is None:
+            raise LucidRecruiterException(
+                "Cannot change the Lucid status: this deployment has no Lucid survey."
+            )
+        self.lucidservice.change_status(survey_number, status)
+        latest_status = LucidStatus.query.order_by(LucidStatus.id.desc()).first()
+        if latest_status is not None:
+            latest_status.status = status
         _commit_external_call_state()
 
 
 class DevLucidRecruiter(DevRecruiter, BaseLucidRecruiter):
     """
     Development recruiter for the Lucid Marketplace.
+
+    It runs the Lucid recruiter's code against :class:`~psynet.lucid.DevLucidService`,
+    which logs survey requests instead of sending them, so no survey is
+    created on Lucid, even in a live deployment.
     """
 
     nickname = "dev-lucid-recruiter"
 
     def __init__(self, *args, **kwargs):
-        super().__init__()
+        super().__init__(*args, **kwargs)
         self.ad_url = (
             f"http://localhost.cap:5000/ad?recruiter={self.nickname}&RID=[%RID%]"
         )
 
+    def _create_lucid_service(self, recruitment_config):
+        return DevLucidService(recruitment_config, exp_config=self.config)
+
+    def open_recruitment(self, n=1):
+        """Open a simulated Lucid survey, saying that nothing was created."""
+        response = super().open_recruitment(n=n)
+        if not response["items"]:
+            return response
+        response["message"] = "Lucid survey simulated; nothing was created on Lucid"
+        return response
+
     def get_status(self, submissions=None) -> LucidRecruitmentStatus:
-        survey_number = 123456789
+        survey_number = DevLucidService.SURVEY_NUMBER
         return LucidRecruitmentStatus(
             recruiter_name=self.nickname,
             participant_status_counts={},
             study_id=survey_number,
             study_status="DEV-LUCID",
             study_cost=0,
-            survey_sid="DEV-LUCID-SID",
+            survey_sid=DevLucidService.SURVEY_SID,
             survey_number=survey_number,
             total_completes=0,
             total_entrants=0,
@@ -3634,7 +3921,7 @@ class DevLucidRecruiter(DevRecruiter, BaseLucidRecruiter):
             earnings_per_click=0,
             system_conversion=0,
             termination_loi=0,
-            last_complete_date=datetime.now(),
+            last_complete_date=None,
             exchange_rate=0,
             config={},
         )
@@ -3729,7 +4016,8 @@ def get_lucid_settings(
         the participant is terminated via the front-end. If the participant has closed the tab, the recruiter
         clock terminates them one minute later instead.
 
-    bid_incidence: int, default 66, the bid incidence. Bid incidence is the number of completes/(number of completes +
+    bid_incidence: int
+        Default 66, the bid incidence. Bid incidence is the number of completes/(number of completes +
         participants who did not pass the qualifications). It is a percentage, so if you expect 66% of the participants
         to pass the qualifications, set it to 66. Set it to a realistic value, but as high as possible.
 
@@ -3748,7 +4036,9 @@ def get_lucid_settings(
     initial_response_within_s: int, default 180 seconds (3 minutes). If the participant does not proceed to the consent
         within this time, the participant is terminated via the backend-end.
 
-    debug_recruiter: bool, default False, whether to use the development recruiter. This is useful for local testing.
+    debug_recruiter: bool, default False, whether ``psynet debug local`` uses ``dev-lucid-recruiter``, which
+        simulates Lucid survey requests instead of sending them. This is useful for local testing. Remote debug deployments
+        such as ``psynet debug ssh`` still use the real Lucid recruiter.
 
     """
 
@@ -3791,6 +4081,7 @@ class GenericRecruiter(
     # Generic recruitment has no platform to pay through, so any figure PsyNet
     # showed would be one the experimenter has to disburse by hand.
     shows_reward_by_default = False
+    supports_max_concurrent_participants = True
 
     def has_external_bonus_payment(self) -> bool:
         """Generic/local recruitment does not pay through an external platform."""
@@ -3817,16 +4108,19 @@ class GenericRecruiter(
         elif message == "default_exit_message":
             return super().exit_response(experiment, participant)
 
+        elif isinstance(message, Markup):
+            html = message
+
         elif isinstance(message, str):
-            html = dominate.tags.p(message).render()
+            html = Markup(dominate.tags.p(message).render())
 
         elif isinstance(message, dominate.dom_tag.dom_tag):
-            html = message.render()
+            html = Markup(message.render())
 
         else:
             raise ValueError(
                 f"Invalid value of experiment.render_exit_message: {message}. "
-                "You should return either a string or an HTML specification created using dominate tags "
+                "You should return a string, a markupsafe.Markup string, or an HTML specification created using dominate tags "
                 "(see https://pypi.org/project/dominate/)."
             )
 

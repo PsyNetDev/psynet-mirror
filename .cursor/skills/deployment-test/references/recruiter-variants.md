@@ -2,7 +2,7 @@
 
 
 Every deployment-test experiment defaults to `devprolific`, which cannot start
-paid recruitment. Before starting the three staggered deploy commands above,
+paid recruitment. Before starting the three deploy commands above,
 swap in the paid variants.
 
 `auto_recruit_prolific` is an on-demand extra rather than part of a full
@@ -54,7 +54,7 @@ cd /tmp/psynet-audio-gibbs-lucid-deploy/tests/deployment/audio_gibbs
 cp experiment.py.lucid experiment.py
 cp config.txt.lucid config.txt
 diff -q experiment.py experiment.py.lucid
-test -n "$(rg -n '_stop_lucid_fielding' experiment.py)"
+test -n "$(rg -n 'CulturalFoundationLucidConsent' experiment.py)"
 git add experiment.py && git add -f config.txt
 git commit -m "Switch audio_gibbs to Lucid variant for Lucid deployment"
 git push -u origin deployment-tests/<base-name>-audio-gibbs-lucid
@@ -69,14 +69,18 @@ ssh -i <ssh-key> <ssh-user>@<ssh-host> \
   "docker compose -f ~/dallinger/<app-name>/docker-compose.yml exec -T web python - <<'PY'
 import inspect
 from dallinger.config import get_config
-from dallinger_experiment.experiment import Exp
-print('recruiter', get_config().get('recruiter'))
-print('has_stop_lucid', '_stop_lucid_fielding' in inspect.getsource(Exp))
+from dallinger.experiment import load
+config = get_config()
+config.load()
+Exp = load()
+print('recruiter', config.get('recruiter'))
+print('lucid_variant', 'CulturalFoundationLucidConsent' in inspect.getsource(inspect.getmodule(Exp)))
 PY"
 ```
 
-   Lucid app must print `recruiter lucid-recruiter` and `has_stop_lucid True`.
-   Prolific app must print `recruiter prolific` and `has_stop_lucid False`.
+   Lucid app must print `recruiter lucid-recruiter` and `lucid_variant True`.
+   Prolific app must print `recruiter prolific` and `lucid_variant False`.
+   `CulturalFoundationLucidConsent` is defined only in `experiment.py.lucid`.
    Each `experiment.py` also aborts in `on_launch` (before recruitment
    opens) unless the configured recruiter matches that file: Lucid
    requires `lucid-recruiter`; the shared Prolific file requires
@@ -85,7 +89,7 @@ PY"
    the app, and redeploy from a worktree that passed the file diffs. Do
    not keep watching a mismatched app.
 
-3. Deploy from the worktrees (these are the second and third staggered
+3. Deploy from the worktrees (these are the second and third
    `psynet deploy ssh` commands shown above). Name the Lucid app
    `test-<base-name>-audio-gibbs-lucid`, appending `-2`, `-3`, ... for repeat
    deployments (e.g. `test-v13-3-0rc1-audio-gibbs-lucid-1`, or

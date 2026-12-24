@@ -1,8 +1,21 @@
+"""Client for the Lucid (Cint) Marketplace API used by the Lucid recruiters.
+
+:class:`LucidService` wraps the HTTP API. :class:`DevLucidService` simulates
+it for ``dev-lucid-recruiter``, so the server never sends that recruiter's
+requests to Lucid. That guarantee depends on every Lucid HTTP request going through
+:meth:`LucidService._request`, which the development service overrides to
+raise. Don't call ``requests`` directly from new service methods; if
+``dev-lucid-recruiter`` needs a new call, simulate it in
+:class:`DevLucidService`.
+"""
+
 import json
 import os.path
+import time
 from datetime import datetime, timedelta
 from functools import cached_property
 from typing import List
+from urllib.parse import urlsplit
 
 import pandas as pd
 import requests
@@ -20,6 +33,29 @@ from psynet.utils import get_config, get_logger
 
 __module__ = "psynet.lucid"
 logger = get_logger()
+
+
+def _format_origin(url):
+    """Return ``<scheme>://<netloc>`` for ``url``, omitting path, query, and fragment."""
+    if not url:
+        return None
+    parts = urlsplit(url)
+    if parts.scheme and parts.netloc:
+        return f"{parts.scheme}://{parts.netloc}"
+    return None
+
+
+def _summarize_redirect_chain(response):
+    """Summarize a response's redirect hops and final URL as status codes and origins."""
+    history = getattr(response, "history", None) or []
+    hops = []
+    for hop in (*history, response):
+        origin = _format_origin(getattr(hop, "url", None))
+        if origin is not None:
+            hops.append(f"{getattr(hop, 'status_code', '?')} {origin}")
+        elif hop in history:
+            hops.append(f"{getattr(hop, 'status_code', '?')} ?")
+    return " -> ".join(hops)
 
 
 class LucidServiceException(Exception):
@@ -49,8 +85,12 @@ class LucidService(object):
     """Facade for Lucid Marketplace services provided via its HTTP API."""
 
     RATE_LIMIT_KEY = "last_rate_limit"
-    #: Connect and read timeouts in seconds for Lucid complete/terminate requests.
+    #: Connect and read timeouts in seconds for Lucid exit and session-lookup requests.
     EXIT_REQUEST_TIMEOUT = (10, 30)
+    #: Lucid client response code for a completed respondent (RIS=10).
+    COMPLETE_CLIENT_STATUS = 10
+    #: Delay in seconds before retrying a transient 404 response on completion.
+    COMPLETE_404_RETRY_DELAY_S = 1.0
 
     def __init__(
         self,
@@ -82,6 +122,10 @@ class LucidService(object):
                 f"Response body: {response.text[:1000]}"
             )
 
+    def _request(self, method, url, **kwargs):
+        """Send an HTTP request to Lucid. Every Lucid API call goes through here."""
+        return requests.request(method, url, **kwargs)
+
     @property
     def request_base_url_v1(self):
         return "https://api.samplicio.us/Demand/v1"
@@ -93,6 +137,20 @@ class LucidService(object):
     @classmethod
     def log(cls, text):
         logger.info(f"LUCID RECRUITER: {text}")
+
+    def _survey_data(
+        self, *, bid_length_of_interview, live_url, name, quota, quota_cpi
+    ) -> dict:
+        """Return the survey's properties, with ``lucid_recruitment_config`` applied."""
+        return {
+            "BidLengthOfInterview": bid_length_of_interview,
+            "ClientSurveyLiveURL": live_url,
+            "Quota": quota,
+            "QuotaCPI": quota_cpi,
+            "SurveyName": name,
+            "TestRedirectURL": live_url,
+            **self.recruitment_config["survey"],
+        }
 
     def create_survey(
         self,
@@ -108,24 +166,21 @@ class LucidService(object):
         """
         from dallinger.recruiters import handle_and_raise_recruitment_error
 
-        params = {
-            "BidLengthOfInterview": bid_length_of_interview,
-            "ClientSurveyLiveURL": live_url,
-            "Quota": quota,
-            "QuotaCPI": quota_cpi,
-            "SurveyName": name,
-            "TestRedirectURL": live_url,
-        }
-
-        # Apply survey configuration from 'lucid_recruitment_config.json' file.
-        survey_data = self.recruitment_config["survey"]
+        survey_data = self._survey_data(
+            bid_length_of_interview=bid_length_of_interview,
+            live_url=live_url,
+            name=name,
+            quota=quota,
+            quota_cpi=quota_cpi,
+        )
         survey_status_code = "01"
         if deployment_info.read("mode") == "live" and publish_experiment:
             survey_status_code = "03"
         survey_data["SurveyStatusCode"] = survey_status_code
 
-        request_data = json.dumps({**params, **survey_data})
-        response = requests.post(
+        request_data = json.dumps(survey_data)
+        response = self._request(
+            "post",
             f"{self.request_base_url_v1}/Surveys/Create",
             data=request_data,
             headers=self.headers,
@@ -156,7 +211,8 @@ class LucidService(object):
 
     @cached_property
     def currency(self):
-        return requests.get(
+        return self._request(
+            "get",
             f"{self.request_base_url_v2_beta}/business-units",
             headers=self.headers,
         ).json()["result"][0]["currency_code"]
@@ -215,7 +271,8 @@ class LucidService(object):
 
         for qualification in qualifications:
             request_data = json.dumps(qualification)
-            response = requests.put(
+            response = self._request(
+                "put",
                 f"{self.request_base_url_v1}/SurveyQualifications/Update/{survey_number}",
                 data=request_data,
                 headers=self.headers,
@@ -241,7 +298,8 @@ class LucidService(object):
 
         for qualification in qualifications:
             request_data = json.dumps(qualification)
-            response = requests.post(
+            response = self._request(
+                "post",
                 f"{self.request_base_url_v1}/SurveyQualifications/Create/{survey_number}",
                 data=request_data,
                 headers=self.headers,
@@ -259,7 +317,7 @@ class LucidService(object):
 
     def get_qualifications(self, survey_number):
         url = f"https://api.samplicio.us/Demand/v1/SurveyQualifications/BySurveyNumber/{survey_number}"
-        response = requests.get(url, headers=self.headers)
+        response = self._request("get", url, headers=self.headers)
         assert response.status_code == 200
         return response.json()["Qualifications"]
 
@@ -310,35 +368,73 @@ class LucidService(object):
         self.log(
             f"Sending exit request for respondent with RID '{rid}' using redirect URL '{redirect_url}'."
         )
-        return requests.get(redirect_url, timeout=self.EXIT_REQUEST_TIMEOUT)
+        return self._request("get", redirect_url, timeout=self.EXIT_REQUEST_TIMEOUT)
+
+    @staticmethod
+    def _mark_completed(lucid_rid):
+        """Record local completion on ``lucid_rid`` and commit immediately."""
+        lucid_rid.completed_at = datetime.now()
+        _commit_external_call_state()
 
     def complete_respondent(self, rid):
         _check_external_call_allowed()
         lucid_rid = get_lucid_rid(rid)
 
-        if lucid_rid.completed_at is None and lucid_rid.terminated_at is None:
-            response = self.send_complete_request(rid)
-            if response.ok:
-                lucid_rid.completed_at = datetime.now()
-                _commit_external_call_state()
-                self.log("Respondent completed successfully.")
-            else:
-                if response.status_code == 403:
-                    self.log(
-                        f"Completion returned status code 403 for RID '{rid}'. "
-                        "Likely already completed via browser redirect. "
-                        "Marking as completed locally."
-                    )
-                    lucid_rid.completed_at = datetime.now()
-                    _commit_external_call_state()
-                else:
-                    self.log(
-                        f"Error completing respondent (RID '{rid}'): "
-                        f"{response.status_code} {response.reason}"
-                    )
-        else:
+        if lucid_rid.completed_at is not None or lucid_rid.terminated_at is not None:
             self.log(
                 "Completion canceled. Respondent already completed or terminated survey."
+            )
+            return
+
+        response = self.send_complete_request(rid)
+        if response.status_code == 404:
+            self.log(
+                f"Completion returned status code 404 for RID '{rid}'. "
+                "Retrying completion request once."
+            )
+            if self.COMPLETE_404_RETRY_DELAY_S > 0:
+                time.sleep(self.COMPLETE_404_RETRY_DELAY_S)
+            response = self.send_complete_request(rid)
+
+        if response.ok:
+            self._mark_completed(lucid_rid)
+            self.log("Respondent completed successfully.")
+        elif response.status_code == 403:
+            self.log(
+                f"Completion returned status code 403 for RID '{rid}'. "
+                "Likely already completed via browser redirect. "
+                "Marking as completed locally."
+            )
+            self._mark_completed(lucid_rid)
+        elif (
+            response.status_code == 404
+            and lucid_rid.lucid_status_code == self.COMPLETE_CLIENT_STATUS
+        ):
+            self.log(
+                f"Completion returned status code 404 for RID '{rid}', "
+                f"but Lucid already reports client status {self.COMPLETE_CLIENT_STATUS} (Complete). "
+                "Marking as completed locally."
+            )
+            self._mark_completed(lucid_rid)
+        elif response.status_code == 404:
+            redirect_summary = _summarize_redirect_chain(response)
+            redirect_info = f" ({redirect_summary})" if redirect_summary else ""
+            logger.warning(
+                "LUCID RECRUITER: Error completing respondent (RID '%s'): "
+                "%s %s%s. run_checks will reconcile completed_at once Lucid "
+                "reports client status %s.",
+                rid,
+                response.status_code,
+                response.reason,
+                redirect_info,
+                self.COMPLETE_CLIENT_STATUS,
+            )
+        else:
+            logger.warning(
+                "LUCID RECRUITER: Error completing respondent (RID '%s'): %s %s",
+                rid,
+                response.status_code,
+                response.reason,
             )
 
     def set_termination_details(self, rid, reason=None, details=None):
@@ -439,7 +535,6 @@ class LucidService(object):
         # Perform API call if no recent submissions
         exp = get_experiment()
         cached_submissions = exp.get_last_n_from_class(LucidSubmissions, limit=1)
-
         last_rate_limit = redis_conn.get(self.RATE_LIMIT_KEY)
         if len(cached_submissions) > 0 and last_rate_limit is not None:
             last_rate_limit = datetime.fromisoformat(last_rate_limit.decode("utf-8"))
@@ -449,7 +544,9 @@ class LucidService(object):
 
         entry_date_after = self._lookback_timestamp(days_lookback)
         url = f"{self.request_base_url_v2_beta}/sessions?survey_id={survey_number}&entry_date_after={entry_date_after}"
-        response = requests.get(url, headers=self.headers)
+        response = self._request(
+            "get", url, headers=self.headers, timeout=self.EXIT_REQUEST_TIMEOUT
+        )
         if response.ok:
             submissions = LucidSubmissions(response=response.json()["sessions"])
             db.session.add(submissions)
@@ -470,7 +567,7 @@ class LucidService(object):
 
     def get_lucid_country_language_lookup(self):
         url = "https://api.samplicio.us/Lookup/v1/BasicLookups/BundledLookups/CountryLanguages"
-        response = requests.get(url, headers=self.headers)
+        response = self._request("get", url, headers=self.headers)
         self._check_response(response)
         lookup = pd.DataFrame(response.json()["AllCountryLanguages"])
         codes = lookup.Code.apply(lambda x: x.split("-"))
@@ -487,7 +584,7 @@ class LucidService(object):
         if locale is None:
             locale = self.default_locale
         url = f"{self.request_base_url_v2_beta}/questions?id={question_id}&locale={locale}&fields={field}"
-        response = requests.get(url, headers=self.headers)
+        response = self._request("get", url, headers=self.headers)
         self._check_response(response)
         result = response.json()["result"]
         assert len(result) > 0, (
@@ -525,14 +622,14 @@ class LucidService(object):
         url += f"?fields={fields_str}&page_size={n}&order_by={order_by}"
         if allowed_statuses is not None:
             url += f"&status={','.join(allowed_statuses)}"
-        response = requests.get(url, headers=self.headers)
+        response = self._request("get", url, headers=self.headers)
         self._check_response(response)
         return response.json()["result"]
 
     def _get_survey_fields(self, survey_number, fields):
         fields_str = ",".join(fields)
         url = f"{self.request_base_url_v2_beta}/surveys?id={survey_number}&fields={fields_str}"
-        response = requests.get(url, headers=self.headers)
+        response = self._request("get", url, headers=self.headers)
         self._check_response(response)
         result = response.json()["result"]
         assert len(result) > 0, f"No survey with id {survey_number} found."
@@ -544,7 +641,7 @@ class LucidService(object):
     def get_summary(self, survey_number, days_lookback=60):
         entry_date_after = self._lookback_timestamp(days_lookback)
         url = f"{self.request_base_url_v2_beta}/sessions/statistics?survey_id={survey_number}&entry_date_after={entry_date_after}"
-        response = requests.get(url, headers=self.headers)
+        response = self._request("get", url, headers=self.headers)
         self._check_response(response)
         stats = response.json()["statistics"]
 
@@ -624,7 +721,9 @@ class LucidService(object):
 
     def _patch_survey(self, survey_number, data):
         url = f"{self.request_base_url_v2_beta}/surveys/{survey_number}"
-        response = requests.patch(url, data=json.dumps(data), headers=self.headers)
+        response = self._request(
+            "patch", url, data=json.dumps(data), headers=self.headers
+        )
         self._check_response(response)
         return response.json()
 
@@ -639,7 +738,7 @@ class LucidService(object):
             "Content-type": "application/json",
             "Accept": "text/plain",
         }
-        response = requests.post(url, data=data, headers=headers)
+        response = self._request("post", url, data=data, headers=headers)
         self._check_response(response)
         return response.json()
 
@@ -649,7 +748,7 @@ class LucidService(object):
         fields = ",".join(fields)
         class_name = "standard" if standard else "custom"
         url = f"{self.request_base_url_v2_beta}/questions?fields={fields}&class={class_name}"
-        response = requests.get(url, headers=self.headers)
+        response = self._request("get", url, headers=self.headers)
         self._check_response(response)
         return response.json()["result"]
 
@@ -667,7 +766,7 @@ class LucidService(object):
             "Accept": "text/plain",
             **self.headers,
         }
-        response = requests.post(url, data=data, headers=headers)
+        response = self._request("post", url, data=data, headers=headers)
         summary = response.json()["summary"]
         total_completes = summary["completes"]
         total_cost = float(summary["total_cost"])
@@ -789,7 +888,7 @@ class LucidService(object):
             "Accept": "text/plain",
             **self.headers,
         }
-        response = requests.post(url, data=data, headers=headers)
+        response = self._request("post", url, data=data, headers=headers)
 
         if not response.ok:
             handle_and_raise_recruitment_error(
@@ -836,6 +935,107 @@ class LucidService(object):
             print(f"    target: {bold(wage)} {self.currency}/h")
             print(f"    estimated: [{min_wage:.1f}, {max_wage:.1f}] {self.currency}/h")
         return result
+
+
+class DevLucidService(LucidService):
+    """A :class:`LucidService` that simulates the Lucid API instead of calling it.
+
+    ``dev-lucid-recruiter`` uses it, so that local runs and deployments with
+    that recruiter never create, change or close a Lucid survey, and the
+    server never sends respondent completions or terminations to Lucid. The
+    simulated survey stays ``awarded``, like a created survey that is not yet
+    live. Lucid API calls that the recruiter doesn't make raise
+    :class:`LucidServiceException` instead of reaching Lucid.
+
+    The participant's browser is still sent to Lucid's callback URL at the
+    end; Lucid rejects it and shows an error page.
+    """
+
+    SURVEY_NUMBER = 123456789
+    SURVEY_SID = "DEV-LUCID-SID"
+
+    def __init__(self, recruitment_config, exp_config=None):
+        super().__init__(
+            api_key="dev-lucid-api-key",
+            sha1_hashing_key="dev-lucid-sha1-hashing-key",
+            exp_config=exp_config,
+            recruitment_config=recruitment_config,
+        )
+
+    @classmethod
+    def log(cls, text):
+        logger.info(f"DEV LUCID RECRUITER (simulated, nothing sent to Lucid): {text}")
+
+    def _request(self, method, url, **kwargs):
+        raise LucidServiceException(
+            f"dev-lucid-recruiter does not simulate {method.upper()} {url}; "
+            "nothing was sent to Lucid."
+        )
+
+    def create_survey(
+        self,
+        publish_experiment,
+        bid_length_of_interview,
+        live_url,
+        name,
+        quota,
+        quota_cpi,
+    ):
+        """Log the survey that would be created and return a simulated one."""
+        survey_data = self._survey_data(
+            bid_length_of_interview=bid_length_of_interview,
+            live_url=live_url,
+            name=name,
+            quota=quota,
+            quota_cpi=quota_cpi,
+        )
+        self.log(
+            f"Create survey '{survey_data['SurveyName']}' with quota "
+            f"{survey_data['Quota']}, CPI {survey_data['QuotaCPI']} and "
+            f"entry link {survey_data['ClientSurveyLiveURL']}."
+        )
+        return {
+            "SurveyNumber": self.SURVEY_NUMBER,
+            "SurveySID": self.SURVEY_SID,
+            "ClientSurveyLiveURL": live_url,
+        }
+
+    def remove_default_qualifications_from_survey(self, survey_number):
+        """Log the removal of Lucid's default qualifications."""
+        self.log(f"Remove default qualifications from survey {survey_number}.")
+
+    def add_qualifications_to_survey(self, survey_number):
+        """Log the qualifications that would be added."""
+        qualifications = self.recruitment_config.get("qualifications") or []
+        self.log(f"Add {len(qualifications)} qualifications to survey {survey_number}.")
+
+    def get_submissions(self, survey_number, days_lookback=90):
+        """Return no sessions, as nobody enters a simulated survey through Lucid."""
+        _check_external_call_allowed()
+        return []
+
+    def _get_survey_fields(self, survey_number, fields):
+        values = {
+            "status": "awarded",
+            "quantity": 0,
+            "total_completes": 0,
+            "total_screens": 0,
+            "last_complete_date": None,
+        }
+        return [values[field] for field in fields]
+
+    def _patch_survey(self, survey_number, data):
+        self.log(f"Update survey {survey_number} with {data}.")
+        return {}
+
+    def send_exit_request(self, rid, ris):
+        """Log the callback and return a successful response."""
+        self.log(
+            f"Exit request for RID '{rid}': {self.generate_submit_url(ris=ris, rid=rid)}"
+        )
+        response = requests.Response()
+        response.status_code = 200
+        return response
 
 
 def get_lucid_service(config=None, recruitment_config=None):

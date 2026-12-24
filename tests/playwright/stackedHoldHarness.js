@@ -6,7 +6,7 @@ const {
   installTimelineHoldReleaseProbe,
   installTimelineHoldReleaseProbeOnContext,
   readTimelineHoldReleaseProbe,
-  silenceTimelineHoldSafetyPoll,
+  silenceTimelineHoldSafetyPollState,
   wrapTimelineHoldResumeProbe,
   startExperiment,
   startParticipantRequestTracker,
@@ -38,7 +38,6 @@ const CLOCK_SKEW_MS = 3000;
 const SETTLE_HOLD_MS = 3500;
 const ACTION_PROMPT = "Choose your action";
 const RESULTS_PROMPT = "Everyone is ready";
-const PAIR_HOLD_TEXT = "Waiting for your partner";
 const GROUP_HOLD_TEXT = "Waiting for your group";
 const RELEASE_RESUME_REASONS = new Set(["server notification", "queued hold wake"]);
 const LATE_ARRIVAL_RESUME_REASONS = new Set([
@@ -446,22 +445,18 @@ async function startHoldExperiment(browser, experimentDir, labels, options = {})
 async function silenceVisibleHoldSafetyPoll(page, timeout = 5000) {
   // Server-rendered hold HTML can paint the indicator before
   // ``psynet.timelineHold`` attaches. A last arriver can also clear the
-  // overlay during that gap. Wait for the controller, or treat a gone
-  // indicator as an already-cleared hold.
+  // overlay during that gap. Silence the poll and read ``wake_token`` in one
+  // evaluate so a hold clearing between calls cannot leave a null token.
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     try {
-      if (
-        (await page.locator("#psynet-timeline-hold-indicator").count()) === 0
-      ) {
-        return "cleared";
-      }
-      if (await silenceTimelineHoldSafetyPoll(page)) {
-        return "silenced";
+      const result = await silenceTimelineHoldSafetyPollState(page);
+      if (result.state === "cleared" || result.state === "silenced") {
+        return result;
       }
     } catch (error) {
       if (isDestroyedExecutionContext(error)) {
-        return "cleared";
+        return { state: "cleared", wakeToken: null };
       }
       throw error;
     }
@@ -477,7 +472,7 @@ async function silenceVisibleHoldSafetyPoll(page, timeout = 5000) {
       )
       .catch(() => {});
   }
-  return "missing";
+  return { state: "missing", wakeToken: null };
 }
 
 async function armVisibleHold(
@@ -507,17 +502,19 @@ async function armVisibleHold(
       wrapped,
       `${session.label} hold-resume probe was not attached`
     ).toBe(true);
-    const silenceState = await silenceVisibleHoldSafetyPoll(session.page);
-    if (silenceState === "cleared") {
+    const silenceResult = await silenceVisibleHoldSafetyPoll(session.page);
+    if (silenceResult.state === "cleared") {
       return false;
     }
     expect(
-      silenceState,
+      silenceResult.state,
       `${session.label} hold safety poll was not running`
     ).toBe("silenced");
-    session.waitingWakeToken = await session.page.evaluate(
-      () => psynet.timelineHold?.hold?.wake_token || null
-    );
+    expect(
+      silenceResult.wakeToken,
+      `${session.label} live hold is missing a wake token`
+    ).toBeTruthy();
+    session.waitingWakeToken = silenceResult.wakeToken;
     session.resumeSinceMs = Date.now();
   } catch (error) {
     if (!isDestroyedExecutionContext(error)) {
@@ -589,35 +586,8 @@ async function enterSkippingHold(session, { timeout = STEP_TIMEOUT_MS } = {}) {
     silentHold || actionPage,
     `${session.label} first timeline HTML was not a silent catch-up hold or ModularPage (status=${session.entry.timeline.status}, type=${paint.type}, silent=${paint.silentHold})`
   ).toBe(true);
-  if (silentHold) {
-    // Last-arrival can overlay-hop off a silent catch-up hold before
-    // Playwright looks at the chip. Assert empty copy only while it is still
-    // visible; the action prompt below is the durable checkpoint.
-    try {
-      const stillHeld = await session.page
-        .locator("#psynet-timeline-hold-indicator")
-        .isVisible();
-      if (stillHeld) {
-        await expect(
-          session.page.locator(".psynet-timeline-hold-title")
-        ).toHaveText("");
-        await expect(
-          session.page.locator(".psynet-timeline-hold-progress")
-        ).toHaveCount(0);
-      }
-    } catch (error) {
-      if (!isDestroyedExecutionContext(error)) {
-        const chipGone =
-          (await session.page
-            .locator("#psynet-timeline-hold-indicator")
-            .count()
-            .catch(() => 0)) === 0;
-        if (!chipGone) {
-          throw error;
-        }
-      }
-    }
-  }
+  // A silent catch-up hold's chip isn't checked: it gains its message once
+  // the hold has lasted a few seconds. The action prompt is the checkpoint.
   await waitForTimelinePageReady(session.page, timeout);
   await expect(session.page.locator("#main-body")).toContainText(ACTION_PROMPT, {
     timeout
@@ -986,8 +956,6 @@ async function assertWaiterReleasedWithLastArriver(
   // concurrent last-arrival GET /timeline can overlap every waiter hold-resume
   // POST without starving a waiter Redis subscribe. A short HTTP 503 is NOWAIT
   // when a POST hits the same participant row as that participant's GET.
-  // unexpectedBlockingRequests still fails a busy retry that lasts 500ms
-  // or more.
   if (isInplaceTimelineModeEnabled()) {
     expect(
       laterTimeline.length,
@@ -1147,7 +1115,6 @@ async function assertNoSessionErrors(sessions) {
 module.exports = {
   ACTION_PROMPT,
   GROUP_HOLD_TEXT,
-  PAIR_HOLD_TEXT,
   RESULTS_PROMPT,
   SETTLE_HOLD_MS,
   STEP_TIMEOUT_MS,

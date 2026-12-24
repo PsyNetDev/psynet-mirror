@@ -1,4 +1,18 @@
+"""Compose experiment pages from prompts, response controls, and layouts.
+
+Components declare their media, events, JavaScript variables, and rendering;
+ModularPage combines these declarations and delegates answer formatting and
+validation to its control unless the author supplies page-level validation.
+
+The asynchronous recording path stages metadata during formatting and reserves
+recordings only after validation succeeds. Final references must be saved before
+completion hooks or navigation run; rejected answers must not create upload slots.
+"""
+
 import json
+import math
+import numbers
+import os
 import random
 import shutil
 import tempfile
@@ -6,23 +20,27 @@ import warnings
 from collections.abc import Mapping
 from typing import Callable, Dict, Iterable, List, Optional, Union
 
+import numpy as np
 from dominate import tags
 from dominate.dom_tag import dom_tag
 from dominate.util import raw
+from dominate.util import text as dom_text
 from flask import current_app
 from markupsafe import Markup
 
 from .asset import _PERSONAL_ARG_REMOVED, Asset, LocalStorage, _reject_personal_arg
-from .bot import BotResponse
+from .background_recording import VideoRecordConfig  # noqa: F401
+from .bot import BotResponse, _as_browser_json
 from .chatroom import ChatRoom  # noqa: F401
 from .javascript_hooks import JavaScriptContributor
-from .static_resources import package_static_url
+from .static_resources import cacheable_static_url, package_static_url
 from .timeline import (
     Event,
     FailedValidation,
     MediaSpec,
     Page,
     Trigger,
+    _page_config_argument,
     is_list_of,
 )
 from .utils import (
@@ -39,8 +57,8 @@ from .utils import (
 logger = get_logger()
 
 
-def _merge_js_var_sources(*sources):
-    """Merge JavaScript variable sources, rejecting duplicate keys."""
+def _merge_page_config_sources(*sources):
+    """Merge page configuration sources, rejecting duplicate keys."""
     merged = {}
     owners = {}
 
@@ -51,7 +69,7 @@ def _merge_js_var_sources(*sources):
         for key, value in values.items():
             if key in owners:
                 raise ValueError(
-                    f"Duplicate JavaScript variable {key!r}: "
+                    f"Duplicate page configuration key {key!r}: "
                     f"contributed by {owners[key]} and {source_name}."
                 )
 
@@ -59,6 +77,13 @@ def _merge_js_var_sources(*sources):
             owners[key] = source_name
 
     return merged
+
+
+def _dominate_label(label):
+    """Return a label for dominate, keeping ``Markup`` labels as HTML."""
+    if isinstance(label, Markup):
+        return raw(str(label))
+    return label
 
 
 class Blob:
@@ -128,6 +153,8 @@ class Prompt(JavaScriptContributor):
         in PsyNet's built-in ``prompt.html`` file.
     """
 
+    can_swap_in_advance = True
+
     def __init__(
         self,
         text: Union[None, str, Markup] = None,
@@ -160,6 +187,11 @@ class Prompt(JavaScriptContributor):
     def media(self):
         return MediaSpec()
 
+    @property
+    def prefetch_urls(self):
+        """URLs of files shown without the media spec, by media type, to download early."""
+        return {}
+
     def visualize(self, trial):
         if self.text is None:
             return ""
@@ -173,14 +205,6 @@ class Prompt(JavaScriptContributor):
 
     def update_events(self, events):
         pass
-
-    def get_js_vars(self):
-        """Page-local JavaScript variables this component contributes.
-
-        Keys must be unique across all page components and explicit
-        :class:`ModularPage` ``js_vars``.
-        """
-        return {}
 
     def _collect_spa_markup_contract_codes(self):
         if self.text_html is None:
@@ -295,6 +319,8 @@ class AudioPrompt(BaseAudioPrompt):
     kwargs
         Passed to :class:`~psynet.modular_page.Prompt`.
     """
+
+    can_swap_in_advance = True
 
     def __init__(
         self,
@@ -572,6 +598,8 @@ class ImagePrompt(Prompt):
 
     """
 
+    can_swap_in_advance = True
+
     def __init__(
         self,
         url: str,
@@ -596,6 +624,19 @@ class ImagePrompt(Prompt):
         self.margin_bottom = margin_bottom
 
     macro = "image"
+
+    @property
+    def src(self):
+        """The URL the page loads, content-versioned for a local static file.
+
+        A versioned URL is cached without revalidation, so an image downloaded
+        in advance shows at once.
+        """
+        return cacheable_static_url(self.url)
+
+    @property
+    def prefetch_urls(self):
+        return {"image": [self.src]}
 
     @property
     def metadata(self):
@@ -642,6 +683,8 @@ class ColorPrompt(Prompt):
 
     """
 
+    can_swap_in_advance = True
+
     def __init__(
         self,
         color: List[float],
@@ -663,6 +706,14 @@ class ColorPrompt(Prompt):
         return {"text": str(self.text), "hsl": self.hsl}
 
 
+def _overrides_validation(control, cls):
+    """Whether ``control``'s class validates answers differently from ``cls``."""
+    return (
+        type(control).validate is not cls.validate
+        or type(control).check_ready_for_response is not cls.check_ready_for_response
+    )
+
+
 class Control(JavaScriptContributor):
     """
     The ``Control`` class provides some kind of controls for the participant,
@@ -673,8 +724,16 @@ class Control(JavaScriptContributor):
 
     bot_response :
         Defines how bots respond to this page.
-        Can be a single value, in which case this is interpreted as the participant's (formatted) answer.
-        Alternatively, it can be an instance of class ``BotResponse``, which can accept more detailed
+        If left unset (the default, :class:`~psynet.utils.NoArgumentProvided`),
+        bots answer through the control's :meth:`get_bot_response` method.
+
+        Can be a single value, in which case this is interpreted as the participant's (formatted) answer
+        and saved without passing through :meth:`format_answer`.
+        ``None`` is such a value: ``bot_response=None`` makes bots submit an answer of ``None``
+        instead of calling :meth:`get_bot_response`.
+        Can also be a function that returns the response, called each time a bot reaches the page;
+        see :doc:`/test/backend` for the arguments it can take.
+        Alternatively, it can be an instance of class :class:`~psynet.bot.BotResponse`, which can accept more detailed
         information, for example:
 
         raw_answer :
@@ -747,16 +806,14 @@ class Control(JavaScriptContributor):
     def metadata(self):
         return {}
 
-    def get_js_vars(self):
-        """Page-local JavaScript variables this control contributes.
-
-        See :meth:`Prompt.get_js_vars`.
-        """
-        return {}
-
     @property
     def media(self):
         return MediaSpec()
+
+    @property
+    def prefetch_urls(self):
+        """URLs of files shown without the media spec, by media type, to download early."""
+        return {}
 
     def format_answer(self, raw_answer, **kwargs):
         """
@@ -844,6 +901,14 @@ class Control(JavaScriptContributor):
         """
         return None
 
+    def _reject_impossible_answer(self, answer):
+        """Return a :class:`~psynet.timeline.FailedValidation` for an answer the control cannot produce.
+
+        The experiment runs this check on every submitted response before the page's
+        :meth:`validate`, so overriding :meth:`validate` does not remove it.
+        """
+        return None
+
     def visualize_response(self, answer, response, trial):
         return ""
 
@@ -852,6 +917,29 @@ class Control(JavaScriptContributor):
 
     def update_events(self, events):
         pass
+
+    def _check_page(self, page):
+        # Called once the page is built. Raises if the control can't be used
+        # on ``page``.
+        pass
+
+    def _may_reject_answers(self):
+        """Whether the server may turn down an answer given with the control."""
+        return _overrides_validation(self, Control)
+
+    def check_ready_for_response(self, experiment, participant):
+        """
+        Check whether the page can accept the participant's response yet, as
+        :meth:`psynet.timeline.Page.check_ready_for_response` describes.
+        """
+        return None
+
+    def ends_by(self, experiment, participant):
+        """
+        Return the time by which the page will have ended at the latest, as
+        :meth:`psynet.timeline.Page.ends_by` describes.
+        """
+        return None
 
     def call__get_bot_response(self, experiment, bot, page, prompt):
         if self._bot_response == NoArgumentProvided:
@@ -877,10 +965,14 @@ class Control(JavaScriptContributor):
         """
         This function is used when a bot simulates a participant responding to a given page.
         In the simplest form, the function just returns the value of the
-        answer that the bot returns.
+        answer that the bot returns, which is saved without passing through :meth:`format_answer`.
         For more sophisticated treatment, the function can return a
         ``BotResponse`` object which contains other parameters
         such as ``blobs`` and ``metadata``.
+        PsyNet's built-in answer controls return ``BotResponse(raw_answer=...)`` with
+        what the browser would submit, so that bot answers pass through the same
+        ``format_answer`` methods as browser answers and are saved with the same type and shape.
+        Controls without a meaningful answer, such as :class:`NullControl`, return the answer directly.
         """
         raise NotImplementedError(
             f"The get_bot_response method for class {self.__class__.__name__} has yet to be implemented."
@@ -897,6 +989,8 @@ class NullControl(Control):
     Here the participant just has a single button that takes them to the next page.
     """
 
+    can_swap_in_advance = True
+
     # The macro is named blank, not null, for back-compatibility reasons
     macro = "blank"
     metadata = {}
@@ -909,7 +1003,43 @@ class OptionControl(Control):
     """
     The OptionControl class provides four kinds of controls for the participant in its subclasses
     ``CheckboxControl``, ``DropdownControl``, ``PushButtonControl``, and ``RadioButtonControl``.
+
+    The saved answer is the element of ``choices`` that the participant picked,
+    with its original type: ``DropdownControl([1, 2, 3])`` saves the integer ``3``.
+    NumPy scalars in ``choices`` become the equivalent Python values.
+
+    By default the experiment rejects a formatted answer that is neither one of ``choices``
+    nor the control's empty answer, such as ``None``, before running any ``validate``;
+    ``force_selection`` decides whether an empty answer is accepted.
+    The browser cannot submit such an answer, but a tampered request can,
+    and so can a bot whose ``bot_response`` has the wrong type, such as ``"3"`` for the choice ``3``,
+    or a subclass that overrides :meth:`format_answer` without setting ``restrict_to_choices = False``.
+    The rejection message is the generic "You need to select an answer!",
+    and the server logs a warning with the page label, the answer and the choices.
+
+    The experiment builds the page again when the response arrives, re-running a
+    :class:`~psynet.timeline.PageMaker` function or a trial's ``show_trial``,
+    and checks the answer against the choices of that new page.
+    So the choices must be the same each time the page is built:
+    choose random choices once, for example in ``finalize_definition``,
+    or store them in ``participant.var``.
+    Otherwise a genuine click can be rejected; if you cannot keep the choices stable,
+    pass ``restrict_to_choices=False``.
+
+    Parameters
+    ----------
+
+    restrict_to_choices :
+        Whether to reject answers that are not one of ``choices``.
+        Default: ``None``, meaning the class attribute ``restrict_to_choices``,
+        which is ``True`` except on :class:`TimedPushButtonControl`.
+        Set it to ``False`` when the saved answer is something else,
+        such as a dictionary of the choice and a reaction time from an overridden
+        :meth:`format_answer` on the control or the page.
+        A subclass that always saves something else can set the class attribute instead.
     """
+
+    restrict_to_choices = True
 
     def __init__(
         self,
@@ -917,15 +1047,61 @@ class OptionControl(Control):
         labels: Optional[List[str]] = None,
         style: str = "",
         bot_response=NoArgumentProvided,
+        restrict_to_choices: Optional[bool] = None,
         **kwargs,
     ):
         super().__init__(bot_response=bot_response, **kwargs)
-        self.choices = choices
-        self.labels = choices if labels is None else labels
+        self.choices = [_as_python_value(choice) for choice in choices]
+        self.labels = self.choices if labels is None else labels
         self.style = style
+        if restrict_to_choices is not None:
+            self.restrict_to_choices = restrict_to_choices
 
         assert isinstance(self.labels, list)
         assert len(self.choices) == len(self.labels)
+        self._check_choices_have_distinct_text()
+
+    def _check_choices_have_distinct_text(self):
+        # The browser submits a choice as the text of its HTML id or value,
+        # so choices with the same text could not be told apart.
+        seen = {}
+        for choice in self.choices:
+            other = seen.setdefault(str(choice), choice)
+            if other != choice:
+                raise ValueError(
+                    f"Choices {other!r} and {choice!r} have the same text, "
+                    "so their answers cannot be told apart."
+                )
+
+    def _choice_for_text(self, text):
+        if isinstance(text, str):
+            for choice in self.choices:
+                if str(choice) == text:
+                    return choice
+        return text
+
+    def format_answer(self, raw_answer, **kwargs):
+        """Return the choice named by the browser's string answer.
+
+        Answers that name no choice, such as an empty selection or free text,
+        are returned unchanged.
+        """
+        return self._choice_for_text(raw_answer)
+
+    def _is_choice(self, answer):
+        # Matching the type stops True or 1.0 from passing as the choice 1.
+        return any(
+            type(answer) is type(choice) and answer == choice for choice in self.choices
+        )
+
+    def _is_possible_answer(self, answer):
+        return answer is None or self._is_choice(answer)
+
+    def _reject_impossible_answer(self, answer):
+        if not self.restrict_to_choices or self._is_possible_answer(answer):
+            return None
+        _p = get_translator(context=True)
+        return FailedValidation(_p("validation", "You need to select an answer!"))
 
     def validate_name(self, name):
         if not isinstance(name, str):
@@ -947,8 +1123,11 @@ class OptionControl(Control):
         }
 
     def get_bot_response(self, experiment, bot, page, prompt):
+        """Answer with a random choice, as a string like the browser submits."""
+        # Browsers submit the choice from its HTML id or value attribute,
+        # so the raw answer is a string even when ``choices`` are numbers.
         return BotResponse(
-            raw_answer=random.choice(self.choices),
+            raw_answer=str(random.choice(self.choices)),
             metadata=self.metadata,
         )
 
@@ -970,6 +1149,14 @@ def _is_html_markup(x):
     return isinstance(x, Markup) or isinstance(x, tags.html_tag)
 
 
+def _as_python_value(x):
+    """Convert a NumPy scalar to the equivalent Python value, so it is stored as plain JSON."""
+    if isinstance(x, np.floating):
+        # Keeps the printed digits: np.float32(0.1).item() is 0.10000000149011612.
+        return float(str(x))
+    return x.item() if isinstance(x, np.generic) else x
+
+
 class CheckboxControl(OptionControl):
     """
     This control interface solicits a multiple-choice response from the participant using checkboxes.
@@ -986,6 +1173,7 @@ class CheckboxControl(OptionControl):
     labels:
         An optional list of textual labels to apply to the checkboxes,
         which the participant will see instead of ``choices``. Default: ``None``.
+        Plain strings are shown as text; pass ``markupsafe.Markup`` or a ``dominate`` tag for HTML.
 
     arrange_vertically:
         Whether to arrange the checkboxes vertically. Default: ``True``.
@@ -998,7 +1186,13 @@ class CheckboxControl(OptionControl):
 
     show_reset_button
         Whether to display a 'Reset' button to allow for unsetting ticked checkboxes. Possible values are: `never`, `always`, and `on_selection`, the latter meaning that the button is displayed only when at least one checkbox is ticked. Default: ``never``.
+
+    restrict_to_choices
+        Whether to reject answers that are not a list of ``choices``. Default: ``None``, which uses the class attribute (``True``).
+        See :class:`OptionControl`.
     """
+
+    can_swap_in_advance = True
 
     input_type = "checkbox"
 
@@ -1011,12 +1205,19 @@ class CheckboxControl(OptionControl):
         arrange_vertically: bool = True,
         force_selection: bool = False,
         show_reset_button: str = "never",
+        restrict_to_choices: Optional[bool] = None,
     ):
         if show_reset_button != "never":
             buttons = [ResetButton()]
         else:
             buttons = []
-        super().__init__(choices, labels, style, buttons=buttons)
+        super().__init__(
+            choices,
+            labels,
+            style,
+            buttons=buttons,
+            restrict_to_choices=restrict_to_choices,
+        )
         self.validate_name(name)
         self.name = name
         self.arrange_vertically = arrange_vertically
@@ -1048,17 +1249,39 @@ class CheckboxControl(OptionControl):
                         True if answer is not None and choice in answer else False
                     ),
                 )
-                tags.span(label)
+                dom_text(" ")
+                tags.span(_dominate_label(label))
                 tags.br()
         return html.render()
 
+    def _may_reject_answers(self):
+        return self.force_selection or _overrides_validation(self, CheckboxControl)
+
     def validate(self, response, **kwargs):
         _p = get_translator(context=True)
-        if self.force_selection and len(response.answer) == 0:
+        if self.force_selection and not response.answer:
             return FailedValidation(
                 _p("validation", "You need to check at least one answer!")
             )
         return None
+
+    def _is_possible_answer(self, answer):
+        return answer is None or (
+            isinstance(answer, list) and all(self._is_choice(a) for a in answer)
+        )
+
+    def format_answer(self, raw_answer, **kwargs):
+        """Return the ticked choices named by the browser's list of ids."""
+        if not isinstance(raw_answer, list):
+            return raw_answer
+        return [self._choice_for_text(text) for text in raw_answer]
+
+    def get_bot_response(self, experiment, bot, page, prompt):
+        """Tick one random checkbox, submitting the list of ids the browser sends."""
+        return BotResponse(
+            raw_answer=[str(random.choice(self.choices))],
+            metadata=self.metadata,
+        )
 
 
 class Checkbox:
@@ -1092,7 +1315,13 @@ class DropdownControl(OptionControl):
 
     force_selection
         Determines if an answer has to be selected. Default: True.
+
+    restrict_to_choices
+        Whether to reject answers that are not one of ``choices``. Default: ``None``, which uses the class attribute (``True``).
+        See :class:`OptionControl`.
     """
+
+    can_swap_in_advance = True
 
     def __init__(
         self,
@@ -1102,8 +1331,11 @@ class DropdownControl(OptionControl):
         name: str = "dropdown",
         force_selection: bool = True,
         default_text="Select an option",
+        restrict_to_choices: Optional[bool] = None,
     ):
-        super().__init__(choices, labels, style)
+        super().__init__(
+            choices, labels, style, restrict_to_choices=restrict_to_choices
+        )
         self.validate_name(name)
         self.name = name
         self.force_selection = force_selection
@@ -1128,16 +1360,25 @@ class DropdownControl(OptionControl):
             ):
                 for choice, label in zip(self.choices, self.labels):
                     if answer == choice:
-                        tags.option(value=choice, selected=True).add(label)
+                        tags.option(value=choice, selected=True).add(
+                            _dominate_label(label)
+                        )
                     else:
-                        tags.option(value=choice).add(label)
+                        tags.option(value=choice).add(_dominate_label(label))
         return html.render()
+
+    def _may_reject_answers(self):
+        return self.force_selection or _overrides_validation(self, DropdownControl)
 
     def validate(self, response, **kwargs):
         _p = get_translator(context=True)
-        if self.force_selection and response.answer == "":
+        if self.force_selection and response.answer in ("", None):
             return FailedValidation(_p("validation", "You need to select an answer!"))
         return None
+
+    def _is_possible_answer(self, answer):
+        # The browser submits "" when nothing is selected.
+        return answer == "" or super()._is_possible_answer(answer)
 
 
 class DropdownOption:
@@ -1159,13 +1400,19 @@ class PushButtonControl(OptionControl):
     labels:
         An optional list of textual labels to apply to the buttons,
         which the participant will see instead of ``choices``. Default: ``None``.
+        Plain strings are shown as text; pass ``markupsafe.Markup`` or a ``dominate`` tag for HTML.
 
     style:
         CSS styles to apply to the buttons. Default: ``"min-width: 100px"``.
 
     arrange_vertically:
         Whether to arrange the buttons vertically. Default: ``True``.
+
+    **kwargs
+        Other arguments to pass to :class:`OptionControl`, such as ``restrict_to_choices``.
     """
+
+    can_swap_in_advance = True
 
     def __init__(
         self,
@@ -1200,22 +1447,21 @@ class PushButtonControl(OptionControl):
         return {"choices": self.choices, "labels": self.labels}
 
     def visualize_response(self, answer, response, trial):
+        return self._visualize_buttons(lambda choice: choice == answer)
+
+    def _visualize_buttons(self, is_highlighted):
+        """Render the buttons, highlighting those whose choice passes ``is_highlighted``."""
+        mode = "timed" if self.timed else "submit"
         html = tags.div()
         with html:
             for choice, label in zip(self.choices, self.labels):
-                response_string = response.response.replace('"', "")
-                _class = "btn push-button btn-primary response submit"
-                _class = (
-                    _class.replace("btn-primary", "btn-success")
-                    if response_string == choice
-                    else _class
-                )
+                color = "btn-success" if is_highlighted(choice) else "btn-primary"
                 tags.button(
                     type="button",
                     id=choice,
-                    _class=_class,
+                    _class=f"btn push-button {color} response {mode}",
                     style=self.style,
-                ).add(label)
+                ).add(_dominate_label(label))
                 tags.br()
         return html.render()
 
@@ -1247,6 +1493,8 @@ class KeyboardPushButtonControl(PushButtonControl):
     kwargs:
         Other arguments to pass to :class:`~psynet.modular_page.PushButtonControl`.
     """
+
+    can_swap_in_advance = True
 
     macro = "keyboard_push_buttons"
 
@@ -1293,6 +1541,7 @@ class TimedPushButtonControl(PushButtonControl):
     labels:
         An optional list of textual labels to apply to the buttons,
         which the participant will see instead of ``choices``. Default: ``None``.
+        Plain strings are shown as text; pass ``markupsafe.Markup`` or a ``dominate`` tag for HTML.
 
     button_highlight_duration:
         How long to highlight the button for once it has been clicked (seconds).
@@ -1309,6 +1558,8 @@ class TimedPushButtonControl(PushButtonControl):
     """
 
     timed = True
+    # The answer is the browser's event log, not a choice.
+    restrict_to_choices = False
 
     def __init__(
         self,
@@ -1326,24 +1577,18 @@ class TimedPushButtonControl(PushButtonControl):
         return {**kwargs}["metadata"]["event_log"]
 
     def visualize_response(self, answer, response, trial):
-        html = tags.div()
-        with html:
-            for choice, label in zip(self.choices, self.labels):
-                response_string = response.response.replace('"', "")
-                _class = "btn push-button btn-primary response timed"
-                _class = (
-                    _class.replace("btn-primary", "btn-success")
-                    if response_string == choice
-                    else _class
-                )
-                tags.button(
-                    type="button",
-                    id=choice,
-                    _class=_class,
-                    style=self.style,
-                ).add(label)
-                tags.br()
-        return html.render()
+        """Highlight every button that the response's event log records as pressed."""
+        # Subclasses may reformat the answer, so read the presses from the
+        # browser's event log instead.
+        event_log = []
+        if response is not None and response.metadata:
+            event_log = response.metadata.get("event_log") or []
+        pressed = {
+            event["info"]["buttonId"]
+            for event in event_log
+            if event["eventType"] == "pushButtonClicked"
+        }
+        return self._visualize_buttons(lambda choice: str(choice) in pressed)
 
     def get_bot_response(self, experiment, bot, page, prompt):
         event_log = [
@@ -1428,6 +1673,7 @@ class RadioButtonControl(OptionControl):
     labels:
         An optional list of textual labels to apply to the radiobuttons,
         which the participant will see instead of ``choices``.
+        Plain strings are shown as text; pass ``markupsafe.Markup`` or a ``dominate`` tag for HTML.
 
     style:
         CSS style attributes to apply to the radiobuttons. Default: ``"cursor: pointer"``.
@@ -1446,7 +1692,16 @@ class RadioButtonControl(OptionControl):
 
     show_free_text_option
         Appends a free text option to the radiobuttons. Default: ``False``.
+        The page then accepts any text as an answer.
+
+    restrict_to_choices
+        Whether to reject answers that are not one of ``choices``
+        (or text, with ``show_free_text_option``).
+        Default: ``None``, which uses the class attribute (``True``).
+        See :class:`OptionControl`.
     """
+
+    can_swap_in_advance = True
 
     input_type = "radio"
 
@@ -1461,12 +1716,19 @@ class RadioButtonControl(OptionControl):
         show_reset_button: str = "never",
         show_free_text_option: bool = False,
         placeholder_text_free_text: str = None,
+        restrict_to_choices: Optional[bool] = None,
     ):
         if show_reset_button != "never":
             buttons = [ResetButton()]
         else:
             buttons = []
-        super().__init__(choices, labels, style, buttons=buttons)
+        super().__init__(
+            choices,
+            labels,
+            style,
+            buttons=buttons,
+            restrict_to_choices=restrict_to_choices,
+        )
         self.validate_name(name)
         self.name = name
         self.arrange_vertically = arrange_vertically
@@ -1483,14 +1745,14 @@ class RadioButtonControl(OptionControl):
             placeholder_text = (
                 ""
                 if self.placeholder_text_free_text is None
-                else f'placeholder="{self.placeholder_text_free_text}"'
+                else Markup('placeholder="{}"').format(self.placeholder_text_free_text)
             )
             self.radiobuttons.append(
                 RadioButton(
                     name=self.name,
                     id_="free_text",
-                    label=Markup(
-                        f"<input id='free_text_input' {placeholder_text} type='text'>"
+                    label=Markup("<input id='free_text_input' {} type='text'>").format(
+                        placeholder_text
                     ),
                     style=self.style,
                 )
@@ -1509,15 +1771,24 @@ class RadioButtonControl(OptionControl):
                     value=choice,
                     checked=(True if choice == answer else False),
                 )
-                tags.span(label)
+                dom_text(" ")
+                tags.span(_dominate_label(label))
                 tags.br()
         return html.render()
+
+    def _may_reject_answers(self):
+        return self.force_selection or _overrides_validation(self, RadioButtonControl)
 
     def validate(self, response, **kwargs):
         _p = get_translator(context=True)
         if self.force_selection and response.answer is None:
             return FailedValidation(_p("validation", "You need to select an answer!"))
         return None
+
+    def _is_possible_answer(self, answer):
+        if self.show_free_text_option and isinstance(answer, str):
+            return True
+        return super()._is_possible_answer(answer)
 
 
 class RadioButton:
@@ -1535,6 +1806,14 @@ class NumberControl(Control):
     """
     This control interface solicits number input from the participant.
 
+    The answer is saved as a number: an ``int`` for a whole number such as ``100``
+    and a ``float`` otherwise, for browsers and default bots alike.
+    The browser submits the typed text, which :meth:`format_answer` converts;
+    text that is not a number, including a decimal comma such as ``1,5``,
+    fails validation. Because the answer is a number, the typed text is lost:
+    ``02139`` is saved as ``2139``. Use :class:`TextControl` for codes such as
+    postcodes or IDs where the exact text matters.
+
     Parameters
     ----------
 
@@ -1544,6 +1823,8 @@ class NumberControl(Control):
     text_align:
         CSS width property for the alignment of the text inside the number input field. Default: `"right"`.
     """
+
+    can_swap_in_advance = True
 
     def __init__(
         self,
@@ -1561,16 +1842,42 @@ class NumberControl(Control):
     def metadata(self):
         return {"width": self.width, "text_align": self.text_align}
 
-    def validate(self, response, **kwargs):
-        _p = get_translator(context=True)
+    def format_answer(self, raw_answer, **kwargs):
+        """Return the answer as an ``int`` if it is a whole number, otherwise a ``float``.
+
+        Only text is converted. Anything else, and text that is not a finite
+        number (including digits grouped with ``_`` such as ``1_000``), is
+        returned unchanged, so that :meth:`validate` can reject it.
+        """
+        if not isinstance(raw_answer, str) or "_" in raw_answer:
+            return raw_answer
         try:
-            float(response.answer)
+            return int(raw_answer)
         except ValueError:
+            pass
+        try:
+            number = float(raw_answer)
+        except ValueError:
+            return raw_answer
+        if not math.isfinite(number):
+            return raw_answer
+        return int(number) if number.is_integer() else number
+
+    def validate(self, response, **kwargs):
+        """Accept a finite real number, including NumPy numbers; reject strings and booleans."""
+        _p = get_translator(context=True)
+        answer = response.answer
+        if not (
+            isinstance(answer, numbers.Real)
+            and not isinstance(answer, bool)
+            and math.isfinite(answer)
+        ):
             return FailedValidation(_p("validation", "You need to provide a number!"))
         return None
 
     def get_bot_response(self, experiment, bot, page, prompt):
-        return random.randint(20, 100)
+        """Answer with a random whole number, as text like the browser submits."""
+        return BotResponse(raw_answer=str(random.randint(20, 100)))
 
 
 class TextControl(Control):
@@ -1595,6 +1902,8 @@ class TextControl(Control):
     block_copy_paste:
         Whether to block the copy, cut and paste options in the text input box.
     """
+
+    can_swap_in_advance = True
 
     def __init__(
         self,
@@ -1628,7 +1937,7 @@ class TextControl(Control):
         }
 
     def get_bot_response(self, experiment, bot, page, prompt):
-        return "Hello, I am a bot!"
+        return BotResponse(raw_answer="Hello, I am a bot!")
 
 
 class MonitorControl(Control):
@@ -1641,8 +1950,8 @@ class MonitorControl(Control):
     macro = "monitor"
 
     def get_bot_response(self, experiment, bot, page, prompt):
-        return json.loads(
-            """
+        return BotResponse(
+            raw_answer=json.loads("""
 {
     "currentScreen": {
         "left": -959,
@@ -1704,7 +2013,7 @@ class MonitorControl(Control):
         "top": -1393
     }
 }
-"""
+""")
         )
 
 
@@ -1736,7 +2045,8 @@ class Button(BaseButton):
         When the button is pressed, an event is triggered with this exact ID.
 
     text :
-        Text to display on the button.
+        Text to display on the button. Plain strings are shown as text;
+        pass ``markupsafe.Markup`` or a ``dominate`` tag for HTML.
 
     style :
         Optional CSS styling for the button.
@@ -1755,7 +2065,7 @@ class Button(BaseButton):
     def __init__(
         self,
         id_: str,
-        text: Union[str, dom_tag],
+        text: Union[str, Markup, dom_tag],
         style: str = "",
         is_response_button=False,
         start_disabled=False,
@@ -1834,9 +2144,20 @@ class ModularPage(Page):
         :class:`~psynet.modular_page.Control`
         objects instead.
 
+    page_config
+        Optional dictionary that configures the page's JavaScript, read as
+        ``psynet.pageConfig``, such as a task's timings. It is the same for
+        every trial the page shows; what changes between trials goes in
+        ``contents``. See :doc:`/code/pages/custom_front_ends`.
+
+    contents
+        Optional dictionary of what this page shows, such as a trial's
+        stimulus and parameters, read as ``psynet.page.contents``; a page
+        module's ``update`` receives it for each trial. It can change from
+        one trial to the next, which ``page_config`` can't.
+
     js_vars
-        Optional dictionary of page-scoped values exposed to JavaScript through
-        ``psynet.var``.
+        Deprecated name of ``page_config``.
 
     start_trial_automatically
         If ``True`` (default), the trial starts automatically, e.g. by the playing
@@ -1886,6 +2207,8 @@ class ModularPage(Page):
         including ``js_dependencies`` and ``js_page_modules``.
     """
 
+    can_swap_in_advance = True
+
     default_layout = ["prompt", "media", "progress", "control", "chatroom", "buttons"]
 
     def __init__(
@@ -1897,6 +2220,7 @@ class ModularPage(Page):
         time_estimate: Optional[float] = None,
         media: Optional[MediaSpec] = None,
         events: Optional[dict] = None,
+        page_config: Optional[dict] = None,
         js_vars: Optional[dict] = None,
         start_trial_automatically: bool = True,
         buttons: Optional[List] = None,
@@ -1912,8 +2236,7 @@ class ModularPage(Page):
         if media is None:
             media = MediaSpec()
 
-        if js_vars is None:
-            js_vars = {}
+        page_config = _page_config_argument(page_config, js_vars)
 
         if buttons is None:
             buttons = []
@@ -1982,16 +2305,16 @@ class ModularPage(Page):
                 active_roles["chatroom"].macro if "chatroom" in active_roles else None
             ),
         }
-        js_var_sources = [
+        config_sources = [
             (
                 f"{role} {type(component).__name__}",
-                component.get_js_vars(),
+                component.get_page_config(),
             )
             for role, component in components
         ]
-        js_var_sources.extend(
+        config_sources.extend(
             [
-                ("ModularPage js_vars", js_vars),
+                ("ModularPage page_config", page_config),
                 (
                     "PsyNet internals",
                     {"modular_page_components": modular_page_components},
@@ -2011,12 +2334,28 @@ class ModularPage(Page):
             },
             media=all_media,
             events=events,
-            js_vars=_merge_js_var_sources(*js_var_sources),
+            page_config=_merge_page_config_sources(*config_sources),
             start_trial_automatically=start_trial_automatically,
             validate=validate,
             framework_owned_template=True,
             **assets,
             **kwargs,
+        )
+        self.control._check_page(self)
+
+    def _page_config_for(self, experiment, participant):
+        return _merge_page_config_sources(
+            (
+                "the page's page_config or a component's get_page_config",
+                self.page_config,
+            ),
+            *(
+                (
+                    f"{role} {type(component).__name__}",
+                    component.get_participant_page_config(experiment, participant),
+                )
+                for role, component in self._iter_layout_components()
+            ),
         )
 
     def _iter_layout_components(self):
@@ -2128,6 +2467,50 @@ class ModularPage(Page):
         else:
             return super().validate(response, **kwargs)
 
+    def _swap_components(self):
+        return [
+            component
+            for component in (self, self.prompt, self.control, self.chatroom)
+            if component is not None
+        ]
+
+    def _may_reject_answers(self):
+        return (
+            self._validate_function is not None
+            or type(self).validate is not ModularPage.validate
+            or type(self).check_ready_for_response
+            is not ModularPage.check_ready_for_response
+            or self.control._may_reject_answers()
+        )
+
+    def _cannot_be_rendered_early_because(self):
+        reasons = {
+            "it shows a chat, whose messages may change": self.chatroom is not None,
+            "a component sets participant page configuration, which may change": any(
+                type(component).get_participant_page_config
+                is not JavaScriptContributor.get_participant_page_config
+                for _, component in self._iter_layout_components()
+            ),
+        }
+        return super()._cannot_be_rendered_early_because() or next(
+            (reason for reason, found in reasons.items() if found), None
+        )
+
+    def _reject_impossible_answer(self, answer):
+        """Delegate to the control, logging a warning when it rejects the answer."""
+        rejection = self.control._reject_impossible_answer(answer)
+        if rejection is not None:
+            logger.warning(
+                "Page %r rejected the answer %r because it is not one of the control's "
+                "choices %r. If the page or control reformats the answer, or the choices "
+                "change each time the page is built, pass restrict_to_choices=False "
+                "or keep the choices stable.",
+                self.label,
+                answer,
+                getattr(self.control, "choices", None),
+            )
+        return rejection
+
     def prepare_default_events(self):
         events = super().prepare_default_events()
         if "prompt" in self.layout:
@@ -2168,7 +2551,10 @@ class ModularPage(Page):
         if not self.buttons:
             return ""
 
-        logic = ['<div class="psynet-actions">']
+        logic = [
+            '<div class="psynet-actions{% if back_button %} psynet-actions-with-back{% endif %}">',
+            '{% if back_button %}{{ psynet_controls.back_button(back_button == "disabled") }}{% endif %}',
+        ]
         for i, button in enumerate(self.buttons):
             logic.append(f"{{% set button_params = buttons[{i}] %}}")
             logic.append(button.render())
@@ -2208,6 +2594,15 @@ class ModularPage(Page):
             ]
         )
 
+    @property
+    def prefetch_urls(self):
+        urls = super().prefetch_urls
+        for part in (self.prompt, self.control):
+            for media_type, extra in part.prefetch_urls.items():
+                known = urls.setdefault(media_type, [])
+                known.extend(url for url in extra if url not in known)
+        return urls
+
     def visualize(self, trial):
         prompt = self.prompt.visualize(trial)
         response = self.control.visualize_response(
@@ -2229,6 +2624,12 @@ class ModularPage(Page):
                 (tags.h3("Response"),)
                 tags.div(raw(response), id="response-visualization", style=div_style)
         return div.render()
+
+    def check_ready_for_response(self, experiment, participant):
+        return self.control.check_ready_for_response(experiment, participant)
+
+    def ends_by(self, experiment, participant):
+        return self.control.ends_by(experiment, participant)
 
     def format_answer(self, raw_answer, **kwargs):
         """
@@ -2254,6 +2655,11 @@ class ModularPage(Page):
         self.prompt.pre_render()
         self.control.pre_render()
 
+    def render(self, experiment, participant, partial_mode=False):
+        if self.chatroom is not None:
+            self.chatroom.check_enabled(experiment)
+        return super().render(experiment, participant, partial_mode=partial_mode)
+
     def get_bot_response(self, experiment, bot):
         page = self
         prompt = self.prompt
@@ -2276,6 +2682,20 @@ class AudioMeterControl(Control):
     Shows a live microphone level meter, warning when the input is too loud or too quiet.
 
     Useful for checking recording levels before recording trials. The bot response is ``None``.
+
+    Tune the meter by overriding its class attributes in a subclass, as
+    :class:`TappingAudioMeterControl` does:
+
+    * ``display_range``: dB range shown by the meter bar (``min``, ``max``).
+    * ``decay``: smoothing time constants in seconds for the bar (``display``)
+      and the loudness checks (``high``, ``low``).
+    * ``threshold``: dB levels above which input is too loud (``high``) and
+      below which it is too quiet (``low``).
+    * ``grace``: seconds the input must stay too loud (``high``) or too quiet
+      (``low``) before the warning appears.
+    * ``warn_on_clip``: whether clipping also shows the "Too loud!" warning.
+    * ``msg_duration``: seconds each warning stays visible after the input
+      returns to range (``high``, ``low``).
 
     Parameters
     ----------
@@ -2399,17 +2819,15 @@ class AudioMeterControl(Control):
     msg_duration = {"high": 0.25, "low": 0.25}
 
     def to_json(self):
-        return Markup(
-            json.dumps(
-                {
-                    "display_range": self.display_range,
-                    "decay": self.decay,
-                    "threshold": self.threshold,
-                    "grace": self.grace,
-                    "warn_on_clip": self.warn_on_clip,
-                    "msg_duration": self.msg_duration,
-                }
-            )
+        return json.dumps(
+            {
+                "display_range": self.display_range,
+                "decay": self.decay,
+                "threshold": self.threshold,
+                "grace": self.grace,
+                "warn_on_clip": self.warn_on_clip,
+                "msg_duration": self.msg_duration,
+            }
         )
 
     def update_events(self, events):
@@ -2417,6 +2835,12 @@ class AudioMeterControl(Control):
             is_triggered_by="trialStart", delay=self.min_time
         )
         events["submitEnable"].add_trigger("audioMeterMinimalTime")
+
+    def get_js_dependencies(self):
+        """Load Bootstrap's JavaScript for the calibration tabs."""
+        if self.calibrate:
+            return ["/static/scripts/bootstrap.bundle.min.js"]
+        return []
 
     def get_bot_response(self, experiment, bot, page, prompt):
         return None
@@ -2510,6 +2934,8 @@ class SliderControl(Control):
         Arguments for the  optional additional template. Default: `None`.
     """
 
+    can_swap_in_advance = True
+
     def __init__(
         self,
         start_value: float,
@@ -2579,6 +3005,10 @@ class SliderControl(Control):
                 assert x <= max_value
             return sorted(snap_values)
 
+    def _may_reject_answers(self):
+        # validate() only checks the slider's settings.
+        return _overrides_validation(self, SliderControl)
+
     def validate(self, response, **kwargs):
         if self.max_value <= self.min_value:
             raise ValueError("`max_value` must be larger than `min_value`")
@@ -2632,7 +3062,7 @@ class SliderControl(Control):
             )
         else:
             candidates = self.snap_values
-        return random.sample(candidates, 1)[0]
+        return BotResponse(raw_answer=float(random.choice(candidates)))
 
 
 EXTENSIONS = {
@@ -2681,7 +3111,7 @@ class MediaSliderControl(SliderControl):
             }
 
     modality:
-        Either ``"audio"``,  ``"image"`` or ``"video"``.
+        One of ``"audio"``, ``"image"``, ``"html"`` or ``"video"``.
 
     media_locations:
         Dictionary with IDs as keys and locations on the slider as values.
@@ -2875,7 +3305,10 @@ class MediaSliderControl(SliderControl):
             else 0
         )
 
-    macro = "media_slider"
+    @property
+    def macro(self):
+        """The template macro that plays this control's media modality."""
+        return f"{self.modality}_media_slider"
 
     @property
     def metadata(self):
@@ -3534,6 +3967,18 @@ class RecordControl(Control):
     """
 
     file_extension = None
+    # Asynchronous upload: in-place LocalStorage experiments accept the answer
+    # first and receive its recordings afterwards (see psynet.media_upload).
+    # Legacy navigation and other storage keep uploading with the answer.
+    # Subclasses opt in by setting _async_upload and describe their recordings
+    # through recording_sources, _upload_format, _answer_metadata and
+    # _answer_reference_keys; their synchronous path is _format_sync_answer.
+    # Subclasses of an opted-in control that override format_answer or macro
+    # keep uploading with the answer (see _async_upload_enabled).
+    _async_upload = False
+    _async_upload_max_bytes = 128 * 1024 * 1024
+    _async_upload_idle_timeout = None
+    _upload_format = None
 
     def __init__(
         self,
@@ -3574,6 +4019,219 @@ class RecordControl(Control):
             events["autoSubmit"] = Event(is_triggered_by="submitEnable")
         # events["uploadEnd"] = Event(is_triggered_by=[])
 
+    @property
+    def recording_sources(self):
+        """The recording sources this control captures, e.g. ``["camera"]``."""
+        raise NotImplementedError
+
+    def _answer_metadata(self):
+        """Answer fields shared by the synchronous and asynchronous paths."""
+        raise NotImplementedError
+
+    def _answer_reference_keys(self, source):
+        """Answer fields that hold a recording's asset ID and URL."""
+        return f"{source}_id", f"{source}_url"
+
+    def _recording_local_key(self, source):
+        """Asset key of a recording; multi-source controls add the source."""
+        label = self.page.label
+        if len(self.recording_sources) > 1:
+            label += "_" + source
+        return label
+
+    def _recording_max_bytes(self):
+        """Largest recording the server accepts for one source."""
+        return self._async_upload_max_bytes
+
+    def _async_upload_enabled(self):
+        """Whether this control's answer and template support asynchronous upload.
+
+        A subclass or instance that overrides ``format_answer`` or ``macro`` may
+        read the recording bytes from the answer, so it keeps uploading with the
+        answer.
+        """
+        if "_async_upload" in self.__dict__:
+            return self._async_upload
+        if "macro" in self.__dict__:
+            return False
+        # The most specific class that sets _async_upload or overrides one of
+        # these decides; setting _async_upload alongside an override re-opts in.
+        for cls in type(self).__mro__:
+            if "_async_upload" in cls.__dict__:
+                return cls._async_upload
+            if "format_answer" in cls.__dict__ or "macro" in cls.__dict__:
+                return False
+        return False
+
+    def _uses_async_upload(self, experiment):
+        """Use independent delivery for the supported shared LocalStorage backend."""
+        from .utils import get_config
+
+        return (
+            self._async_upload_enabled()
+            and isinstance(experiment.asset_storage, LocalStorage)
+            and get_config().get("inplace_timeline_transitions")
+        )
+
+    def format_answer(self, raw_answer, **kwargs):
+        if self._uses_async_upload(kwargs["experiment"]):
+            return self._format_async_answer(**kwargs)
+        return self._format_sync_answer(raw_answer, **kwargs)
+
+    def _format_sync_answer(self, raw_answer, **kwargs):
+        """Format an answer whose recordings were uploaded with it."""
+        return super().format_answer(raw_answer, **kwargs)
+
+    def _format_async_answer(self, **kwargs):
+        """Validate the browser's size manifest; recordings arrive after acceptance."""
+        sizes = kwargs["metadata"].get("recording_uploads")
+        if not isinstance(sizes, dict) or set(sizes) != set(self.recording_sources):
+            raise ValueError(
+                "Upload sizes must identify every expected recording source."
+            )
+        if any(
+            type(size) is not int or not 0 <= size <= 2**53 - 1
+            for size in sizes.values()
+        ):
+            raise ValueError("Recording sizes must be nonnegative safe integers.")
+        if kwargs["blobs"]:
+            raise ValueError(
+                "Asynchronous recording answers must not include recording bytes."
+            )
+        unavailable = kwargs["metadata"].get("recording_upload_unavailable", {})
+        if (
+            not isinstance(unavailable, dict)
+            or not set(unavailable).issubset(sizes)
+            or any(
+                not isinstance(reason, str)
+                or reason
+                not in {
+                    "missing_recording",
+                    "size_limit",
+                    "queue_full",
+                    "transport_unavailable",
+                }
+                for reason in unavailable.values()
+            )
+        ):
+            raise ValueError("Invalid recording unavailability manifest.")
+        unavailable = dict(unavailable)
+        for source, size in sizes.items():
+            if size == 0:
+                unavailable[source] = "missing_recording"
+            elif size > self._recording_max_bytes():
+                unavailable[source] = "size_limit"
+        response = kwargs["response"]
+        response._recording_unavailable = unavailable
+        response._deferred_recording_answer = True
+        response._recording_sizes = dict(sizes)
+        summary = self._answer_metadata()
+        for source in self.recording_sources:
+            for key in self._answer_reference_keys(source):
+                summary[key] = None
+        return summary
+
+    def get_page_config(self):
+        """Provide the upload labels and size limit; the page state says
+        which sources upload asynchronously, as that depends on the
+        experiment's storage backend."""
+        return {
+            "recordingLabels": _recording_labels(),
+            "asynchronousUploadMaxBytes": self._recording_max_bytes(),
+        }
+
+    def _accept_recordings(self, response, participant, page_uuid):
+        """Install final read references and capabilities only after acceptance."""
+        from .media_upload import (
+            _IDLE_TIMEOUT,
+            _reserve_recording,
+            _resolve_unavailable,
+        )
+        from .trial.main import Trial
+        from .trial.record import Recording
+
+        sizes = response._recording_sizes
+        parent = response._recording_parent
+        summary = dict(response.answer)
+        uploads = []
+        max_bytes = self._recording_max_bytes()
+        for source in self.recording_sources:
+            asset, receipt = _reserve_recording(
+                response=response,
+                parent=parent,
+                page_uuid=page_uuid,
+                source=source,
+                local_key=self._recording_local_key(source),
+                storage=Recording.default_storage,
+                upload_size_bytes=min(sizes[source], max_bytes) or None,
+                max_bytes=max_bytes,
+                idle_timeout=self._async_upload_idle_timeout or _IDLE_TIMEOUT,
+                media_format=self._upload_format,
+            )
+            reason = response._recording_unavailable.get(source)
+            asset.upload_context = {
+                **asset.upload_context,
+                "captured_size_bytes": sizes[source],
+                "unavailable_reason": reason,
+            }
+            if reason:
+                # The browser already knows these bytes cannot be uploaded, so
+                # resolve now rather than waiting for the lease to expire.
+                _resolve_unavailable(
+                    asset, reason, parent if isinstance(parent, Trial) else None
+                )
+            id_key, url_key = self._answer_reference_keys(source)
+            summary[id_key] = asset.id
+            summary[url_key] = asset.url
+            if not reason:
+                uploads.append({**receipt, "source": source})
+        response.answer = summary
+        return uploads
+
+    def _recording_bot_response(self, experiment, files):
+        """Respond like a browser: on the asynchronous path, declare sizes now.
+
+        ``files`` maps each source to the file the bot should return. The bot
+        driver uploads each file to ``/media-upload`` after the answer is
+        accepted, so load tests exercise the same routes as participants.
+        """
+        from .bot import BotResponse
+
+        blobs = {
+            f"{source}Recording": Blob(files[source])
+            for source in self.recording_sources
+        }
+        if not self._uses_async_upload(experiment):
+            return BotResponse(raw_answer=None, blobs=blobs)
+        from .media_upload import _MEDIA_FORMATS
+
+        header_size, valid_header, format_name = _MEDIA_FORMATS[self._upload_format]
+        for source in self.recording_sources:
+            with open(files[source], "rb") as file:
+                if not valid_header(file.read(header_size)):
+                    raise ValueError(
+                        f"Bot recording {files[source]} must be a {format_name} "
+                        f"file for {type(self).__name__}."
+                    )
+        sizes = {
+            source: os.path.getsize(files[source]) for source in self.recording_sources
+        }
+        for source, size in sizes.items():
+            if size > self._recording_max_bytes():
+                logger.warning(
+                    f"Bot recording {files[source]} ({size} bytes) exceeds the "
+                    f"{self._recording_max_bytes()}-byte limit for this control, "
+                    "so its trial will fail with size_limit."
+                )
+        return BotResponse(
+            raw_answer=None,
+            blobs=blobs,
+            metadata={
+                "recording_uploads": sizes,
+                "recording_upload_unavailable": {},
+            },
+        )
+
     def get_bot_response_files(self, experiment, bot, page, prompt):
         if self.bot_response_media is None:
             self.raise_bot_response_not_provided_error()
@@ -3596,6 +4254,17 @@ class AudioRecordControl(RecordControl):
     """
     Records audio from a participant.
 
+    In-place experiments using :class:`~psynet.asset.LocalStorage` accept answers
+    before uploading the recording, as a WAV file. A missing recording fails its
+    parent trial, without recapturing. For playback on a later page, including
+    one in the same trial, use :func:`~psynet.page.wait_for_recording` and
+    provide an unavailable-media fallback. Legacy navigation, other storage
+    backends and subclasses that override ``format_answer`` or ``macro``
+    upload the recording with the answer. Uploaded recordings are limited to
+    about one and a half times ``duration`` plus 5 seconds, so a page that ends
+    recording on its own event should set ``duration`` to the longest expected
+    recording.
+
     Parameters
     ----------
 
@@ -3615,6 +4284,11 @@ class AudioRecordControl(RecordControl):
 
     macro = "audio_record"
     file_extension = ".wav"
+    _async_upload = True
+    _upload_format = "wav"
+    # recorder.js writes 16-bit PCM at the browser's sample rate, which some
+    # audio interfaces set as high as 192 kHz.
+    _max_sample_rate = 192_000
 
     def __init__(
         self,
@@ -3634,7 +4308,29 @@ class AudioRecordControl(RecordControl):
         self.num_channels = num_channels
         self.bot_response_media = bot_response_media
 
-    def format_answer(self, raw_answer, **kwargs):
+    @property
+    def recording_sources(self):
+        return ["audio"]
+
+    def _answer_reference_keys(self, source):
+        return "asset_id", "url"
+
+    def _answer_metadata(self):
+        return {
+            "origin": "AudioRecordControl",
+            "supports_record_trial": True,
+            "duration_sec": self.duration,  # TODO - base this on the actual audio file?
+        }
+
+    def _recording_max_bytes(self):
+        """Bound an uncompressed WAV of this duration, with timing headroom."""
+        seconds = 1.5 * self.duration + 5
+        wav_bytes = 44 + math.ceil(seconds * self._max_sample_rate) * 2 * max(
+            1, self.num_channels
+        )
+        return min(self._async_upload_max_bytes, wav_bytes)
+
+    def _format_sync_answer(self, raw_answer, **kwargs):
         blobs = kwargs["blobs"]
         audio = blobs["audioRecording"]
         trial = kwargs["trial"]
@@ -3665,36 +4361,38 @@ class AudioRecordControl(RecordControl):
             asset.deposit(async_=async_, delete_input=True)
 
         return {
-            "origin": "AudioRecordControl",
-            "supports_record_trial": True,
+            **self._answer_metadata(),
             "asset_id": asset.id,
             "url": asset.url,
-            "duration_sec": self.duration,  # TODO - base this on the actual audio file?
         }
 
     def visualize_response(self, answer, response, trial):
+        """Show the recording, or its outcome while it is unavailable."""
+        from .trial.record import Recording
+
         if answer is None:
             return tags.p("No audio recorded yet.").render()
-        else:
-            return tags.audio(
-                tags.source(src=answer["url"]),
-                id="visualize-audio-response",
-                controls=True,
-            ).render()
+        recording = Recording.query.filter_by(id=answer.get("asset_id")).one_or_none()
+        if recording is None or not recording.deposited:
+            status = (
+                recording.recording_summary["recording_status"]
+                if recording
+                else "unavailable"
+            )
+            return tags.p(f"Recording {status}.").render()
+        return tags.audio(
+            tags.source(src=recording.url),
+            id="visualize-audio-response",
+            controls=True,
+        ).render()
 
     def update_events(self, events):
         super().update_events(events)
         events["trialFinish"].add_trigger("recordEnd")
 
     def get_bot_response(self, experiment, bot, page, prompt):
-        from .bot import BotResponse
-
         file = self.get_bot_response_files(experiment, bot, page, prompt)
-
-        return BotResponse(
-            raw_answer=None,
-            blobs={"audioRecording": Blob(file)},
-        )
+        return self._recording_bot_response(experiment, {"audio": file})
 
     def raise_bot_response_not_provided_error(self):
         raise NotImplementedError(
@@ -3705,10 +4403,40 @@ class AudioRecordControl(RecordControl):
         )
 
 
+def _recording_labels():
+    """Translate answer capture and upload UI in the participant's language."""
+    _ = get_translator()
+    return {
+        "answer": _(
+            "Share your screen to record this answer. Continuing without recording may make this trial unsuccessful."
+        ),
+        "answer_required": _("Share your screen to record this answer."),
+        "screen": _("Share screen"),
+        "skip": _("Continue without recording"),
+        "uploading": _("Uploading your recording, please keep this page open."),
+        "capture_failed": _(
+            "Your recording could not be captured. Please make sure your browser can access your camera or screen, then reload the page."
+        ),
+        "unconfirmed": _(
+            "We could not confirm that your answer was received. Please check your connection and press Next again."
+        ),
+    }
+
+
 class VideoRecordControl(RecordControl):
     """
     Records a video either by using the camera or by capturing from the screen. Output format
     for both screen and camera recording is ``.webm``.
+
+    In-place experiments using :class:`~psynet.asset.LocalStorage` accept answers
+    before uploading video, for bots too. A missing recording fails its parent
+    trial, without recapturing: immediately if the browser reports it unavailable,
+    otherwise once the participant's browser stops renewing the upload (for
+    example, because it was closed). For playback on a later page, including
+    one in the same trial, use :func:`~psynet.page.wait_for_recording` and
+    provide an unavailable-media fallback.
+    Legacy navigation and other storage backends upload the recording with the
+    answer.
 
     Parameters
     ----------
@@ -3744,6 +4472,8 @@ class VideoRecordControl(RecordControl):
 
     macro = "video_record"
     file_extension = ".webm"
+    _async_upload = True
+    _upload_format = "webm"
 
     def __init__(
         self,
@@ -3784,7 +4514,7 @@ class VideoRecordControl(RecordControl):
             self.recording_source
         ]
 
-    def format_answer(self, raw_answer, **kwargs):
+    def _format_sync_answer(self, raw_answer, **kwargs):
         blobs = kwargs["blobs"]
         trial = kwargs["trial"]
         participant = kwargs["participant"]
@@ -3798,10 +4528,17 @@ class VideoRecordControl(RecordControl):
 
         for source in self.recording_sources:
             blob_id = source + "Recording"
-            blob = blobs[blob_id]
+            blob = blobs.get(blob_id)
+            if blob is None:
+                raise ValueError(f"No {source} recording was received.")
 
             with tempfile.NamedTemporaryFile(delete=False) as tmp_file:
                 blob.save(tmp_file.name)
+                # A failed capture uploads an empty file; never store it as
+                # if it were a valid recording.
+                if os.path.getsize(tmp_file.name) == 0:
+                    os.unlink(tmp_file.name)
+                    raise ValueError(f"The {source} recording is empty.")
 
                 from .trial.record import Recording
 
@@ -3830,57 +4567,57 @@ class VideoRecordControl(RecordControl):
                 summary[source + "_id"] = asset.id
                 summary[source + "_url"] = asset.url
 
-        summary.update(
-            {
-                "duration_sec": self.duration,
-                "origin": "VideoRecordControl",
-                "supports_record_trial": True,
-                "recording_source": self.recording_source,
-                "record_audio": self.record_audio,
-                "mirrored": self.mirrored,
-            }
-        )
-
+        summary.update(self._answer_metadata())
         return summary
 
+    def _answer_metadata(self):
+        """Keep the answer shape common to synchronous and deferred uploads."""
+        return {
+            "duration_sec": self.duration,
+            "origin": "VideoRecordControl",
+            "supports_record_trial": True,
+            "recording_source": self.recording_source,
+            "record_audio": self.record_audio,
+            "mirrored": self.mirrored,
+        }
+
     def visualize_response(self, answer, response, trial):
+        """Show available clips and explicit outcomes instead of broken players."""
+        from .trial.record import Recording
+
         if answer is None:
             return tags.p("No video recorded yet.").render()
-        else:
-            html = tags.div()
-            if answer["camera_url"]:
-                html += tags.h5("Camera recording")
+        html = tags.div()
+        for source in ("camera", "screen"):
+            if f"{source}_id" not in answer:
+                continue
+            html += tags.h5(f"{source.capitalize()} recording")
+            recording = Recording.query.filter_by(
+                id=answer[f"{source}_id"]
+            ).one_or_none()
+            if recording is None or not recording.deposited:
+                status = (
+                    recording.recording_summary["recording_status"]
+                    if recording
+                    else "unavailable"
+                )
+                html += tags.p(f"Recording {status}.")
+            else:
                 html += tags.video(
-                    tags.source(src=answer["camera_url"]),
-                    id="visualize-camera-video-response",
+                    tags.source(src=recording.url),
+                    id=f"visualize-{source}-video-response",
                     controls=True,
                     style="max-width: 640px;",
                 )
-            if answer["screen_url"]:
-                html += tags.h5("Screen recording")
-                html += tags.video(
-                    tags.source(src=answer["screen_url"]),
-                    id="visualize-screen-video-response",
-                    controls=True,
-                    style="max-width: 640px;",
-                )
-            return html.render()
+        return html.render()
 
     def update_events(self, events):
         super().update_events(events)
         events["trialFinish"].add_trigger("recordEnd")
 
     def get_bot_response(self, experiment, bot, page, prompt):
-        from .bot import BotResponse
-
         files = self.get_bot_response_files(experiment, bot, page, prompt)
-
-        return BotResponse(
-            raw_answer=None,
-            blobs={
-                f"{key}Recording": Blob(files[key]) for key in self.recording_sources
-            },
-        )
+        return self._recording_bot_response(experiment, files)
 
     def get_bot_response_files(self, experiment, bot, page, prompt):
         files = super().get_bot_response_files(experiment, bot, page, prompt)
@@ -4004,7 +4741,7 @@ class FrameSliderControl(Control):
         )
 
     def get_bot_response(self, experiment, bot, page, prompt):
-        return random.uniform(0, 1)
+        return BotResponse(raw_answer=random.uniform(0, 1))
 
 
 class SurveyJSControl(Control):
@@ -4079,6 +4816,12 @@ class SurveyJSControl(Control):
         if raw_answer is None:
             return None
         return json.loads(raw_answer)
+
+    def get_js_dependencies(self):
+        """Load the SurveyJS library only on pages that contain a survey."""
+        return super().get_js_dependencies() + [
+            "/static/scripts/survey-jquery/survey.jquery.min.js"
+        ]
 
     def get_css(self):
         css = super().get_css()
@@ -4193,6 +4936,8 @@ class MultiRatingControl(SurveyJSControl):
         Whether to show question titles (default: True).
     """
 
+    can_swap_in_advance = True
+
     def __init__(
         self,
         *scales: "RatingScale",
@@ -4215,10 +4960,12 @@ class MultiRatingControl(SurveyJSControl):
         )
 
     def get_bot_response(self, experiment, bot, page, prompt):
-        return {
+        """Answer each scale, as the SurveyJS results text that the browser submits."""
+        results = {
             scale.name: scale.get_bot_response(experiment, bot, page, prompt)
             for scale in self.scales
         }
+        return BotResponse(raw_answer=json.dumps(_as_browser_json(results)))
 
     def format_answer(self, raw_answer, **kwargs):
         answer = super().format_answer(raw_answer, **kwargs)
@@ -4265,6 +5012,8 @@ class RatingControl(MultiRatingControl):
     bot_response :
         An optional argument that can be used to specify a response delivered by automatic bots to this page.
     """
+
+    can_swap_in_advance = True
 
     def __init__(
         self,
@@ -4414,7 +5163,7 @@ class RatingScale:
         return design
 
     def get_bot_response(self, experiment, bot, page, prompt):
-        possible_responses = self.values
+        possible_responses = list(self.values)
         if not self.required:
             possible_responses.append(None)
         return random.choice(possible_responses)
@@ -4441,6 +5190,8 @@ class MusicNotationPrompt(Prompt):
         Alignment instructions for this text.
     """
 
+    can_swap_in_advance = True
+
     def __init__(
         self,
         content: str,
@@ -4459,10 +5210,6 @@ class MusicNotationPrompt(Prompt):
     def get_js_page_modules(self):
         """Activate score rendering for each hosting page."""
         return [package_static_url("psynet", "scripts/music-notation-prompt.js")]
-
-    def get_js_vars(self):
-        """Provide the ABC notation consumed by the page module."""
-        return {"music_notation_prompt": {"content": self.content}}
 
     def update_events(self, events):
         super().update_events(events)

@@ -1,19 +1,30 @@
+import collections
 import datetime
+import difflib
 import functools
 import hashlib
 import importlib
+import itertools
 import json
+import logging
 import os
 import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import zipfile
-from contextlib import contextmanager, nullcontext
+from contextlib import (
+    ExitStack,
+    contextmanager,
+    nullcontext,
+    suppress,
+)
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -26,9 +37,12 @@ import psycopg2
 from dallinger import db
 from dallinger.command_line.docker_ssh import (
     CONFIGURED_HOSTS,
+    option_ingress,
     option_server,
     remote_postgres,
+    resolve_server_option,
 )
+from dallinger.command_line.utils import check_valid_subdomain
 from dallinger.command_line.utils import verify_id as dallinger_verify_id
 from dallinger.config import experiment_available, get_config
 from dallinger.deployment_plan import DeploymentPolicyError
@@ -44,6 +58,9 @@ from psynet.runtime_init import ensure_runtime
 from psynet.version import (
     check_core_dependency_versions_match_requirements,
     check_installed_dallinger_version_is_recommended,
+    is_release_version_specifier,
+    specified_version,
+    spinner,
 )
 
 from . import deployment_info
@@ -71,7 +88,6 @@ from .experiment_scaffold import (
     _remove_obsolete_generated_docker_scripts,
     _remove_obsolete_generated_dockerignore,
     _without_deployment_policy_review,
-    dockertag_contents,
     ensure_deployment_policy,
     get_psynet_requirement,
     is_unambiguous_psynet_requirement,
@@ -95,9 +111,16 @@ from .lucid import get_lucid_service
 from .recruiters import BaseLucidRecruiter, GenericRecruiter, HotAirRecruiter
 from .redis import redis_vars
 from .serialize import serialize, unserialize
+from .server_logs import (
+    INGRESS_CLASSIC,
+    compose_ingress,
+    logs_command,
+    server_dns_host,
+    server_ingress,
+    where_to_read_logs,
+)
 from .utils import (
     format_bytes,
-    get_args,
     get_experiment_url,
     get_logger,
     get_package_name,
@@ -106,6 +129,7 @@ from .utils import (
     is_in_repo_experiment,
     list_experiment_dirs,
     list_isolated_tests,
+    load_runtime_server_config,
     make_parents,
     pretty_format_seconds,
     require_exp_directory,
@@ -117,12 +141,31 @@ ensure_runtime()
 
 logger = get_logger()
 
-try:
-    from dallinger.command_line.docker_ssh import option_ingress
-except ImportError:  # pragma: no cover - older Dallinger without Cloudflare ingress
 
-    def option_ingress(func):
-        return func
+_LOCAL_PSYNET_WHEEL_PATTERN = "psynet-*.whl"
+_LOCAL_IMAGE_PINS = "local-image-pins.txt"
+
+
+def _use_local_psynet_option(func):
+    return click.option(
+        "--use-local-psynet",
+        is_flag=True,
+        default=False,
+        help=(
+            "Build the editable PsyNet checkout into the experiment image instead "
+            "of installing the PsyNet version in requirements.txt."
+        ),
+    )(func)
+
+
+_option_no_consent = click.option(
+    "--no-consent",
+    is_flag=True,
+    help=(
+        "Skip the check that the timeline has a consent page, for example when "
+        "debugging a demo. psynet deploy still requires one."
+    ),
+)
 
 
 def _use_local_dallinger_option(func):
@@ -131,22 +174,153 @@ def _use_local_dallinger_option(func):
         is_flag=True,
         default=False,
         help=(
-            "Bake the locally imported Dallinger source into the experiment "
-            "image instead of the Git pin. Required for canary deploys of "
-            "unreleased docker-ssh features."
+            "Build the locally imported Dallinger source into the experiment "
+            "image instead of installing the Dallinger version pinned in "
+            "requirements.txt or constraints.txt."
         ),
     )(func)
 
 
 def verify_id(ctx, param, app):
-    # Dallinger's docker-ssh deploy allows --app to be omitted, in which case
-    # it auto-generates a random app name (e.g., dlgr-a1b2c3d4) and uses the
-    # single-app-per-server deployment route.
-    # dallinger_verify_id will raise an error if app is None, however.
-    # We therefore bypass the validation in this case.
+    # Some commands allow --app to be omitted; debug heroku, for example, then
+    # lets Dallinger pick a random app name. dallinger_verify_id would reject
+    # None, so we bypass it in this case.
     if app is None:
         return
     return dallinger_verify_id(ctx, param, app)
+
+
+_FALLBACK_APP_NAME = "experiment"
+_MAX_APP_NAME_LENGTH = 63
+
+
+def _check_app_name(name):
+    """Check a new SSH app name like ``--app``, and that it is one DNS label.
+
+    Raises
+    ------
+    click.BadParameter
+        If ``name`` can't be used.
+    """
+    dallinger_verify_id(None, None, name)
+    if len(name) > _MAX_APP_NAME_LENGTH or name.startswith("-") or name.endswith("-"):
+        raise click.BadParameter(
+            f"The app name must be at most {_MAX_APP_NAME_LENGTH} characters "
+            "and can't start or end with a hyphen."
+        )
+    return name
+
+
+def _verify_ssh_app(ctx, param, app):
+    """Check an SSH launch's ``--app``; ``None`` is named later."""
+    return None if app is None else _check_app_name(app)
+
+
+def _is_valid_app_name(name):
+    """Return whether ``name`` passes :func:`_check_app_name`."""
+    try:
+        _check_app_name(name)
+    except click.BadParameter:
+        return False
+    return True
+
+
+def _directory_app_name(directory_name):
+    """Return ``directory_name`` made into a valid app name, or ``None``.
+
+    The name is lowercased, runs of other characters become one hyphen,
+    leading and trailing hyphens are dropped, and it is shortened to one
+    DNS label.
+    """
+    name = re.sub(r"[^a-z0-9]+", "-", directory_name.lower()).strip("-")
+    name = name[:_MAX_APP_NAME_LENGTH].rstrip("-")
+    return name if _is_valid_app_name(name) else None
+
+
+def _suggest_app_name(directory_name, taken=()):
+    """Turn a directory name into a valid app name that isn't in ``taken``.
+
+    Parameters
+    ----------
+    directory_name : str
+        Name of the experiment directory.
+    taken : collection of str
+        App names already in use; the suggestion gets a ``-2``, ``-3``, ...
+        suffix to avoid them.
+
+    Returns
+    -------
+    str
+        A lowercase name of letters, digits and single hyphens, at most one
+        DNS label long. ``experiment`` replaces names with nothing usable.
+    """
+    base = _directory_app_name(directory_name) or _FALLBACK_APP_NAME
+    for number in itertools.count(1):
+        suffix = f"-{number}" if number > 1 else ""
+        name = base[: _MAX_APP_NAME_LENGTH - len(suffix)].rstrip("-") + suffix
+        if name not in taken:
+            return name
+
+
+def _default_ssh_app_name(server):
+    """Choose the app name for an SSH launch that was given no ``--app``.
+
+    The name comes from the experiment directory, avoiding apps already on
+    ``server``. An interactive user can accept it or type another;
+    otherwise it is announced. Without a name, Dallinger would invent a
+    random one and serve the app on the server's bare domain.
+
+    Parameters
+    ----------
+    server : str
+        SSH server name, already connected to.
+
+    Returns
+    -------
+    str
+        The app name to launch.
+    """
+    from dallinger.command_line.docker_ssh import get_apps
+
+    taken = {entry.name for entry in get_apps(server)}
+    directory = Path.cwd().name
+    suggestion = _suggest_app_name(directory, taken)
+    if not _stdin_is_interactive():
+        reason = (
+            "from the directory name"
+            if _directory_app_name(directory)
+            else "the directory name isn't a valid app name"
+        )
+        click.echo(
+            f"Using app name {suggestion} ({reason}; pass --app to choose another)."
+        )
+        return suggestion
+
+    def check(name):
+        name = _check_app_name(name.strip())
+        if name in taken:
+            raise click.BadParameter(
+                f"An app named {name} already exists on {server}. Type another "
+                f"name, rerun with --app {name} --update to update that app and "
+                f"keep its data, or delete it first with "
+                f"psynet destroy ssh --app {name}."
+            )
+        return name
+
+    return click.prompt(
+        "App name (used in its web address)", default=suggestion, value_proc=check
+    )
+
+
+def _verify_existing_ssh_app(ctx, param, app):
+    """Check the name of an app already on an SSH server.
+
+    Unlike :func:`verify_id`, this accepts names such as ``dlgr-d8f9f2c4``,
+    which Dallinger gives to apps deployed without ``--app``.
+    """
+    if app is not None:
+        check_valid_subdomain("app", app)
+    return app
 
 
 def _suppress_dallinger_header():
@@ -156,21 +330,18 @@ def _suppress_dallinger_header():
     dallinger.command_line.header = ""
     dallinger.command_line.utils.header = ""
 
-    # We need to use importlib here to avoid confusion with the command group of the same name
-    develop_module = importlib.import_module("dallinger.command_line.develop")
-    develop_module.header = ""
-
 
 _suppress_dallinger_header()
 
 
 def log(msg, chevrons=True, verbose=True, **kw):
-    """Log a message to stdout."""
+    """Print a message to stdout, as one plain line.
+
+    ``chevrons`` is ignored; messages used to start with a blank line and
+    ``❯❯``. Nothing is printed unless ``verbose``.
+    """
     if verbose:
-        if chevrons:
-            click.echo("\n❯❯ " + msg, **kw)
-        else:
-            click.echo(msg, **kw)
+        click.echo(msg, **kw)
 
 
 def _append_deployment_event_if_in_experiment(event, local_id=None, **details):
@@ -197,10 +368,6 @@ def clean_sys_modules():
     to_clear = [k for k in sys.modules if k.startswith("dallinger_experiment")]
     for key in to_clear:
         del sys.modules[key]
-
-
-def update_docker_tag():
-    Path("Dockertag").write_text(dockertag_contents())
 
 
 @click.group()
@@ -235,6 +402,9 @@ def reset_console():
     # The 'read' command is a UNIX command that takes an arbitrary input from the user.
     import subprocess
 
+    # Without a terminal there is nothing to repair, and stty would complain.
+    if sys.stdin is None or not sys.stdin.isatty():
+        return
     try:
         # It seems that the timeout must be at least 1.0 s for this to work reliably
         subprocess.call("read NULL", timeout=1.0, shell=True)
@@ -364,7 +534,6 @@ def _prepare_unlocked(archive=None):
     experiment.pre_deploy(redeploying_from_archive=archive is not None)
     db.session.flush()
     clean_sys_modules()
-    update_docker_tag()
 
     db.session.commit()
 
@@ -374,7 +543,21 @@ def _prepare_unlocked(archive=None):
 #########
 
 
-def _experiment_variables(connection, echo=False):
+def _no_experiment_message(location, app):
+    """Explain that the experiment table is empty, depending on where the database is."""
+    if location == "local":
+        return (
+            "The local database has no experiment yet. Start one with "
+            "'psynet debug local' and wait for 'Experiment launch complete!' "
+            "before exporting."
+        )
+    return (
+        f"The database of app '{app}' has no experiment yet; "
+        "it may not have finished launching."
+    )
+
+
+def _experiment_variables(connection, echo=False, location="local", app=None):
     cursor = None
     try:
         cursor = connection.cursor()
@@ -382,9 +565,7 @@ def _experiment_variables(connection, echo=False):
         records = cursor.fetchall()
 
         if len(records) == 0:
-            raise RuntimeError(
-                "No rows found in the `experiment` table, maybe the experiment isn't launched yet?"
-            )
+            raise click.ClickException(_no_experiment_message(location, app))
 
         assert len(records) == 1
 
@@ -393,9 +574,10 @@ def _experiment_variables(connection, echo=False):
             click.echo(serialize(_vars, indent=4))
         return _vars
     except psycopg2.errors.UndefinedTable:
-        click.echo(
-            "Could not find the table `experiment` on the remote database. This could mean that the experiment isn't "
-            "launched yet, or it could mean that the experiment is using an incompatible version of PsyNet."
+        raise click.ClickException(
+            "Could not find the table `experiment` on the experiment database. "
+            "This could mean that the experiment isn't launched yet, or it could "
+            "mean that the experiment is using an incompatible version of PsyNet."
         )
     finally:
         if cursor is not None:
@@ -406,11 +588,13 @@ def _experiment_variables(connection, echo=False):
 
 
 def _validate_location(ctx, param, value):
+    """Click callback that accepts only the supported database locations."""
     allowed = ["local", "heroku", "ssh"]
     if value not in allowed:
         raise click.UsageError(
             f"Invalid location {value}; location must be one of: {', '.join(allowed)}"
         )
+    return value
 
 
 @psynet.command("experiment-variables")
@@ -420,13 +604,19 @@ def _validate_location(ctx, param, value):
     default=None,
     help="Name of the experiment app (required for non-local deployments)",
 )
-@option_server
+@click.option(
+    "--server",
+    default=None,
+    help="Name of the remote server (for the ssh location)",
+)
 def experiment_variables(location, app, server):
     """
     Show the variables of the experiment.
     """
+    # Not Dallinger's shared --server option, which insists on a configured
+    # server even for local experiments; db_connection resolves it for ssh.
     with db_connection(location, app, server) as connection:
-        return _experiment_variables(connection, echo=True)
+        return _experiment_variables(connection, echo=True, location=location, app=app)
 
 
 def _read_experiment_variables(location, app=None, server=None):
@@ -436,7 +626,7 @@ def _read_experiment_variables(location, app=None, server=None):
     so callers should avoid it unless they really need the variables.
     """
     with db_connection(location, app, server) as connection:
-        return _experiment_variables(connection)
+        return _experiment_variables(connection, location=location, app=app)
 
 
 @contextmanager
@@ -444,32 +634,62 @@ def db_connection(location, app=None, server=None):
     """
     Get a database connection.
     """
+    if location == "ssh":
+        if app is None:
+            raise click.UsageError("Missing parameter: --app")
+        # Resolved here so that the error message can name the server;
+        # get_db_uri then only normalizes the name, without prompting again.
+        server = resolve_server_option(
+            click.get_current_context(silent=True), None, server
+        )
+    connection = None
     try:
-        connection = None
         with get_db_uri(location, app, server) as db_uri:
-            if "postgresql://" in db_uri or "postgres://" in db_uri:
-                connection = psycopg2.connect(dsn=db_uri)
-            else:
-                connection = psycopg2.connect(database=db_uri, user="dallinger")
+            try:
+                if "postgresql://" in db_uri or "postgres://" in db_uri:
+                    connection = psycopg2.connect(dsn=db_uri)
+                else:
+                    connection = psycopg2.connect(database=db_uri, user="dallinger")
+            except psycopg2.OperationalError as err:
+                if any(
+                    text in str(err)
+                    for text in ("Connection refused", "Is the server running")
+                ):
+                    raise click.ClickException(
+                        _connection_refused_message(location, db_uri, app, server)
+                    ) from err
+                raise
             yield connection
-    except psycopg2.OperationalError as err:
-        if "Connection refused" in str(err):
-            raise ConnectionError(
-                f"Couldn't connect to the experiment database. Are you sure the app name ({app}) is correct? "
-                "You can list all valid apps using the following command:\n\tpsynet apps ssh"
-            )
-        else:
-            raise
     finally:
         if connection:
             connection.close()
 
 
-def prompt_for_ssh_server():
-    click.echo(
-        "Choose one of the configured servers (add one with `dallinger docker-ssh servers add`):"
+def _connection_refused_message(location, db_uri, app, server):
+    """Explain a refused database connection without revealing credentials."""
+    from .services import _host_port_from_url
+
+    if location == "local":
+        try:
+            host, port = _host_port_from_url(
+                db_uri, schemes={"postgres", "postgresql"}, default_port=5432
+            )
+            address = f" at {host}:{port}"
+        except ValueError:
+            address = ""
+        return (
+            f"Couldn't connect to the local PostgreSQL database{address}. "
+            "Check that it is running with:\n  psynet services check"
+        )
+    if location == "ssh":
+        return (
+            f"Couldn't connect to the database of app '{app}' on {server}. "
+            f"List the apps on that server with:\n  psynet apps ssh --server {server}"
+        )
+    return (
+        f"Couldn't connect to the database of Heroku app '{app}'. "
+        "Check the app name with 'heroku apps'."
     )
-    return click.Choice(CONFIGURED_HOSTS.keys())
 
 
 @contextmanager
@@ -484,8 +704,9 @@ def get_db_uri(location, app=None, server=None):
         case "ssh":
             if app is None:
                 raise click.UsageError("Missing parameter: --app")
-            if server is None:
-                server = prompt_for_ssh_server()
+            server = resolve_server_option(
+                click.get_current_context(silent=True), None, server
+            )
             server_info = CONFIGURED_HOSTS[server]
             with remote_postgres(server_info, app) as db_uri:
                 yield db_uri
@@ -540,34 +761,26 @@ def sandbox(*args, **kwargs):
     )
 
 
+def _ticking_game_warning(mode):
+    """The warning ``psynet debug local`` and ``psynet deploy local`` give when
+    they run the development server for an experiment with a live game that
+    ticks, or ``None``. ``mode`` is the deployment's mode, ``"debug"`` or
+    ``"live"``."""
+    from .experiment import import_local_experiment
+
+    games = import_local_experiment()["class"].realtime_games
+    if not any(game.tick_rate for game in games):
+        return None
+    command = "psynet debug local" if mode == "debug" else "psynet deploy local"
+    return (
+        "This experiment has a live game with ticks. The development server "
+        "sometimes delivers the game's views late, in bursts, so other players' "
+        f"movement stalls or jumps. Run {command} --legacy instead, which uses "
+        "gunicorn, like a deployed experiment."
+    )
+
+
 def _run_local(
-    ctx,
-    docker,
-    archive,
-    legacy,
-    no_browsers,
-    mode,
-    context_group,
-    local_id=None,
-    resumed_from=None,
-    services_ready=False,
-):
-    with local_database_lock(Path.cwd(), local_id):
-        return _run_local_unlocked(
-            ctx,
-            docker,
-            archive,
-            legacy,
-            no_browsers,
-            mode,
-            context_group,
-            local_id,
-            resumed_from,
-            services_ready,
-        )
-
-
-def _run_local_unlocked(
     ctx,
     docker,
     archive,
@@ -592,33 +805,200 @@ def _run_local_unlocked(
             "It is not possible to select both --legacy and --docker modes simultaneously."
         )
 
-    _pre_launch(
-        ctx,
-        mode=mode,
-        archive=archive,
-        local_=True,
-        docker=docker,
-        app=None,
-        local_id=local_id,
-        resumed_from=resumed_from,
-        services_ready=services_ready,
-    )
-    _cleanup_before_debug()
+    # The refusal comes first: it never waits, and it says how to run both servers.
+    with (
+        _refuse_if_local_server_running(docker=docker),
+        local_database_lock(Path.cwd(), local_id),
+    ):
+        _pre_launch(
+            ctx,
+            mode=mode,
+            archive=archive,
+            local_=True,
+            docker=docker,
+            app=None,
+            local_id=local_id,
+            resumed_from=resumed_from,
+            services_ready=services_ready,
+        )
+        _cleanup_before_debug()
+
+        try:
+            # Note: PsyNet bypasses Dallinger's deploy-from-archive system and uses its own, so we set archive=None.
+            if legacy:
+                # Warning: _debug_legacy can fail if the experiment directory is imported before _debug_legacy is called.
+                # We therefore need to avoid accessing config variables, calling import_local_experiment, etc.
+                # This problem manifests specifically when the experiment contains custom tables.
+                _debug_legacy(ctx, archive=None, no_browsers=no_browsers)
+            elif docker:
+                _debug_docker(ctx, archive=None, no_browsers=no_browsers)
+            else:
+                _debug_auto_reload(archive=None, no_browsers=no_browsers)
+        finally:
+            kill_psynet_worker_processes()
+            _cleanup_exp_directory()
+
+
+_SEVERAL_EXPERIMENTS_DOCS_PAGE = "code/project/running_and_debugging"
+
+
+@contextmanager
+def _refuse_if_local_server_running(docker=False):
+    """Refuse to start while another local server uses this port, database or directory.
+
+    Starting resets the database, Redis and development folder and stops
+    worker processes, so it must fail before any of that happens. Lock files,
+    shared by all users and held for the whole run, catch a server that
+    hasn't bound its port yet, and a test session or ``--isolated`` debug
+    server that has claimed the port; the connection test catches other
+    programs on the port. The experiment directory's lock
+    (:func:`psynet.testing.locks.experiment_directory_lock`), held as a
+    server, refuses a test session or another server, such as an
+    ``--isolated`` one, in the same directory, because both replace its
+    generated files.
+    Leftover workers that use this database, for example from a server that
+    was killed, are stopped first, as starting would stop them anyway. Test
+    sessions skip the checks: their environment is their own.
+
+    Parameters
+    ----------
+    docker : bool
+        Whether the server runs in Docker, which always publishes port 5000.
+
+    Raises
+    ------
+    click.ClickException
+        If the port or the database is in use, ``psynet debug`` serves this
+        directory, or a lock file can't be opened.
+    """
+    from .isolated_environment import READY_ENV_VAR
+
+    if os.environ.get(READY_ENV_VAR):
+        yield
+        return
 
     try:
-        # Note: PsyNet bypasses Dallinger's deploy-from-archive system and uses its own, so we set archive=None.
-        if legacy:
-            # Warning: _debug_legacy can fail if the experiment directory is imported before _debug_legacy is called.
-            # We therefore need to avoid accessing config variables, calling import_local_experiment, etc.
-            # This problem manifests specifically when the experiment contains custom tables.
-            _debug_legacy(ctx, archive=None, no_browsers=no_browsers)
-        elif docker:
-            _debug_docker(ctx, archive=None, no_browsers=no_browsers)
-        else:
-            _debug_auto_reload(ctx, archive=None, no_browsers=no_browsers)
-    finally:
-        kill_psynet_worker_processes()
-        _cleanup_exp_directory()
+        port = 5000 if docker else _local_base_port()
+    except ValueError as e:
+        raise click.ClickException(str(e)) from e
+    from .isolated_environment import lock_path, port_lock_path
+
+    with ExitStack() as stack:
+        path = lock_path(f"psynet-debug-{port}")
+        port_lock = _hold_run_lock(stack, path)
+        if port_lock is None:
+            raise click.ClickException(
+                f"Another local PsyNet server{_lock_owner(path)} is using port "
+                f"{port}. Stop it with Ctrl+C in its terminal. "
+                f"{_several_experiments_advice()}"
+            )
+        if _hold_run_lock(stack, port_lock_path(port)) is None:
+            raise click.ClickException(
+                f"A PsyNet test session or isolated debug server is using port "
+                f"{port}. Wait for it to finish. {_several_experiments_advice()}"
+            )
+        from .testing.locks import SERVER
+
+        _hold_experiment_directory(stack, SERVER)
+        path = lock_path(f"psynet-debug-db-{_database_url_tag()}")
+        database_lock = _hold_run_lock(stack, path)
+        if database_lock is None:
+            database = _url_without_password(_current_database_url())
+            raise click.ClickException(
+                f"Another local PsyNet server{_lock_owner(path)} is using the "
+                f"database {database}, so starting here would wipe its data. "
+                f"Stop it with Ctrl+C in its terminal. {_several_experiments_advice()}"
+            )
+        stopped_leftovers = False
+        if _port_in_use(port) and list_psynet_worker_processes():
+            kill_psynet_worker_processes()
+            stopped_leftovers = True
+            deadline = time.monotonic() + 5
+            while _port_in_use(port) and time.monotonic() < deadline:
+                time.sleep(0.2)
+        if _port_in_use(port):
+            raise click.ClickException(_port_in_use_message(port, stopped_leftovers))
+        yield
+
+
+def _hold_run_lock(stack, path):
+    """Lock the file at ``path`` until ``stack`` closes and record this PID in it.
+
+    Returns
+    -------
+    file or None
+        The open lock file, or None if another process holds the lock.
+    """
+    from .isolated_environment import try_lock
+
+    try:
+        lock = try_lock(path)
+    except OSError as e:
+        raise click.ClickException(
+            f"Could not open the lock file {path} ({e}). Remove it if no local "
+            "PsyNet server is running."
+        ) from e
+    if lock is None:
+        return None
+    if lock.writable():
+        lock.truncate(0)
+        lock.write(str(os.getpid()))
+        lock.flush()
+    return stack.enter_context(lock)
+
+
+def _lock_owner(path):
+    """Return " (PID n)" for the process that holds the lock at ``path``, or ""."""
+    try:
+        with open(path) as f:
+            pid = f.read().strip()
+    except OSError:
+        pid = ""
+    return f" (PID {pid})" if pid else ""
+
+
+def _port_in_use(port):
+    """Return whether a server accepts connections on ``port`` on this computer."""
+    for host in ("127.0.0.1", "::1"):
+        try:
+            with socket.create_connection((host, port), timeout=1):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _several_experiments_advice(stopped_leftovers=False):
+    from psynet.local_docs import published_docs_url
+
+    docs_url = (
+        f"{published_docs_url(__version__)}{_SEVERAL_EXPERIMENTS_DOCS_PAGE}.html"
+        "#running-several-local-experiments"
+    )
+    return (
+        "To debug alongside it, use psynet debug local --isolated, which gives "
+        "this server a temporary database, Redis and port. Otherwise, to run "
+        "both at once, give this terminal its own port (base_port), database (DATABASE_URL), Redis "
+        "server (REDIS_URL) and development folder (dallinger_develop_directory) "
+        "as described in "
+        f'"Run several experiments at once": {docs_url}. Nothing was reset'
+        + ("; only leftover workers were stopped." if stopped_leftovers else ".")
+    )
+
+
+def _port_in_use_message(port, stopped_leftovers=False):
+    airplay = (
+        " On macOS, AirPlay Receiver uses port 5000: turn it off in System "
+        "Settings > General > AirDrop & Handoff."
+        if sys.platform == "darwin" and port == 5000
+        else ""
+    )
+    return (
+        f"Port {port} is already in use by another program or a leftover "
+        "process, so the local PsyNet server can't start. "
+        f"`lsof -nP -iTCP:{port} -sTCP:LISTEN` shows what is listening.{airplay} "
+        f"{_several_experiments_advice(stopped_leftovers)}"
+    )
 
 
 def _enable_sql_profile(sql_profile_options, sql_profile_dir):
@@ -874,6 +1254,34 @@ def sql_profiled_command(func):
     return wrapper
 
 
+def _debug_in_isolated_environment_if_requested(func):
+    """With ``--isolated``, re-run ``psynet debug local`` in its own database, Redis and port.
+
+    Applied outside :func:`sql_profiled_command` so that only the re-run child
+    profiles and reports.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        from .isolated_environment import READY_ENV_VAR
+
+        _handle_sigint_even_if_ignored()
+        if kwargs["isolated"] and not os.environ.get(READY_ENV_VAR):
+            if kwargs["docker"]:
+                raise click.UsageError(
+                    "--isolated does not work with --docker, which always uses port 5000."
+                )
+            from .testing.locks import SERVER
+
+            with ExitStack() as stack:
+                # Held here so that the child inherits it; see HELD_LOCK_ENV_VAR.
+                _hold_experiment_directory(stack, SERVER)
+                _rerun_in_isolated_environment("debug")
+        return func(*args, **kwargs)
+
+    return wrapper
+
+
 @debug.command("local")
 @click.option("--docker", is_flag=True, help="Docker mode.")
 @click.option("--archive", default=None, help="Optional path to an experiment archive.")
@@ -883,8 +1291,18 @@ def sql_profiled_command(func):
     help="Use gunicorn instead of Flask auto-reload (default four worker processes).",
 )
 @click.option("--no-browsers", is_flag=True, help="Skip opening browsers.")
+@click.option(
+    "--isolated",
+    is_flag=True,
+    help=(
+        "Run with a free port and a fresh database and Redis of its own, removed "
+        "when the server stops, so that it runs alongside other local servers "
+        "and tests."
+    ),
+)
 @_add_sql_profile_options
 @click.pass_context
+@_debug_in_isolated_environment_if_requested
 @sql_profiled_command
 def debug__local(
     ctx,
@@ -892,6 +1310,7 @@ def debug__local(
     archive,
     legacy,
     no_browsers,
+    isolated,
     sql_profile,
     sql_profile_options,
     sql_profile_dir,
@@ -920,32 +1339,110 @@ def run_prepare_in_subprocess():
     run_subprocess_with_live_output(prepare_cmd)
 
 
-def _prepare_after_stopping_local_workers(ctx, archive, update=False):
-    """Stop leftover local servers, then reset the local database.
+def _reset_local_data():
+    """Clear this computer's Redis and stop local servers before a local ``prepare``.
 
-    Every launch path runs ``prepare`` against this machine's Postgres, so
-    leftover ``dallinger_heroku_*`` backends and ``flask run`` servers must be
-    gone first. Chrome windows are left alone here so a remote deploy does not
-    close the author's browser. An ``--update`` prepares only the image.
+    Local launches build the experiment's starting database with ``prepare``,
+    which drops every table, so leftover ``dallinger_heroku_*`` backends and
+    ``flask run`` servers must be stopped first. Refuses, before clearing
+    anything, if one of them is still running.
     """
     if not kill_psynet_worker_processes():
         raise click.ClickException(
             _leftover_database_writer_message("resetting the database")
         )
-    if update:
-        _prepare_image_for_update()
-    else:
-        ctx.invoke(prepare, archive=archive)
+    redis_vars.clear()
+
+
+_PSYNET_CLI_CODE = "from psynet.command_line import psynet; psynet(prog_name='psynet')"
+
+
+def _prepare_in_scratch_database(archive):
+    """Run ``psynet prepare`` in a scratch database and Redis, then remove them.
+
+    Remote launches build the experiment's starting database on this computer
+    and ship it to the server as ``database_template.zip``. Building it in a
+    database and Redis of its own leaves the local ones, and any local
+    experiment using them, alone. Dallinger connected to the local database
+    when it was imported, so ``prepare`` runs in a child process; see
+    :mod:`psynet.isolated_environment`.
+
+    Parameters
+    ----------
+    archive : str or None
+        Optional path to an experiment archive, passed to ``prepare``.
+
+    Raises
+    ------
+    click.ClickException
+        If the scratch database or Redis can't be created, or ``prepare`` fails.
+    """
+    from .isolated_environment import (
+        IsolatedEnvironment,
+        IsolationError,
+        postgres_connection_limit_message,
+    )
+
+    with _exit_on_termination_signal():
+        try:
+            environment = IsolatedEnvironment.start()
+        except IsolationError as e:
+            advice = postgres_connection_limit_message(e.__cause__)
+            raise click.ClickException(
+                "Could not create a scratch database and Redis to prepare the "
+                f"launch in ({e.__cause__})." + (f" {advice}" if advice else "")
+            ) from e
+        with environment:
+            database = urlsplit(environment.env["DATABASE_URL"]).path.lstrip("/")
+            log(f"Preparing the experiment in the scratch database {database}.")
+            env = {
+                **os.environ,
+                **{key: environment.env[key] for key in ("DATABASE_URL", "REDIS_URL")},
+            }
+            command = [sys.executable, "-c", _PSYNET_CLI_CODE]
+            command += ["prepare"] + (["--archive", archive] if archive else [])
+            # On any exception, including SystemExit, run() kills and reaps prepare.
+            if subprocess.run(command, env=env).returncode != 0:
+                raise click.ClickException(
+                    "Preparing the experiment failed; see above."
+                )
+
+
+def _holding_experiment_directory(func):
+    """Hold the experiment directory's lock while a remote launch runs.
+
+    A remote launch replaces the directory's generated files and finally
+    removes ``.deploy``, so local servers and test sessions in the same
+    directory are refused while it runs, and it refuses to start beside them.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        from .testing.locks import REMOTE_LAUNCH
+
+        with ExitStack() as stack:
+            _hold_experiment_directory(stack, REMOTE_LAUNCH)
+            return func(*args, **kwargs)
+
+    return wrapper
+
+
+def _url_without_password(url):
+    """Return ``url`` with any password removed, for display."""
+    parts = urlsplit(url)
+    if parts.password is None:
+        return url
+    host = parts.netloc.rpartition("@")[2]
+    netloc = f"{parts.username}@{host}" if parts.username else host
+    return parts._replace(netloc=netloc).geturl()
 
 
 def _prepare_image_for_update():
     """Prepare the image for ``--update``; the running app keeps its database."""
     from .experiment import get_experiment
 
-    redis_vars.clear()
     get_experiment().pre_deploy(update=True)
     clean_sys_modules()
-    update_docker_tag()
 
 
 def _stop_leftover_debug_processes():
@@ -982,23 +1479,86 @@ def _cleanup_exp_directory():
             pass
 
 
+def _develop_path(config):
+    """Return Dallinger's development folder for ``config``.
+
+    Raises
+    ------
+    click.ClickException
+        If the ``dallinger_develop_directory`` setting can't be used, so the
+        problem is reported in one ``Error:`` line instead of a traceback.
+    """
+    from dallinger.utils import develop_target_path
+
+    try:
+        return Path(develop_target_path(config))
+    except ValueError as err:
+        raise click.ClickException(" ".join(str(err).split())) from err
+
+
+#: Parent of PsyNet's default development folder. Flask puts a development
+#: folder's parent on ``sys.path``, and its reloader then watches every
+#: ``.py`` file under it, so this folder should hold that folder only.
+DEFAULT_DEVELOP_PARENT = "/tmp/psynet_develop"
+
+
+def _ensure_default_develop_parent(path):
+    """Create the parent of the default development folder so any user can use it.
+
+    Like ``/tmp``, it is world-writable with the sticky bit set, so whichever
+    user runs the default debug server can create the development folder in
+    it, and users can't remove each other's folders. Otherwise the first user
+    to create it would own it with mode ``0755`` and other users couldn't
+    start a debug server.
+
+    Raises
+    ------
+    click.ClickException
+        If ``path`` isn't a directory (for example a symlink, which a
+        ``chmod`` would follow) or another user owns it without letting
+        others write to it.
+    """
+    import stat
+
+    try:
+        os.mkdir(path)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise click.ClickException(
+            f"{path} is a symlink or not a directory. Remove it, or set "
+            "dallinger_develop_directory to a folder elsewhere."
+        )
+    if info.st_uid == os.getuid():
+        os.chmod(path, 0o1777)
+    elif not os.access(path, os.W_OK | os.X_OK):
+        raise click.ClickException(
+            f"Another user owns {path} and hasn't let others write to it. "
+            f"Ask them to run 'chmod 1777 {path}', or set "
+            "dallinger_develop_directory to a folder elsewhere."
+        )
+
+
 def run_pre_auto_reload_checks():
     config = get_config()
     if not config.ready:
         config.load()
 
-    from dallinger.utils import develop_target_path
+    from .experiment_scaffold import get_editable_psynet_source
 
-    _develop_path = str(develop_target_path(config))
-    if "." in _develop_path:
-        raise ValueError(
-            f"The target path for your app's temporary development directory ({_develop_path}) "
-            "contains a period ('.'). Unfortunately Dallinger doesn't support this."
-            "You should set a revised path in your .dallingerconfig file. "
-            "We recommend: dallinger_develop_directory = /tmp/dallinger_develop"
+    develop_path = _develop_path(config)
+    if "." in str(develop_path):
+        raise click.ClickException(
+            f'The dallinger_develop_directory setting "{develop_path}" contains '
+            "a period, which Dallinger doesn't support. Set another folder in "
+            "~/.dallingerconfig, for example "
+            "dallinger_develop_directory = /tmp/psynet_develop/dallinger_develop"
         )
+    if str(develop_path.parent) == DEFAULT_DEVELOP_PARENT:
+        _ensure_default_develop_parent(DEFAULT_DEVELOP_PARENT)
 
-    if is_editable("psynet"):
+    if get_editable_psynet_source() is not None:
         root_dir = str(psynet_dir())
         root_basename = os.path.basename(root_dir)
         if root_basename == "psynet" and root_dir in os.getcwd():
@@ -1012,14 +1572,14 @@ def run_pre_auto_reload_checks():
             )
 
 
-# Dallinger ``threads`` is gunicorn worker *processes*. Last-arrival GET
+# Dallinger ``web_processes`` (formerly ``threads``) is gunicorn worker processes. Last-arrival GET
 # /timeline occupies one process while each waiting partner POSTs hold-resume.
 # A group of size *n* therefore wants *n* workers at the wake, or extra waiters
 # sit in the listen queue. Concurrent last arrivals occupy two GET workers at
 # once. Blocking SQL on a gevent worker also starves that worker's Redis listen
 # greenlet, so Playwright hold tests use *n* + 2: one spare keeps a waiter
 # subscribe off the last-arrival SQL worker, and the second spare covers the
-# overlapping GET. That is closer to deploy (``threads=auto``) than a single
+# overlapping GET. That is closer to deploy (``web_processes = auto``) than a single
 # worker. One worker saved ~1s of startup in 2022; local gunicorn does not pay
 # a Heroku dyno cost, and performance-test / Playwright duration checks need
 # overlap rather than serialized queueing. The default covers the largest
@@ -1066,7 +1626,7 @@ def _debug_legacy(ctx, archive, no_browsers):
             bot=False,
             proxy=None,
             no_browsers=no_browsers,
-            exp_config={"threads": _legacy_debug_gunicorn_threads()},
+            exp_config={"web_processes": _legacy_debug_gunicorn_threads()},
         )
     finally:
         db.session.commit()
@@ -1096,32 +1656,30 @@ def _debug_docker(ctx, archive, no_browsers):
         reset_console()
 
 
-def launch_app_without_browsers(port, **kwargs):
-    """Launch the development app without opening browsers.
+def _ready_rows(warning):
+    """Return this command's rows for Dallinger's ``Ready.`` block.
 
-    Stands in for Dallinger's ``launch_app_and_open_browser`` RQ job in
-    auto-reload ``--no-browsers`` runs. Dallinger's job discards the launch
-    response and logs into the dashboard through the browser it opens, so this
-    job prints the recruitment message and the dashboard credentials instead.
-    It must stay importable by module path because RQ workers resolve it that way.
+    They are the development server ``warning``, if there is one, since the
+    copy printed at the start has scrolled away by then, and, in an isolated
+    session, the ``export`` line that lets other terminals use the session's
+    database and Redis.
     """
-    from dallinger.command_line.develop import BASE_URL
-    from dallinger.deployment import handle_launch_data
+    from .isolated_environment import READY_ENV_VAR
 
-    launch_data = handle_launch_data(
-        BASE_URL.format(port) + "launch", error=log, delay=1.0, context="local"
-    )
-    if launch_data.get("recruitment_msg"):
-        log(launch_data["recruitment_msg"], chevrons=False)
+    rows = []
+    if warning:
+        rows.append(("Warning", warning))
+    if os.environ.get(READY_ENV_VAR):
+        rows.append(("Other terminals", _isolated_session_export_line(os.environ)))
+    return rows
 
-    config = get_config()
-    if not config.ready:
-        config.load()
-    log(f"Experiment dashboard: {BASE_URL.format(port)}dashboard")
-    log(
-        f"Dashboard user: {config.get('dashboard_user')} "
-        f"password: {config.get('dashboard_password')}",
-        chevrons=False,
+
+def _isolated_session_export_line(env):
+    """Return the ``export`` command that points another terminal at an isolated session."""
+    from .testing.locks import ISOLATED_SESSION_VARIABLES
+
+    return "export " + " ".join(
+        f"{key}={shlex.quote(env[key])}" for key in ISOLATED_SESSION_VARIABLES
     )
 
 
@@ -1136,7 +1694,7 @@ def _stop_child_processes_on_signal():
     """
 
     def handler(signum, frame):
-        _stop_descendant_processes()
+        _stop_descendant_processes(interrupted=signum == signal.SIGINT)
         if signum == signal.SIGINT:
             raise KeyboardInterrupt
         raise SystemExit(128 + signum)
@@ -1150,60 +1708,120 @@ def _stop_child_processes_on_signal():
             signal.signal(sig, previous_handler)
 
 
-def _debug_auto_reload(ctx, archive, no_browsers):
-    from dallinger.command_line.develop import debug as dallinger_debug
+def _in_own_process_group(process):
+    """Return whether ``process`` is in this process's group (and still exists)."""
+    try:
+        return os.getpgid(process.pid) == os.getpgrp()
+    except OSError:
+        return False
+
+
+def _is_multiprocessing_helper(process):
+    """Return whether ``process`` is a ``multiprocessing`` resource tracker or fork server."""
+    try:
+        command = " ".join(process.cmdline())
+    except psutil.Error:
+        return False
+    return any(
+        f"from multiprocessing.{module} import main" in command
+        for module in ("resource_tracker", "forkserver")
+    )
+
+
+def _reloader_exclude_patterns():
+    """Return reloader exclusions for checkout demos, tests and docs.
+
+    Flask's reloader watches every ``.py`` file under each non-system
+    ``sys.path`` entry, and an editable install puts the whole PsyNet (or
+    Dallinger) checkout there. Without these patterns, editing a test or
+    scaffolding a demo restarts every debug server. The served experiment is
+    watched through Dallinger's development folder, so it is unaffected.
+    Other debug servers need no patterns: each development folder has a
+    parent of its own, and that parent is the ``sys.path`` entry Flask adds.
+    """
+    import dallinger
+
+    import psynet
+
+    patterns = []
+    for package in (psynet, dallinger):
+        root = Path(package.__file__).resolve().parent.parent
+        if not (root / "pyproject.toml").exists():
+            continue
+        for folder in ("demos", "tests", "docs"):
+            if (root / folder).is_dir():
+                patterns.append(f"{root / folder}{os.sep}*")
+    return patterns
+
+
+def _handle_sigint_even_if_ignored():
+    """Make SIGINT raise ``KeyboardInterrupt`` even if this process started with it ignored.
+
+    A non-interactive shell starts background jobs (``psynet debug local &``
+    in a script) with SIGINT ignored. Python then never raises
+    ``KeyboardInterrupt``, and the processes it starts inherit the ignored
+    signal, so ``kill -INT`` wouldn't stop the session. Must be called from
+    the main thread.
+    """
+    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+
+
+@contextmanager
+def _exit_on_termination_signal():
+    """Raise ``SystemExit(128 + signal)`` on SIGTERM or SIGHUP, so that ``finally`` blocks clean up.
+
+    SIGHUP arrives when the terminal closes. Signals that are already ignored,
+    as under ``nohup``, stay ignored. Must be entered from the main thread.
+    """
+
+    def handler(signum, frame):
+        raise SystemExit(128 + signum)
+
+    signals = [
+        sig
+        for sig in (signal.SIGTERM, signal.SIGHUP)
+        if signal.getsignal(sig) is not signal.SIG_IGN
+    ]
+    previous = {sig: signal.signal(sig, handler) for sig in signals}
+    try:
+        yield
+    finally:
+        for sig, previous_handler in previous.items():
+            signal.signal(sig, previous_handler)
+
+
+def _debug_auto_reload(archive, no_browsers):
     from dallinger.deployment import DevelopmentDeployment
 
     develop_module = importlib.import_module("dallinger.command_line.develop")
-    launch_job = develop_module.launch_app_and_open_browser
     port = _local_base_port()
-    # Dallinger's development server runs `flask run`, which reads this variable.
+    # Dallinger's development server runs `flask run`, which reads these variables.
     os.environ["FLASK_RUN_PORT"] = str(port)
-    debug_kwargs = {"skip_flask": False, "port": port}
-    if no_browsers:
-        develop_module.launch_app_and_open_browser = launch_app_without_browsers
+    # Lets `psynet services list` see the port in the Flask and worker processes.
+    os.environ["base_port"] = str(port)
+    # Replaced rather than extended: an inherited value can come from another
+    # server's environment and exclude files this server should watch.
+    os.environ["FLASK_RUN_EXCLUDE_PATTERNS"] = os.pathsep.join(
+        _reloader_exclude_patterns()
+    )
+    warning = _ticking_game_warning(deployment_info.read("mode"))
+    if warning:
+        click.echo(f"Warning: {warning}", err=True)
+
+    run_pre_auto_reload_checks()
+
+    DevelopmentDeployment.archive = archive
+    patch_dallinger_develop()
 
     try:
-        run_pre_auto_reload_checks()
-
-        DevelopmentDeployment.archive = archive
-        patch_dallinger_develop()
-
-        develop_module.header = ""
-
-        try:
-            with _stop_child_processes_on_signal():
-                ctx.invoke(dallinger_debug, **debug_kwargs)
-        finally:
-            db.session.commit()
-            reset_console()
+        with _stop_child_processes_on_signal():
+            develop_module.run_debug(
+                port=port, no_browsers=no_browsers, ready_rows=_ready_rows(warning)
+            )
     finally:
-        develop_module.launch_app_and_open_browser = launch_job
-
-
-def _load_runtime_server_config(config=None, deployment_id=None):
-    config = config or get_config()
-    if not config.ready:
-        config.load()
-
-    # The debug server runs from Dallinger's generated development directory,
-    # whose config.txt includes runtime values such as dashboard credentials.
-    server_working_directory = redis_vars.get("server_working_directory", None)
-    if server_working_directory:
-        config.load_from_file(os.path.join(server_working_directory, "config.txt"))
-        return config
-
-    if deployment_id:
-        launch_info_path = (
-            Path("~/psynet-data/launch-data").expanduser()
-            / deployment_id
-            / "launch-info.json"
-        )
-        if launch_info_path.exists():
-            with open(launch_info_path, encoding="utf-8") as f:
-                config.extend(json.load(f))
-
-    return config
+        db.session.commit()
+        reset_console()
 
 
 def patch_dallinger_develop():
@@ -1232,13 +1850,34 @@ def patch_dallinger_develop():
 patch_dallinger_develop()
 
 
-def _stop_descendant_processes():
+# psutil on macOS can raise SystemError (not a psutil.Error) when a process
+# exits while it is being inspected.
+_UNREADABLE_PROCESS_ERRORS = (psutil.Error, OSError, SystemError)
+
+
+def _stop_descendant_processes(interrupted=False):
     """Stop child processes, escalating to SIGKILL when SIGTERM is ignored.
 
     ``flask run`` often survives ``terminate()``. A following snapshot or
     database reset must not race a server that is still committing.
+
+    ``interrupted`` means that a terminal Ctrl-C has usually reached the
+    children in this process group already. A second signal makes Dallinger's
+    worker do a cold shutdown, which prints a traceback, so those children
+    first get time to exit. Children in their own session, like Dallinger's
+    server, don't get the Ctrl-C, so they are stopped straight away.
     """
-    children = psutil.Process().children(recursive=True)
+    # Multiprocessing's helpers ignore these signals and exit with this
+    # process, so waiting for them would only delay the shutdown.
+    children = [
+        child
+        for child in psutil.Process().children(recursive=True)
+        if not _is_multiprocessing_helper(child)
+    ]
+    if interrupted:
+        reached = [child for child in children if _in_own_process_group(child)]
+        _, still_running = psutil.wait_procs(reached, timeout=3)
+        children = still_running + [c for c in children if c not in reached]
     for child in children:
         try:
             child.terminate()
@@ -1309,8 +1948,7 @@ def kill_psynet_worker_processes(wait_timeout=1):
     Returns whether every leftover writer stopped. An already defunct process
     is ignored. Callers that are about to snapshot or reset the database must
     treat ``False`` as "a writer may still commit". Only processes that were
-    signalled are waited for. Launch paths including remote deploy do this so
-    a stale ``dallinger_heroku_*`` backend, ``flask run`` server, or snapshot
+    signalled are waited for. Local launches do this so a stale ``dallinger_heroku_*`` backend, ``flask run`` server, or snapshot
     copy cannot hold the shared Postgres database.
 
     The scan runs twice. A finish snapshot can spawn
@@ -1340,9 +1978,9 @@ def _stop_database_clients(wait_timeout):
     pid_list = ", ".join(pids) if pids else "unknown"
     logger.warning(
         "Stopping %s leftover local PsyNet server, worker, or snapshot "
-        "process(es) (pids %s). Launch paths including remote deploy do this "
-        "so a stale dallinger_heroku_* backend, flask run server, or "
-        "snapshot copy cannot hold this Postgres database.",
+        "process(es) (pids %s). Local launches do this so a stale "
+        "dallinger_heroku_* backend, flask run server, or snapshot copy "
+        "cannot hold this Postgres database.",
         len(processes),
         pid_list,
     )
@@ -1407,18 +2045,28 @@ def is_psynet_chrome_process(process):
                     return True
                 if "--user-data-dir=" in cmd and profile_prefix in cmd:
                     return True
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-        pass
+    except _UNREADABLE_PROCESS_ERRORS as exc:
+        logger.debug("Skipping process that could not be inspected: %r", exc)
 
     return False
 
 
 def _local_base_port():
-    """Return the port of this shell's local server (Dallinger's ``base_port``)."""
-    config = get_config()
-    if config.ready:
+    """Return the port of this shell's local server (Dallinger's ``base_port``).
+
+    Uses Dallinger's configuration if it is loaded already. Otherwise reads
+    the environment and configuration files with
+    :func:`psynet.isolated_environment.local_base_port`, because creating the
+    configuration would import the experiment.
+    """
+    import dallinger.config
+
+    from .isolated_environment import local_base_port
+
+    config = dallinger.config.config
+    if config is not None and config.ready:
         return config.get("base_port")
-    return int(os.environ.get("base_port", 5000))
+    return local_base_port()
 
 
 def psynet_browser_prefix(kind):
@@ -1427,10 +2075,14 @@ def psynet_browser_prefix(kind):
 
     ``kind`` is ``"chrome"`` (profile directory) or ``"chromedriver"`` (log file).
     The prefix includes a hash of ``DATABASE_URL``, which identifies a local
-    run in the same way as :func:`uses_current_database`.
+    run in the same way as :func:`list_psynet_worker_processes`.
     """
-    tag = hashlib.sha1(_current_database_url().encode()).hexdigest()[:8]
-    return f"psynet-{kind}-{tag}-"
+    return f"psynet-{kind}-{_database_url_tag()}-"
+
+
+def _database_url_tag():
+    """Return a short hash of ``DATABASE_URL`` that identifies a local run."""
+    return hashlib.sha1(_current_database_url().encode()).hexdigest()[:8]
 
 
 def _current_database_url():
@@ -1454,7 +2106,7 @@ def uses_current_database(process):
 
     try:
         url = process.environ().get("DATABASE_URL", db_url_default)
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+    except _UNREADABLE_PROCESS_ERRORS:
         return False
     return corrected_db_url(url) == _current_database_url()
 
@@ -1593,21 +2245,26 @@ def is_snapshot_export_process(process):
 
 
 def is_psynet_worker_process(process):
-    """Return whether ``process`` is a local Dallinger web or worker process."""
-    try:
-        # This version catches processes in Linux
-        if process.name().startswith("dallinger_herok"):
-            return True
-        # This version catches process in MacOS
-        if "python" in process.name().lower():
-            return any(
-                Path(argument).name.startswith("dallinger_heroku_")
-                for argument in process.cmdline()[:2]
-            )
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        pass
+    """Return whether ``process`` is a local Dallinger web, worker, clock or real-time process.
 
-    return False
+    Like Dallinger's ``local_worker_processes``, but without comparing
+    databases, so that :func:`list_psynet_worker_processes` can also find
+    processes whose environment can't be read.
+    """
+    try:
+        name = process.name()
+        # Linux names the process after its entry-point script, cut to 15
+        # characters; macOS names it after the interpreter running the script.
+        if name.startswith(("dallinger_herok", "dallinger_realt")):
+            return True
+        return "python" in name.lower() and any(
+            Path(argument).name.startswith("dallinger_heroku_")
+            or Path(argument).name == "dallinger_realtime"
+            for argument in process.cmdline()[:2]
+        )
+    except _UNREADABLE_PROCESS_ERRORS as exc:
+        logger.debug("Skipping process that could not be inspected: %r", exc)
+        return False
 
 
 def list_chromedriver_processes():
@@ -1621,7 +2278,8 @@ def is_chromedriver_process(process):
         return "chromedriver" in process.name().lower() and any(
             prefix in part for part in process.cmdline()
         )
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+    except _UNREADABLE_PROCESS_ERRORS as exc:
+        logger.debug("Skipping process that could not be inspected: %r", exc)
         return False
 
 
@@ -1635,19 +2293,18 @@ def _run_bot(time_factor, dashboard_user, dashboard_password):
 
     os.environ["PASSTHROUGH_ERRORS"] = "True"
 
-    import logging
-
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
-    config = get_config()
-    if not config.ready:
-        config.load()
+    config = load_runtime_server_config()
+    if dashboard_user is not None:
+        config.set("dashboard_user", dashboard_user)
+    if dashboard_password is not None:
+        config.set("dashboard_password", dashboard_password)
 
-    config.set("dashboard_user", dashboard_user)
-    config.set("dashboard_password", dashboard_password)
+    from .bot import BotDriver
 
     exp = get_experiment()
-    exp.run_bot(time_factor=time_factor)
+    exp.run_bot(BotDriver(), time_factor=time_factor)
 
 
 @psynet.command()
@@ -1681,9 +2338,13 @@ def run_bot(ctx, time_factor=0.0, dashboard_user=None, dashboard_password=None):
 # pre deploy #
 ##############
 def run_pre_checks_deploy(local_, recruiter):
-    check_psynet_requirement_is_unambiguous()
     check_psynet_requirement_includes_experiment_extra()
     check_core_dependency_versions_match_requirements()
+    if not local_:
+        confirm_deploying_development_psynet()
+        deployment_info.warn_about_uncommitted_deployment_changes(
+            confirm_or_cancel=_confirm_deployment if _stdin_is_interactive() else None
+        )
 
     if local_ and not isinstance(recruiter, (GenericRecruiter, HotAirRecruiter)):
         raise click.UsageError(
@@ -1710,28 +2371,69 @@ def _abort_if_app_exists(server, app, *, update=False):
 
     from dallinger.command_line.docker_ssh import get_apps
 
-    apps = get_apps(server)
-    existing_apps = {entry.name for entry in apps}
-    if app in existing_apps:
-        click.echo(
-            "\n".join(
-                [
-                    f"App with name {app} already exists: found on server. Aborting.",
-                    "Use a different name or destroy the current app.",
-                ]
+    existing = {entry.name: entry for entry in get_apps(server)}
+    if app in existing:
+        ingress_option = f"--ingress {existing[app].ingress}"
+        update_command = _ssh_app_update_command(server, app)
+        if update_command:
+            update_advice = f"run `{update_command} --server {server} {ingress_option}`"
+        else:
+            update_advice = (
+                f"add --update {ingress_option} to the command that created it"
             )
+        raise click.ClickException(
+            f"An app named {app} already exists on {server}.\n"
+            f"To ship changes to it, {update_advice}; this keeps its database.\n"
+            "To start over, use a different --app, or export its data and then run "
+            f"`psynet destroy ssh --app {app} --server {server}`."
         )
-        raise click.Abort
 
 
-_option_ssh_update = click.option(
-    "--update",
-    is_flag=True,
-    help="Rebuild a running app in place, keeping its database and skipping launch.",
-)
+def _option_ssh_update(command):
+    """Attach ``--update`` and ``--yes``, which skips the update's confirmation."""
+    command = click.option(
+        "--yes",
+        "-y",
+        is_flag=True,
+        help="With --update, skip the confirmation prompt.",
+    )(command)
+    return click.option(
+        "--update",
+        is_flag=True,
+        help="Rebuild a running app in place, keeping its database and skipping launch.",
+    )(command)
+
+
+_ssh_deployment_options = [
+    option_server,
+    click.option(
+        "--dns-host",
+        help="DNS name to use. Must resolve all its subdomains to the IP address specified as ssh host",
+    ),
+    option_ingress,
+]
+
+
+def _add_ssh_deployment_options(command):
+    """Attach the options that say where and how an SSH app is deployed.
+
+    ``debug ssh``, ``deploy ssh`` and ``performance-test ssh``, which deploys
+    its own apps, share them.
+    """
+    for option in reversed(_ssh_deployment_options):
+        command = option(command)
+    return command
 
 
 _SSH_COMMAND_FOR_MODE = {"sandbox": "psynet debug ssh", "live": "psynet deploy ssh"}
+
+
+def _ssh_executor(server, app=None):
+    """Return a Dallinger SSH ``Executor`` connected to a configured server."""
+    from dallinger.command_line.docker_ssh import Executor
+
+    server_info = CONFIGURED_HOSTS[server]
+    return Executor(server_info["host"], user=server_info.get("user"), app=app)
 
 
 def _read_running_deployment_info(server, app):
@@ -1739,11 +2441,8 @@ def _read_running_deployment_info(server, app):
 
     A stopped ``web``, as in a hibernated app, is read from a one-off container.
     """
-    from dallinger.command_line.docker_ssh import Executor
-
-    server_info = CONFIGURED_HOSTS[server]
-    executor = Executor(server_info["host"], user=server_info.get("user"), app=app)
-    compose = f"docker compose -f ~/dallinger/{app}/docker-compose.yml"
+    executor = _ssh_executor(server, app=app)
+    compose = f"docker compose -f ~/dallinger/{shlex.quote(app)}/docker-compose.yml"
     path = f"/experiment/{deployment_info.path}"
     output = executor.run(
         f"{compose} exec -T web cat {path} 2>/dev/null "
@@ -1751,10 +2450,12 @@ def _read_running_deployment_info(server, app):
         raise_=False,
     )
     text = output or ""
+    if "{" not in text:
+        raise ValueError("its web container returned no deployment record")
     return deployment_info.loads(text[text.find("{") : text.rfind("}") + 1])
 
 
-def _check_ssh_update(server, app, mode):
+def _check_ssh_update(server, app, mode, confirm=True):
     """Check and confirm an in-place SSH update, keeping the app's identity.
 
     Parameters
@@ -1765,6 +2466,10 @@ def _check_ssh_update(server, app, mode):
         Experiment app name.
     mode : str
         ``"sandbox"`` for ``debug ssh`` or ``"live"`` for ``deploy ssh``.
+    confirm : bool
+        Ask the user to confirm the update first. Without a terminal, the
+        answer is read from stdin; if there is none, the error says to pass
+        ``--yes``.
     """
     try:
         running = _read_running_deployment_info(server, app)
@@ -1780,14 +2485,25 @@ def _check_ssh_update(server, app, mode):
             f"{app} was created with `{original}`. Update it with "
             f"`{original} --app {app} --update`."
         )
-    if not user_confirms(
-        f"This rebuilds and restarts {app} on {server}, keeping its database. "
-        "Participants may see a short interruption. New assets are not deposited, "
-        "and networks and pre-deploy routines are not run again. Don't change the "
-        "timeline while participants are still taking part. Continue?",
-        default=mode != "live",
-    ):
-        raise click.Abort
+    if confirm:
+        try:
+            confirmed = user_confirms(
+                f"This rebuilds and restarts {app} on {server}, keeping its database. "
+                "Participants may see a short interruption. New assets are not "
+                "deposited, and networks and pre-deploy routines are not run again. "
+                "Don't change the timeline while participants are still taking "
+                "part. Continue?",
+                default=mode != "live",
+            )
+        except click.Abort:
+            if _stdin_is_interactive():
+                raise
+            raise click.ClickException(
+                f"Confirmation needed to rebuild and restart {app} on {server}, "
+                "keeping its database; re-run with --yes."
+            ) from None
+        if not confirmed:
+            raise click.Abort
     deployment_info.write(
         deployment_id=identity["deployment_id"],
         secret=identity["secret"],
@@ -1798,6 +2514,21 @@ def _check_ssh_update(server, app, mode):
 ##########
 # deploy #
 ##########
+
+
+def _warn_archive_redeploy_recruitment() -> None:
+    """Explain how recruitment behaves when redeploying from an archive."""
+    click.echo(
+        "Note: Redeploying from an archive does not restore Redis recruiter "
+        "state (such as a previous Prolific study ID or Lucid survey number), "
+        "so an earlier study or survey cannot be resumed. If participants are "
+        "still needed, Prolific and Lucid deployments open a new study or "
+        "survey. It has as many places as your explicit platform quota, or "
+        "initial_recruitment_size if you set none, or fewer if PsyNet can tell "
+        "exactly how many are needed. If nobody is needed, or "
+        "initial_recruitment_size is 0, recruitment is not opened, and PsyNet "
+        "does not open it later."
+    )
 
 
 def _pre_launch(
@@ -1815,23 +2546,45 @@ def _pre_launch(
     resumed_from=None,
     services_ready=False,
     update=False,
+    confirm_update=True,
+    local_packages=(),
+    performance_test_app=False,
+    check_consents=True,
+    ingress=None,
+    dns_host=None,
 ):
+    """Check and prepare the experiment directory, and return the app name.
+
+    ``confirm_update`` asks the user to confirm an SSH ``update``.
+    ``performance_test_app`` marks an app that ``psynet performance-test
+    ssh`` deploys for bots: the experiment needn't have a consent page.
+    ``ingress`` and ``dns_host`` are the SSH deploy's ``--ingress`` and
+    ``--dns-host`` options; the resolved ingress and the server's DNS name
+    are recorded in ``deployment_info``.
+    """
     from .experiment import get_experiment
+
+    if docker:
+        _reject_leftover_local_image_files()
 
     # Scaffold/git checks before Redis so missing-boilerplate guidance is visible
     # even when Redis is not running.
     _check_experiment_directory(mode, require_git_commit=not local_)
+    _check_local_image_packages(local_packages)
+
+    # performance-test ssh checked the credentials before contacting the server.
+    if ssh and not performance_test_app:
+        _check_ssh_deploy_credentials(server, ingress)
 
     from .services import ensure_local_services
 
-    # All launch paths (local, SSH, Heroku, Docker) run ``prepare`` / Redis
-    # helpers on this machine before any remote packaging, so local Postgres
-    # and Redis are required here even when the experiment ultimately runs
-    # elsewhere.
+    # All launch paths (local, SSH, Heroku, Docker) run ``prepare`` on this
+    # machine before any remote packaging, so local Postgres and Redis are
+    # required here even when the experiment ultimately runs elsewhere. Remote
+    # launches prepare in a scratch database and Redis on them.
     if not services_ready:
-        ensure_local_services(assume_yes=False, strict=True)
+        ensure_local_services(assume_yes=False, strict=True, remote_launch=not local_)
 
-    redis_vars.clear()
     deployment_info.init(
         redeploying_from_archive=archive is not None,
         mode=mode,
@@ -1844,22 +2597,58 @@ def _pre_launch(
         resumed_from=resumed_from,
     )
 
+    if archive is not None:
+        _warn_archive_redeploy_recruitment()
+
     if ssh:
         server_info = CONFIGURED_HOSTS[server]
 
         ssh_host = server_info["host"]
         ssh_user = server_info.get("user")
 
-        deployment_info.write(ssh_host=ssh_host, ssh_user=ssh_user)
+        from dallinger.command_line.docker_ssh import (
+            _check_app_name_not_reserved,
+            ensure_remote_host_in_known_hosts,
+        )
 
-        from dallinger.command_line.docker_ssh import ensure_remote_host_in_known_hosts
-
-        ensure_remote_host_in_known_hosts(ssh_host, ssh_user)
+        try:
+            ensure_remote_host_in_known_hosts(ssh_host, ssh_user)
+        except FileNotFoundError as e:
+            # Dallinger's message says how to set server_pem.
+            raise click.ClickException(str(e)) from e
         _abort_if_app_exists(server, app, update=update)
+        if app is None:
+            app = _default_ssh_app_name(server)
+            deployment_info.write(app=app)
+        # Dallinger checks this too, but only after ``prepare`` has run.
+        _check_app_name_not_reserved(app)
+        resolved_ingress = server_ingress(server_info, ingress)
+        deployment_info.write(
+            ssh_host=ssh_host,
+            ssh_user=ssh_user,
+            ingress=resolved_ingress,
+            server_dns_host=(
+                server_dns_host(server_info, dns_host)
+                if resolved_ingress == INGRESS_CLASSIC
+                else None
+            ),
+            logs_command=logs_command(server_info, app) if app else None,
+        )
         if update:
-            _check_ssh_update(server, app, mode)
+            _check_ssh_update(server, app, mode, confirm=confirm_update)
 
-    run_pre_checks(mode, local_, heroku, docker, app)
+    run_pre_checks(
+        mode,
+        local_,
+        heroku,
+        docker,
+        app,
+        local_packages,
+        check_consents=check_consents and not performance_test_app,
+    )
+
+    if local_ and not update:
+        _reset_local_data()
 
     if os.environ.get("DALLINGER_SOURCE"):
         os.environ.pop("DALLINGER_NO_EGG_BUILD", None)
@@ -1879,12 +2668,23 @@ def _pre_launch(
     experiment.update_deployment_id()
 
     config = get_config()
+    for key in ("performance_test_app", "debug_ssh_app"):
+        if mode == "live" and config.get(key, False):
+            raise click.UsageError(
+                f"{key} is set, which declares that the app's data is disposable. "
+                "Remove it from the config to deploy in live mode."
+            )
     deployment_info.write(locale=config.get("locale", "en"))
 
     if config.get("check_dallinger_version"):
         check_installed_dallinger_version_is_recommended()
 
-    _prepare_after_stopping_local_workers(ctx, archive, update=update)
+    if update:
+        _prepare_image_for_update()
+    elif local_:
+        ctx.invoke(prepare, archive=archive)
+    else:
+        _prepare_in_scratch_database(archive)
 
     _forget_tables_defined_in_experiment_directory()
 
@@ -1892,12 +2692,39 @@ def _pre_launch(
         # Unimports the PsyNet experiment, because Dallinger will want to start from scratch when using Heroku.
         # We don't unimport it in other cases because reloading the experiment produces an unnecessary time overhead.
         clean_sys_modules()
+    return app
+
+
+def _check_ssh_deploy_credentials(server, ingress):
+    """Stop an SSH launch early if the deploy's credentials are missing.
+
+    Run before the launch starts local services, contacts the server or runs
+    ``prepare``. Dallinger's ``check_deploy_credentials`` checks that a
+    Cloudflare-ingress deploy can load its Cloudflare API token.
+
+    Parameters
+    ----------
+    server : str
+        The configured server to deploy to.
+    ingress : str or None
+        The ``--ingress`` option; ``None`` uses the server's default ingress.
+
+    Raises
+    ------
+    click.ClickException
+        If the deploy uses Cloudflare ingress and the token can't be loaded.
+    click.UsageError
+        If Dallinger doesn't know the server or the ingress.
+    """
+    from dallinger.command_line.docker_ssh import check_deploy_credentials
+
+    check_deploy_credentials(server=server, ingress=ingress)
 
 
 def _forget_tables_defined_in_experiment_directory():
     # We need to instruct SQLAlchemy to forget tables defined in the experiment directory,
     # because otherwise SQLAlchemy will get confused and throw errors when we run subsequent commands
-    # that import the same experiment from other locations (e.g. /tmp/dallinger_develop).
+    # that import the same experiment from other locations (e.g. the development folder).
 
     from dallinger.db import Base
 
@@ -2256,6 +3083,7 @@ def history(limit, as_json, no_interactive):
 @click.option("--docker", is_flag=True, default=False, help="Deploy using Docker")
 @option_comment
 @click.pass_context
+@_holding_experiment_directory
 def deploy__heroku(ctx, app, archive, docker, comment):
     """
     Deploy the experiment to Heroku.
@@ -2346,18 +3174,18 @@ def _deploy__docker_heroku(ctx, app, archive, comment=None):
 
 
 @deploy.command("ssh")
-@click.option("--app", callback=verify_id, help="Experiment id")
-@click.option("--archive", default=None, help="Optional path to an experiment archive")
-@option_server
 @click.option(
-    "--dns-host",
-    help="DNS name to use. Must resolve all its subdomains to the IP address specified as ssh host",
+    "--app",
+    callback=_verify_ssh_app,
+    default=None,
+    help="Name of the experiment app. Defaults to the experiment directory's name.",
 )
+@click.option("--archive", default=None, help="Optional path to an experiment archive")
+@_add_ssh_deployment_options
 @option_comment
-@option_ingress
-@_use_local_dallinger_option
 @_option_ssh_update
 @click.pass_context
+@_holding_experiment_directory
 def deploy__docker_ssh(
     ctx,
     app,
@@ -2366,16 +3194,21 @@ def deploy__docker_ssh(
     server,
     comment,
     ingress=None,
-    use_local_dallinger=False,
     update=False,
+    yes=False,
 ):
     """
     Deploy the experiment to a remote server via Docker and SSH.
+
+    The image always installs the PsyNet and Dallinger versions pinned in
+    constraints.txt (requirements.txt if there is none). To try local
+    checkouts, use ``psynet debug ssh`` with ``--use-local-psynet`` or
+    ``--use-local-dallinger``.
     """
     extras = event_details(comment=comment)
     try:
         _validate_ssh_deploy_update(app, archive, update)
-        _configure_dallinger_image_source(use_local_dallinger=use_local_dallinger)
+        _configure_dallinger_image_source(use_local_dallinger=False)
 
         _append_deployment_event_if_in_experiment(
             "deploy.requested",
@@ -2385,7 +3218,7 @@ def deploy__docker_ssh(
             mode="live",
             **extras,
         )
-        _pre_launch(
+        app = _pre_launch(
             ctx,
             mode="live",
             archive=archive,
@@ -2395,6 +3228,9 @@ def deploy__docker_ssh(
             server=server,
             app=app,
             update=update,
+            confirm_update=not yes,
+            ingress=ingress,
+            dns_host=dns_host,
         )
 
         from dallinger.command_line.docker_ssh import (
@@ -2411,9 +3247,11 @@ def deploy__docker_ssh(
             app=app,
             ingress=ingress,
             update=update,
+            dallinger_summary=False,
         )
 
-        _post_deploy(result, **extras)
+        launch_info = _post_deploy(result, **extras)
+        _print_ssh_ready(result, launch_info, update=update)
     except Exception as error:
         _append_deployment_event_if_in_experiment(
             "deploy.failed",
@@ -2468,21 +3306,123 @@ def _validate_ssh_deploy_update(app, archive, update):
 
 
 def _invoke_docker_ssh_deploy(
-    ctx, command, *, server, dns_host, app, ingress=None, update=False
+    ctx,
+    command,
+    *,
+    server,
+    dns_host,
+    app,
+    ingress=None,
+    update=False,
+    config_options=None,
+    dallinger_summary=True,
 ):
-    """Invoke Dallinger docker-ssh deploy/sandbox, forwarding ingress when supported."""
-    kwargs = {
-        "server": server,
-        "dns_host": dns_host,
-        "app_name": app,
-        "config_options": {},
-        "archive_path": None,
-        "update": bool(update),
-    }
-    params = getattr(command, "params", ())
-    if any(getattr(param, "name", None) == "ingress" for param in params):
-        kwargs["ingress"] = ingress
-    return ctx.invoke(command, **kwargs)
+    """Invoke Dallinger docker-ssh deploy/sandbox.
+
+    ``config_options`` are config variables that the app gets in its
+    environment, on top of those of the local config. Without
+    ``dallinger_summary``, Dallinger skips its closing summary, which
+    includes the dashboard password, because the caller prints its own.
+    """
+    result = ctx.invoke(
+        command,
+        server=server,
+        dns_host=dns_host,
+        app_name=app,
+        config_options=config_options or {},
+        archive_path=None,
+        update=bool(update),
+        ingress=ingress,
+        show_summary=dallinger_summary,
+    )
+    if isinstance(result, dict):
+        link = _participant_link(result)
+        if update:
+            # Dallinger doesn't open recruitment again, so keep what the
+            # first deploy recorded, before _post_deploy overwrites it.
+            recorded = _recorded_launch_info()
+            link = link or recorded.get("participant_link")
+            if not result.get("recruitment_msg") and recorded.get("recruitment_msg"):
+                result["recruitment_msg"] = recorded["recruitment_msg"]
+        if link:
+            result["participant_link"] = link
+    return result
+
+
+def _recorded_launch_info():
+    """Return the launch data saved for this deployment, or an empty dict.
+
+    An update keeps the deployment ID, so this is the file that the first
+    deploy from this computer wrote.
+    """
+    try:
+        path = (
+            Path("~/psynet-data/launch-data").expanduser()
+            / deployment_info.read("deployment_id")
+            / "launch-info.json"
+        )
+        recorded = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError) as err:
+        logger.warning("Could not read the recorded launch data: %r", err)
+        return {}
+    return recorded if isinstance(recorded, dict) else {}
+
+
+def _participant_link(result):
+    """Return the single recruitment link from a Dallinger deploy, or ``None``.
+
+    It is read from the deploy's ``recruitment_msg`` (``None`` for an
+    update). Other URLs in the message, such as a bot's own link, aren't
+    shareable.
+    """
+    message = result.get("recruitment_msg") or ""
+    match = re.search(r"Single recruitment link: (https?://[^\s\x1b]+)", message)
+    return match and match.group(1)
+
+
+def _print_ssh_ready(result, launch_info, update=False):
+    """End an SSH deployment with the links and commands the user needs next.
+
+    Also names the deployed Docker image and the ``bot_log`` that
+    ``performance-test ssh`` adds. Passwords are not printed, so that pasted
+    logs don't leak them; they are saved in ``launch_info``. Without a single participant link, the
+    recruitment message that Dallinger returned (for example a Prolific
+    study) is shown instead. An ``update`` doesn't open recruitment again,
+    so it shows what the first deploy recorded on this computer, or, without
+    a record, points the user to the first deploy's output.
+    """
+    logs_url = result.get("logs_url")
+    log_viewer = logs_url and (
+        f"{logs_url} (user: dallinger; password saved as logs_password in "
+        f"{Path(launch_info).name})"
+    )
+    link = result.get("participant_link")
+    message = None if link else result.get("recruitment_msg")
+    unrecorded = update and not (link or message)
+    rows = [
+        ("Participant link", link),
+        ("Recruitment", unrecorded and "unchanged; see the first deploy's output"),
+        ("Dashboard", f"{result['dashboard_link']} (user: {result['dashboard_user']})"),
+        ("Password", f"saved in {launch_info}"),
+        ("Logs", result.get("log_command")),
+        ("Log viewer", log_viewer),
+        ("Image", result.get("image_name")),
+        ("Bot log", result.get("bot_log")),
+    ]
+    click.echo(f"\nReady: {result['app']} on {result['server']}")
+    for label, value in rows:
+        if value:
+            click.echo(f"  {label + ':':<18}{value}")
+    if message:
+        click.echo(
+            "  Recruitment (unchanged since the app was deployed):"
+            if update
+            else "  Recruitment:"
+        )
+        for line in message.strip().splitlines():
+            click.echo(f"    {line}".rstrip())
 
 
 def _configure_dallinger_image_source(use_local_dallinger=False):
@@ -2492,15 +3432,16 @@ def _configure_dallinger_image_source(use_local_dallinger=False):
         # Dallinger bakes DALLINGER_SOURCE whenever it is set.
         if os.environ.pop("DALLINGER_SOURCE", None):
             click.echo(
-                "Ignoring DALLINGER_SOURCE; pass --use-local-dallinger to bake it."
+                "Ignoring DALLINGER_SOURCE; only "
+                "'psynet debug ssh --use-local-dallinger' bakes it."
             )
         return
     os.environ.pop("DALLINGER_NO_EGG_BUILD", None)
     source = os.environ.get("DALLINGER_SOURCE", "").strip()
     if not source:
-        from dallinger.utils import get_editable_dallinger_path
+        from .experiment_scaffold import get_editable_dallinger_source
 
-        source = get_editable_dallinger_path() or ""
+        source = str(get_editable_dallinger_source() or "")
     if not source:
         import dallinger as dallinger_pkg
 
@@ -2511,16 +3452,154 @@ def _configure_dallinger_image_source(use_local_dallinger=False):
         raise click.UsageError(
             "--use-local-dallinger needs an editable Dallinger checkout or DALLINGER_SOURCE."
         )
+    # Dallinger says which tree it bakes when it builds the image.
     os.environ["DALLINGER_SOURCE"] = source
-    click.echo(f"Baking local Dallinger from {source} into the experiment image.")
+
+
+def _reject_leftover_local_image_files():
+    """Stop if the experiment directory holds local-build files from an earlier run.
+
+    The experiment Dockerfile installs a PsyNet wheel over the pinned version
+    and prefers ``local-image-pins.txt`` over the pins, so files left by an
+    interrupted ``psynet debug ssh --use-local-psynet`` or
+    ``--use-local-dallinger`` run would replace the pins, even in
+    ``psynet deploy``.
+    """
+    leftovers = sorted(p.name for p in Path.cwd().glob(_LOCAL_PSYNET_WHEEL_PATTERN))
+    if Path(_LOCAL_IMAGE_PINS).exists():
+        leftovers.append(_LOCAL_IMAGE_PINS)
+    if leftovers:
+        raise click.UsageError(
+            f"Remove {', '.join(leftovers)} from the experiment directory. "
+            "These files are left over from an interrupted 'psynet debug ssh' "
+            "with --use-local-psynet or --use-local-dallinger, and the image "
+            "would use them instead of the versions in requirements.txt."
+        )
+
+
+_LOCAL_PACKAGE_NAMES = ("psynet", "dallinger")
+
+
+def _local_packages(use_local_psynet, use_local_dallinger):
+    """Return the names of the packages built into the image from local checkouts."""
+    return tuple(
+        package
+        for package, enabled in zip(
+            _LOCAL_PACKAGE_NAMES, (use_local_psynet, use_local_dallinger)
+        )
+        if enabled
+    )
+
+
+def _check_local_image_packages(local_packages):
+    """Stop before launching if ``local_packages`` cannot be built into the image.
+
+    Parameters
+    ----------
+    local_packages : tuple of str
+        Packages built from local checkouts, from :func:`_local_packages`.
+    """
+    if not local_packages:
+        return
+    dockerfile = Path("Dockerfile")
+    if not dockerfile.is_file() or _LOCAL_IMAGE_PINS not in dockerfile.read_text():
+        raise click.UsageError(
+            "This experiment's Dockerfile does not install local PsyNet or "
+            "Dallinger builds. Run 'psynet scripts update' to refresh it."
+        )
+    if "psynet" in local_packages:
+        from .experiment_scaffold import get_editable_psynet_source
+
+        source = get_editable_psynet_source()
+        if source is None:
+            raise click.UsageError(
+                "--use-local-psynet needs an editable PsyNet checkout."
+            )
+        running = Path(__file__).resolve().parent.parent
+        if running != source:
+            raise click.UsageError(
+                f"--use-local-psynet would build the editable PsyNet checkout at "
+                f"{source}, but this command is running PsyNet from {running} "
+                "(for example because PYTHONPATH points at another checkout or "
+                "worktree). Install the checkout you want to deploy in editable "
+                "mode in its own virtual environment, and run the command from there."
+            )
+
+
+@contextmanager
+def _local_image_packages(local_packages):
+    """Stage local PsyNet and Dallinger builds for the experiment image.
+
+    For ``"psynet"``, the editable PsyNet checkout is built into a wheel in the
+    experiment directory, so it is sent with the other experiment files, and
+    the experiment Dockerfile installs it over the pinned version. Dallinger
+    stages its own wheel when ``DALLINGER_SOURCE`` is set.
+
+    The pins without these packages are written to ``local-image-pins.txt``,
+    which the Dockerfile installs instead, because their pins may point at a
+    checkout that only exists on this machine. Staged files are removed
+    afterwards.
+
+    Parameters
+    ----------
+    local_packages : tuple of str
+        Packages built from local checkouts and checked by
+        :func:`_check_local_image_packages`.
+    """
+    if not local_packages:
+        yield
+        return
+    staged = []
+    try:
+        if "psynet" in local_packages:
+            staged.append(_build_local_psynet_wheel())
+        staged.append(_write_local_image_pins(local_packages))
+        yield
+    finally:
+        for path in staged:
+            path.unlink(missing_ok=True)
+
+
+def _build_local_psynet_wheel():
+    """Build the editable PsyNet checkout into a wheel in the experiment directory."""
+    from dallinger.utils import build_and_place
+
+    from .experiment_scaffold import get_editable_psynet_source
+
+    source = get_editable_psynet_source()
+    click.echo(
+        f"Using the PsyNet checkout at {source} instead of the version in "
+        "requirements.txt."
+    )
+    return Path.cwd() / Path(build_and_place(str(source), os.getcwd())).name
+
+
+def _write_local_image_pins(local_packages):
+    """Write the image's pins without ``local_packages`` to ``local-image-pins.txt``.
+
+    Like the Dockerfile, this reads ``constraints.txt`` when present and
+    ``requirements.txt`` otherwise. In-repo experiments always read
+    ``requirements.txt``, because they ignore ``constraints.txt``.
+    """
+    from .experiment_scaffold import is_requirement_line_for
+
+    source = Path("constraints.txt")
+    if is_in_repo_experiment() or not source.is_file():
+        source = Path("requirements.txt")
+    kept = [
+        line
+        for line in source.read_text().splitlines(keepends=True)
+        if not any(is_requirement_line_for(line, p) for p in local_packages)
+    ]
+    target = Path.cwd() / _LOCAL_IMAGE_PINS
+    target.write_text("".join(kept))
+    return target
 
 
 def _awaken_ssh_app(server, app):
     """Wake a sleeping docker-ssh app before export or other database access."""
-    try:
-        from dallinger.command_line.docker_ssh import awaken_app
-    except ImportError:
-        return
+    from dallinger.command_line.docker_ssh import awaken_app
+
     awaken_app(server, app, required=False)
 
 
@@ -2528,7 +3607,7 @@ def _post_deploy(result, **event_extras):
     assert isinstance(result, dict)
     assert "dashboard_user" in result
     assert "dashboard_password" in result
-    export_launch_data(
+    launch_info = export_launch_data(
         deployment_id=deployment_info.read("deployment_id"),
         **result,
     )
@@ -2553,30 +3632,42 @@ def _post_deploy(result, **event_extras):
         deployment_id=info.get("deployment_id"),
         **details,
     )
+    return launch_info
 
 
 def export_launch_data(deployment_id, **kwargs):
     """
     Retrieves dashboard credentials from the current config and
-    saves them to disk.
+    saves them to disk, returning the path of the saved file.
     """
     directory = Path("~/psynet-data/launch-data").expanduser() / deployment_id
-    directory.mkdir(parents=True, exist_ok=True)
-    _export_launch_info(directory, **kwargs)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return _export_launch_info(directory, **kwargs)
 
 
 def _export_launch_info(directory, dashboard_user, dashboard_password, **kwargs):
+    """Save launch details, including the dashboard password, readable only by this user."""
     file = directory.joinpath("launch-info.json")
-    with open(file, "w") as f:
-        json.dump(
-            {
-                "dashboard_user": dashboard_user,
-                "dashboard_password": dashboard_password,
-                **kwargs,
-            },
-            f,
-            indent=4,
-        )
+    # Replacing the file atomically means a failed write can't leave a
+    # half-written file that breaks later commands reading it.
+    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".launch-info-")
+    try:
+        with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            json.dump(
+                {
+                    "dashboard_user": dashboard_user,
+                    "dashboard_password": dashboard_password,
+                    **kwargs,
+                },
+                f,
+                indent=4,
+            )
+        os.replace(tmp_path, file)
+    except BaseException:
+        Path(tmp_path).unlink(missing_ok=True)
+        raise
+    return file
 
 
 ##############
@@ -2595,35 +3686,35 @@ def check_prolific_payment(experiment, config):
     )
 
 
-def _missing_boilerplate_fix(*, mode=None, missing_paths=None):
-    """Return actionable guidance when experiment boilerplate is missing."""
+def _missing_boilerplate_message(missing_paths):
+    """Return the error for an experiment directory that lacks boilerplate files."""
     if is_in_repo_experiment():
         command = "psynet scripts scaffold"
-        context = (
+        details = [
             "This looks like a PsyNet bundled demo or test experiment, so only "
             "template files are needed."
-        )
+        ]
     else:
         command = "psynet setup"
-        context = (
-            "For a standalone experiment this prepares files, pins PsyNet, "
-            "writes constraints.txt, and installs packages into your active "
-            "virtual environment. If you only need template files, run "
-            "'psynet scripts scaffold' instead."
-        )
-
-    mode_clause = ""
-    if mode is not None:
-        mode_clause = f" before running 'psynet {mode} ...'"
-
-    message = f"{context} Run '{command}' to generate the missing files{mode_clause}."
-    if missing_paths and "config.txt" in missing_paths:
-        message += (
-            " If you are upgrading an experiment that already sets options in "
+        details = [
+            "It also pins PsyNet, writes constraints.txt, installs packages into "
+            "your active virtual environment, and initialises Git.",
+            "If you only need the template files, run 'psynet scripts scaffold' "
+            "and then 'git init' instead.",
+        ]
+    if "config.txt" in missing_paths:
+        details.append(
+            "If you are upgrading an experiment that already sets options in "
             "Experiment.config, create an empty config.txt with 'touch config.txt' "
             "instead of scaffolding a full template."
         )
-    return message
+    return "\n".join(
+        [
+            f"Run '{command}' to create the PsyNet files this experiment is "
+            f"missing ({', '.join(missing_paths)}).",
+            *details,
+        ]
+    )
 
 
 def _prepare_in_repo_experiment():
@@ -2650,8 +3741,11 @@ def _check_experiment_directory(mode, *, require_git_commit=False):
     require a Git commit for provenance; local debug and test runs may use a
     repository with no commits. Leftover generated ``.dockerignore`` files and
     ``docker/`` helper scripts are removed (custom copies are preserved with a
-    warning). These checks must run before ``redis_vars.clear()`` so users
-    without Redis still see actionable guidance.
+    warning). Standalone experiments must have ``requirements.txt`` and
+    ``constraints.txt`` unless ``SKIP_DEPENDENCY_CHECK`` is set; whether the
+    lockfile is up to date is only checked before remote deployments. These
+    checks must run before ``redis_vars.clear()`` so users without Redis still
+    see actionable guidance.
     """
     prepared = _prepare_in_repo_experiment()
     ensure_deployment_policy()
@@ -2665,14 +3759,12 @@ def _check_experiment_directory(mode, *, require_git_commit=False):
             "deployment exclusions to deploy.toml, then remove .dockerignore."
         )
 
-    missing_boilerplate = missing_after_policy_creation
-    if missing_boilerplate:
-        missing_paths = ", ".join(missing_boilerplate)
+    if missing_after_policy_creation:
         raise click.ClickException(
-            "Experiment directory is missing required PsyNet boilerplate files "
-            f"({missing_paths}). "
-            f"{_missing_boilerplate_fix(mode=mode, missing_paths=missing_boilerplate)}"
+            _missing_boilerplate_message(missing_after_policy_creation)
         )
+    if not prepared and not os.environ.get("SKIP_DEPENDENCY_CHECK"):
+        _check_dependency_files_present()
     # Git provenance (commit SHA and dirty state) is recorded for deployments.
     if not git_repository_available():
         from .light_utils import git_command_available
@@ -2727,6 +3819,11 @@ def _check_experiment_directory(mode, *, require_git_commit=False):
                 "the selection with "
                 f"'dallinger deployment-files list'.\n\n{advice}"
             )
+        ignored_paths = [
+            path
+            for path in ignored_paths
+            if path not in deployment_info.DOWNLOADED_RESOURCE_PATHS
+        ]
         if ignored_paths:
             preview_limit = 10
             preview = "\n".join(f"  {path}" for path in ignored_paths[:preview_limit])
@@ -2749,85 +3846,87 @@ def _check_experiment_directory(mode, *, require_git_commit=False):
             )
 
 
-def run_pre_checks(mode, local_, heroku=False, docker=False, app=None):
+def run_pre_checks(
+    mode,
+    local_,
+    heroku=False,
+    docker=False,
+    app=None,
+    local_packages=(),
+    check_consents=True,
+):
+    """Check the experiment before a launch.
+
+    ``check_consents=False`` skips the consent page check, for apps that only
+    bots take part in and for ``--no-consent`` debug deploys.
+    """
     from .experiment import get_experiment
     from .utils import check_todos_before_deployment
+
+    if heroku and shutil.which("heroku") is None:
+        raise click.UsageError(
+            "Deploying to Heroku needs the Heroku CLI; install it from "
+            "https://devcenter.heroku.com/articles/heroku-cli"
+        )
 
     # Directory readiness is checked earlier in ``_pre_launch`` (before Redis)
     # and directly from ``psynet test local``. Avoid duplicating that work here.
 
     if not local_:
+        # A local-path pin can never deploy, so say so before asking for a
+        # constraints.txt refresh.
+        if mode == "live" or "psynet" not in local_packages:
+            check_psynet_requirement_is_unambiguous()
         _check_constraints_before_remote_deploy()
 
     exp = get_experiment()
     exp.check_config()
     exp.check_size(heroku=heroku)
-    exp.check_consents()
-    exp.check_python_dependencies()
+    if check_consents:
+        try:
+            exp.check_consents()
+        except RuntimeError as e:
+            # The message explains how to add a consent page.
+            raise click.ClickException(str(e)) from e
+    exp._check_background_recording_pages()
 
-    try:
-        with open("requirements.txt", "r") as f:
-            for line in f.readlines():
-                if (
-                    "computational-audition-lab/psynet" in line.lower()
-                    and not user_confirms(
-                        "It looks like you're using an old version of PsyNet in requirements.txt "
-                        "(computational-audition-lab/psynet); "
-                        "the up-to-date version is located at PsyNetDev/PsyNet. Are you sure you want to continue?"
-                    )
-                ):
-                    raise click.Abort
-    except FileNotFoundError:
-        raise click.ClickException(
-            f"requirements.txt is missing from your experiment directory ({os.getcwd()})."
-        )
-
-    if (
-        heroku
-        and docker
-        and not user_confirms(
+    if heroku and docker:
+        _confirm_deployment(
             "Heroku deployment with Docker hasn't been working well recently; experiments have been failing to launch "
             "and returning a psutil version error. Are you sure you want to continue?"
         )
-    ):
-        raise click.Abort
 
     if docker:
         check_dockerfile()
 
     if not local_:
-        init_db(drop_all=True)
-
         config = get_config()
         if not config.ready:
             config.load()
         check_todos_before_deployment()
 
         if docker:
-            if config.get("docker_image_base_name", None) is None:
-                raise click.UsageError(
-                    "docker_image_base_name must be specified in config.txt or ~/.dallingerconfig before you can "
-                    "launch an experiment using Docker. Any image name works unless you push to a "
-                    "registry, for example: \n"
-                    "docker_image_base_name = my-psynet-experiments"
-                )
+            if heroku:
+                from dallinger.docker.tools import image_base_name
+
+                # Heroku Docker deploys push the image. Dallinger checks this
+                # too, but only after ``prepare`` has run.
+                image_base_name(config, None, pushed_by="Heroku with --docker")
             _expected_docker_volumes = "${HOME}/psynet-data/assets:/psynet-data/assets"
-            if _expected_docker_volumes not in config.get(
-                "docker_volumes", ""
-            ) and not user_confirms(
-                "For deploying PsyNet experiments with Docker, you should typically have the following line "
-                "in your config.txt: \n"
-                f"docker_volumes = {_expected_docker_volumes}\n"
-                "You are advised to change this line then retry launching the experiment. "
-                "However, if you're sure you want to continue, enter 'y' and press 'Enter'."
-            ):
-                raise click.Abort
-            if config.get("host") != "0.0.0.0" and not user_confirms(
-                "For deploying PsyNet experiments with Docker, you should typically have host = 0.0.0.0 in config.txt. "
-                "You are advised to change this line then retry launching the experiment. "
-                "However, if you're sure you want to continue, enter 'y' and press 'Enter'."
-            ):
-                raise click.Abort
+            if _expected_docker_volumes not in config.get("docker_volumes", ""):
+                _confirm_deployment(
+                    "For deploying PsyNet experiments with Docker, you should typically have the following line "
+                    "in your config.txt: \n"
+                    f"docker_volumes = {_expected_docker_volumes}\n"
+                    "You are advised to change this line then retry launching the experiment. "
+                    "However, if you're sure you want to continue, enter 'y' and press 'Enter'."
+                )
+            if config.get("host") != "0.0.0.0":
+                _confirm_deployment(
+                    "For deploying PsyNet experiments with Docker, you should typically have host = 0.0.0.0 in config.txt. "
+                    "You are advised to change this line then retry launching the experiment. "
+                    "However, if you're sure you want to continue, enter 'y' and press 'Enter'."
+                )
 
         config.set("id", exp.make_uuid(app))
 
@@ -2847,7 +3946,7 @@ def run_pre_checks(mode, local_, heroku=False, docker=False, app=None):
                 check_prolific_payment(exp, config)
 
         if mode == "sandbox":
-            run_pre_checks_sandbox()
+            run_pre_checks_sandbox(local_packages)
         elif mode == "live":
             run_pre_checks_deploy(local_, recruiter)
 
@@ -2864,10 +3963,18 @@ def _check_constraints_before_remote_deploy():
     _check_constraints()
 
 
-def run_pre_checks_sandbox():
-    check_psynet_requirement_is_unambiguous()
-    check_psynet_requirement_includes_experiment_extra()
-    check_core_dependency_versions_match_requirements()
+def run_pre_checks_sandbox(local_packages=()):
+    """Check the PsyNet and Dallinger pins before a debug deploy.
+
+    Parameters
+    ----------
+    local_packages : tuple of str
+        Packages built into the image from local checkouts. Their pins do not
+        decide what runs, so they are not checked.
+    """
+    if "psynet" not in local_packages:
+        check_psynet_requirement_includes_experiment_extra()
+    check_core_dependency_versions_match_requirements(skip=local_packages)
 
 
 @debug.command("heroku")
@@ -2876,14 +3983,18 @@ def run_pre_checks_sandbox():
 )
 @click.option("--docker", is_flag=True, help="Docker mode.")
 @click.option("--archive", default=None, help="Optional path to an experiment archive.")
+@_option_no_consent
 @option_comment
 @click.pass_context
-def debug__heroku(ctx, app, docker, archive, comment):
+@_holding_experiment_directory
+def debug__heroku(ctx, app, docker, archive, no_consent, comment):
     """
     Debug the experiment on Heroku.
     """
     if docker:
-        debug__docker_heroku(ctx, app, archive, comment=comment)
+        debug__docker_heroku(
+            ctx, app, archive, comment=comment, check_consents=not no_consent
+        )
         return
 
     extras = event_details(comment=comment)
@@ -2899,7 +4010,13 @@ def debug__heroku(ctx, app, docker, archive, comment):
                 **extras,
             )
             _pre_launch(
-                ctx, mode="sandbox", archive=archive, local_=False, heroku=True, app=app
+                ctx,
+                mode="sandbox",
+                archive=archive,
+                local_=False,
+                heroku=True,
+                app=app,
+                check_consents=not no_consent,
             )
             # Note: PsyNet bypasses Dallinger's deploy-from-archive system and uses its own, so we set archive=None.
             result = ctx.invoke(dallinger_sandbox, verbose=True, app=app, archive=None)
@@ -2919,7 +4036,7 @@ def debug__heroku(ctx, app, docker, archive, comment):
         reset_console()
 
 
-def debug__docker_heroku(ctx, app, archive, comment=None):
+def debug__docker_heroku(ctx, app, archive, comment=None, check_consents=True):
     extras = event_details(comment=comment)
     try:
         from dallinger.command_line.docker import sandbox as dallinger_sandbox
@@ -2937,7 +4054,14 @@ def debug__docker_heroku(ctx, app, archive, comment=None):
             **extras,
         )
         _pre_launch(
-            ctx, mode="sandbox", archive=archive, local_=False, docker=True, app=app
+            ctx,
+            mode="sandbox",
+            archive=archive,
+            local_=False,
+            docker=True,
+            heroku=True,
+            app=app,
+            check_consents=check_consents,
         )
         result = ctx.invoke(dallinger_sandbox, verbose=True, app=app)
         _post_deploy(result, **extras)
@@ -2958,32 +4082,52 @@ def debug__docker_heroku(ctx, app, archive, comment=None):
 
 @debug.command("ssh")
 @click.option(
-    "--app", callback=verify_id, default=None, help="Name of the experiment app."
+    "--app",
+    callback=_verify_ssh_app,
+    default=None,
+    help="Name of the experiment app. Defaults to the experiment directory's name.",
 )
 @click.option("--archive", default=None, help="Optional path to an experiment archive.")
-@option_server
-@click.option(
-    "--dns-host",
-    help="DNS name to use. Must resolve all its subdomains to the IP address specified as ssh host",
-)
+@_add_ssh_deployment_options
+@_use_local_psynet_option
 @option_comment
-@option_ingress
 @_use_local_dallinger_option
 @_option_ssh_update
+@_option_no_consent
 @click.pass_context
-def debug__docker_ssh(
-    ctx,
-    app,
-    archive,
-    server,
-    dns_host,
-    comment,
-    ingress=None,
-    use_local_dallinger=False,
-    update=False,
-):
+@_holding_experiment_directory
+def debug__docker_ssh(ctx, no_consent, **options):
     """
     Debug the experiment on a remote server via SSH.
+    """
+    _debug_ssh(ctx, check_consents=not no_consent, **options)
+
+
+def _debug_ssh(
+    ctx,
+    *,
+    app,
+    server,
+    dns_host,
+    archive=None,
+    comment=None,
+    ingress=None,
+    use_local_psynet=False,
+    use_local_dallinger=False,
+    update=False,
+    yes=False,
+    performance_test_app=False,
+    check_consents=True,
+):
+    """Deploy or update ``app`` in debug mode, as ``psynet debug ssh`` does; return Dallinger's result and the launch-info path.
+
+    The app's environment sets ``debug_ssh_app``, which lets ``psynet
+    destroy ssh`` destroy it when its pending async jobs can't be checked.
+    With ``performance_test_app``, the app is one that ``psynet
+    performance-test ssh`` deploys for its tests: its environment also sets
+    ``performance_test_app`` and, if it uses local checkouts,
+    ``performance_test_local_packages``, :func:`_pre_launch` relaxes its checks, and an
+    update isn't confirmed first, as with ``yes``.
     """
     extras = event_details(comment=comment)
     try:
@@ -2991,6 +4135,7 @@ def debug__docker_ssh(
 
         _validate_ssh_deploy_update(app, archive, update)
         _configure_dallinger_image_source(use_local_dallinger=use_local_dallinger)
+        local_packages = _local_packages(use_local_psynet, use_local_dallinger)
 
         _append_deployment_event_if_in_experiment(
             "sandbox.requested",
@@ -3000,7 +4145,7 @@ def debug__docker_ssh(
             mode="sandbox",
             **extras,
         )
-        _pre_launch(
+        app = _pre_launch(
             ctx,
             mode="sandbox",
             archive=archive,
@@ -3010,20 +4155,38 @@ def debug__docker_ssh(
             server=server,
             app=app,
             update=update,
-        )
-
-        # Note: PsyNet bypasses Dallinger's deploy-from-archive system and uses its own, so we set archive_path=None.
-        result = _invoke_docker_ssh_deploy(
-            ctx,
-            sandbox,
-            server=server,
-            dns_host=dns_host,
-            app=app,
+            confirm_update=not (yes or performance_test_app),
+            local_packages=local_packages,
+            performance_test_app=performance_test_app,
+            check_consents=check_consents,
             ingress=ingress,
-            update=update,
+            dns_host=dns_host,
         )
+        config_options = {"debug_ssh_app": "true"}
+        if performance_test_app:
+            config_options["performance_test_app"] = "true"
+            if local_packages:
+                config_options["performance_test_local_packages"] = ",".join(
+                    local_packages
+                )
 
-        _post_deploy(result, **extras)
+        with _local_image_packages(local_packages):
+            # Note: PsyNet bypasses Dallinger's deploy-from-archive system and uses its own, so we set archive_path=None.
+            result = _invoke_docker_ssh_deploy(
+                ctx,
+                sandbox,
+                server=server,
+                dns_host=dns_host,
+                app=app,
+                ingress=ingress,
+                update=update,
+                config_options=config_options,
+                dallinger_summary=False,
+            )
+
+        launch_info = _post_deploy(result, **extras)
+        if not performance_test_app:
+            _print_ssh_ready(result, launch_info, update=update)
     except Exception as error:
         _append_deployment_event_if_in_experiment(
             "sandbox.failed",
@@ -3037,6 +4200,7 @@ def debug__docker_ssh(
         raise
     finally:
         _cleanup_exp_directory()
+    return result, launch_info
 
 
 ##########
@@ -3058,9 +4222,6 @@ def install_autocomplete():
     This command automatically detects your shell (bash or zsh) and adds the appropriate
     completion setup to your shell configuration file.
     """
-    import os
-    import subprocess
-
     # Get the directory where this script is located
     script_dir = os.path.dirname(os.path.abspath(__file__))
     psynet_root = os.path.dirname(script_dir)
@@ -3093,6 +4254,7 @@ def install_autocomplete():
 #######################
 def _run_installation_update(dallinger_version, psynet_version, verbose):
     """Update the locally installed Dallinger and PsyNet packages."""
+    from .experiment_scaffold import get_editable_dallinger_source
 
     def _git_checkout(version, cwd, capture_output):
         with yaspin(text=f"Checking out {version}...", color="green") as spinner:
@@ -3154,7 +4316,8 @@ def _run_installation_update(dallinger_version, psynet_version, verbose):
     # Dallinger
     log("Updating Dallinger...")
     cwd = dallinger_dir()
-    if is_editable("dallinger"):
+    dallinger_is_editable = get_editable_dallinger_source() is not None
+    if dallinger_is_editable:
         _prepare(
             dallinger_version,
             "Dallinger",
@@ -3162,7 +4325,7 @@ def _run_installation_update(dallinger_version, psynet_version, verbose):
             capture_output,
         )
 
-    if is_editable("dallinger"):
+    if dallinger_is_editable:
         text = "Installing base packages and development requirements..."
         install_command = "pip install --editable '.[data]'"
     else:
@@ -3173,7 +4336,7 @@ def _run_installation_update(dallinger_version, psynet_version, verbose):
         text=text,
         color="green",
     ) as spinner:
-        if is_editable("dallinger"):
+        if dallinger_is_editable:
             subprocess.run(
                 ["pip3 install -r dev-requirements.txt"],
                 shell=True,
@@ -3295,14 +4458,6 @@ def get_version(project_name):
     )
 
 
-def is_editable(project):
-    for path_item in sys.path:
-        egg_link = os.path.join(path_item, project + ".egg-link")
-        if os.path.isfile(egg_link):
-            return True
-    return False
-
-
 ############
 # estimate #
 ############
@@ -3311,11 +4466,8 @@ def _estimate(mode):
     from .utils import get_config
 
     experiment_class = import_local_experiment()["class"]
-    wage_per_hour = get_config().get("wage_per_hour")
-
     config = get_config()
-    if not config.ready:
-        config.load()
+    wage_per_hour = config.get("wage_per_hour")
 
     if mode in ["reward", "both"]:
         max_reward = experiment_class.estimated_max_reward(wage_per_hour)
@@ -3480,38 +4632,48 @@ def check_dockerfile():
         )
 
 
-def _check_constraints(spinner=None):
-    directory = os.getcwd()
+def _missing_requirements_message():
+    """Explain how to recreate a missing ``requirements.txt``."""
+    return (
+        "requirements.txt is missing from this experiment "
+        f"({Path.cwd() / 'requirements.txt'}). Recreate it with "
+        "'psynet scripts scaffold' (or 'psynet setup', which also installs "
+        "the packages), then add any extra packages your experiment needs."
+    )
 
-    # Freshness uses the same MD5-in-lockfile rule as ``psynet setup``.
-    requirements_path = Path(directory) / "requirements.txt"
-    constraints_path = Path(directory) / "constraints.txt"
 
+def _check_dependency_files_present():
+    """Raise ``click.ClickException`` if ``requirements.txt`` or ``constraints.txt`` is missing."""
+    requirements_path = Path.cwd() / "requirements.txt"
+    constraints_path = Path.cwd() / "constraints.txt"
     if not requirements_path.exists():
-        if spinner:
-            spinner.fail("✘")
+        raise click.ClickException(_missing_requirements_message())
+    if not constraints_path.exists():
         raise click.ClickException(
-            "Experiment directory is missing a requirements.txt file. "
-            "You need to create this file and put your Python package dependencies (e.g. psynet) in it."
+            f"constraints.txt is missing from this experiment ({constraints_path}). "
+            "PsyNet needs it so every install and deployment uses the same "
+            "package versions. Create it with:\n"
+            "  psynet generate-constraints\n"
+            "or run 'psynet setup', which also installs the packages."
         )
-        # raise click.Abort()
 
+
+def _check_constraints(spinner=None):
+    # Freshness uses the same MD5-in-lockfile rule as ``psynet setup``.
+    requirements_path = Path.cwd() / "requirements.txt"
+    constraints_path = Path.cwd() / "constraints.txt"
     generate_constraints_cmd = (
         "    psynet setup\n"
         "or only refresh the lockfile with:\n"
         "    psynet generate-constraints"
     )
 
-    if not constraints_path.exists():
+    try:
+        _check_dependency_files_present()
+    except click.ClickException:
         if spinner:
             spinner.fail("✘")
-        raise click.ClickException(
-            "Error: Experiment directory is missing a constraints.txt file. "
-            "Standalone experiments need this lockfile so installs are "
-            "reproducible. Please check that your requirements.txt file is "
-            "up-to-date, then create constraints.txt by running:\n"
-            + generate_constraints_cmd
-        )
+        raise
 
     from .constraints_compile import (
         constraints_are_hand_written,
@@ -3546,7 +4708,7 @@ def check_psynet_requirement_is_unambiguous():
 
     Raises
     ------
-    ValueError
+    click.ClickException
         If the PsyNet requirement is missing or ambiguous.
     """
     environment_variable = "SKIP_CHECK_PSYNET_VERSION_REQUIREMENT"
@@ -3556,23 +4718,55 @@ def check_psynet_requirement_is_unambiguous():
         )
         return
 
-    with yaspin(
-        text="Verifying PsyNet version in requirements.txt...",
-        color="green",
-    ) as spinner:
+    with spinner("Verifying PsyNet version in requirements.txt...") as sp:
         requirement = get_psynet_requirement()
         valid = requirement is not None and is_unambiguous_psynet_requirement(
             requirement
         )
 
-        if valid:
-            spinner.ok("✔")
-        else:
-            spinner.color = "red"
-            spinner.fail("✗")
+        if sp is not None:
+            if valid:
+                sp.ok("✔")
+            else:
+                sp.color = "red"
+                sp.fail("✗")
 
         if not valid:
-            raise ValueError(_ambiguous_psynet_requirement_message(requirement))
+            raise click.ClickException(
+                _ambiguous_psynet_requirement_message(requirement)
+            )
+
+
+def confirm_deploying_development_psynet():
+    """Ask before a live remote deployment installs a development PsyNet.
+
+    Release pins (``14.0.0``, ``14.0.0rc1`` or the tag ``v14.0.0``) pass
+    silently. A commit, an alpha, or an entry accepted only because
+    ``SKIP_CHECK_PSYNET_VERSION_REQUIREMENT`` is set is a development version.
+    Setting that variable replaces the question with a warning.
+
+    Raises
+    ------
+    click.exceptions.Exit
+        With exit code 1 if the user declines to deploy a development version.
+    """
+    requirement = get_psynet_requirement()
+    if requirement and is_release_version_specifier(specified_version(requirement)):
+        return
+
+    message = (
+        "requirements.txt installs a development version of PsyNet, not a release:\n"
+        f"  {requirement or '(no PsyNet entry)'}\n"
+        "Live experiments should normally pin a PsyNet release, for example "
+        "psynet[experiment]==<version>."
+    )
+    if os.environ.get("SKIP_CHECK_PSYNET_VERSION_REQUIREMENT"):
+        click.echo(f"Warning: {message}", err=True)
+        return
+    _confirm_deployment(
+        f"{message}\nDeploy it anyway? (Set SKIP_CHECK_PSYNET_VERSION_REQUIREMENT=1 "
+        "to skip this question.)"
+    )
 
 
 def check_psynet_requirement_includes_experiment_extra():
@@ -3596,16 +4790,17 @@ def check_psynet_requirement_includes_experiment_extra():
         )
         return
 
-    with yaspin(
-        text="Verifying that requirements.txt installs psynet[experiment]...",
-        color="green",
-    ) as spinner:
+    with spinner(
+        "Verifying that requirements.txt installs psynet[experiment]..."
+    ) as sp:
         requirement = get_psynet_requirement()
         if requirement is None or requirement_includes_experiment_extra(requirement):
-            spinner.ok("✔")
+            if sp is not None:
+                sp.ok("✔")
             return
-        spinner.color = "red"
-        spinner.fail("✗")
+        if sp is not None:
+            sp.color = "red"
+            sp.fail("✗")
 
     suggested = _requirement_with_experiment_extra(requirement)
     raise ValueError(
@@ -3647,38 +4842,57 @@ def _requirement_with_experiment_extra(requirement: str) -> str:
 def _is_local_psynet_requirement(requirement: str) -> bool:
     """Return whether a PsyNet requirement points at a local filesystem path."""
     compact = requirement.lower().replace(" ", "")
-    return compact.startswith("-e") or "file://" in compact
+    return (
+        compact.startswith(("-e", ".", "/", "~"))
+        or "file://" in compact
+        or re.search(r"@[./~]", compact) is not None
+        or compact.endswith(".whl")
+    )
 
 
 def _ambiguous_psynet_requirement_message(requirement: str | None) -> str:
     """Build the deploy-time error for a missing or ambiguous PsyNet pin."""
-    branch_note = (
-        "This means you can't just give a branch name, e.g. master; you have to "
-        "specify a particular version or a commit hash."
-    )
+    is_release = re.fullmatch(r"\d+\.\d+\.\d+(?:rc\d+)?", __version__)
+    version = __version__ if is_release else "<version>"
+    commit = "45f317688af59350f9a6f3052fd73076318f2775"
     examples = [
-        "* psynet[experiment]==10.1.1",
-        "* psynet[experiment]@git+https://gitlab.com/PsyNetDev/PsyNet@v10.1.1#egg=psynet",
-        "* psynet[experiment]@git+https://gitlab.com/PsyNetDev/PsyNet@45f317688af59350f9a6f3052fd73076318f2775#egg=psynet",
-        "* psynet[experiment]@git+https://gitlab.com/alice/PsyNet@45f317688af59350f9a6f3052fd73076318f2775#egg=psynet",
-        "* psynet[experiment]@git+https://gitlab.com/PsyNetDev/PsyNet@45f31768#egg=psynet",
+        f"* psynet[experiment]=={version}",
+        f"* psynet[experiment]@git+https://gitlab.com/PsyNetDev/PsyNet@v{version}#egg=psynet",
+        f"* psynet[experiment]@git+https://gitlab.com/PsyNetDev/PsyNet@{commit}#egg=psynet",
+        f"* psynet[experiment]@git+https://gitlab.com/alice/PsyNet@{commit}#egg=psynet",
+        f"* psynet[experiment]@git+https://gitlab.com/PsyNetDev/PsyNet@{commit[:8]}#egg=psynet",
     ]
 
-    parts = [
-        "When deploying an experiment, you need to specify PsyNet in an "
-        "unambiguous way. " + branch_note,
-    ]
+    local = requirement is not None and _is_local_psynet_requirement(requirement)
+    if local:
+        parts = [
+            "requirements.txt installs PsyNet from a local path (an editable, "
+            "directory or wheel install), which the deploy server can't "
+            "install. Pin a published version or a pushed Git commit instead."
+        ]
+    else:
+        parts = [
+            "When deploying an experiment, you need to specify PsyNet in an "
+            "unambiguous way. This means you can't just give a branch name, "
+            "e.g. master; you have to specify a particular version or a "
+            "commit hash."
+        ]
     if requirement:
         parts.append(f"\n\nYour current requirements.txt entry is:\n  {requirement}")
-        if _is_local_psynet_requirement(requirement):
-            parts.append(
-                "\n\nLocal path, wheel and editable installs cannot be resolved "
-                "on a remote deploy server. Replace this entry with a published "
-                "version or a pushed Git commit (see the examples below). If you "
-                "developed against a local PsyNet checkout, re-run:\n"
-                "  psynet setup --psynet-source commit\n"
-                "to pin a pushed Git commit before deploying."
-            )
+    if local:
+        parts.append(
+            "\n\nIf you developed against a local PsyNet checkout, re-run:\n"
+            "  psynet setup --psynet-source commit\n"
+            "to pin a pushed Git commit before deploying."
+        )
+    from .experiment_scaffold import get_editable_psynet_source
+
+    if get_editable_psynet_source() is not None:
+        parts.append(
+            "\n\nTo try your editable PsyNet checkout on a server without "
+            "pinning it, add --use-local-psynet to 'psynet debug ssh' or "
+            "'psynet performance-test ssh'. 'psynet deploy' always needs a pin."
+        )
     parts.append(
         "\n\nExamples:\n"
         + "\n".join(examples)
@@ -3866,8 +5080,11 @@ def export__heroku(ctx, app, **kwargs):
     "--app",
     default=None,
     required=False,
-    callback=verify_id,
-    help=("Name of the app to export (optional if only one running app is available)"),
+    callback=_verify_existing_ssh_app,
+    help=(
+        "Name of the app to export, as listed by `psynet apps ssh` (optional if "
+        "only one running app is available)"
+    ),
 )
 @option_server
 @export_arguments
@@ -3876,6 +5093,8 @@ def export__docker_ssh(ctx, app, server, **kwargs):
     """
     Export the experiment from a remote server via Docker and SSH.
     """
+    if app:
+        _require_ssh_apps_exist(server, [app])
     app = _resolve_ssh_app(ctx, app, server)
     _awaken_ssh_app(server, app)
     export_(
@@ -3887,6 +5106,7 @@ def export__docker_ssh(ctx, app, server, **kwargs):
         local=False,
         server=server,
         docker_ssh=True,
+        pending_jobs=_fetch_ssh_pending_async_jobs_for_export(app, server),
         **kwargs,
     )
 
@@ -3908,6 +5128,7 @@ def export_(
     transfer="auto",
     allow_project_mismatch=False,
     comment=None,
+    pending_jobs=None,
     **kwargs,
 ):
     """
@@ -3948,6 +5169,10 @@ def export_(
     because for remote experiments it opens an SSH tunnel to the experiment
     database. Server-built exports do not need them: they take the experiment's
     identity from an authenticated preflight instead.
+
+    ``pending_jobs`` is a remote app's async job summary, taken before the
+    export (see :func:`_fetch_ssh_pending_async_jobs`); local exports read their
+    own. A warning about pending jobs ends the output.
     """
     anonymize = kwargs.pop("anonymize", None)
     _warn_deprecated_export_options(
@@ -3970,9 +5195,7 @@ def export_(
 
     experiment_class = import_local_experiment()["class"]
 
-    config = get_config()
-    if not config.ready:
-        config.load()
+    config = get_config(load=True)
 
     if local:
         exp_variables = get_exp_variables()
@@ -3981,7 +5204,7 @@ def export_(
         )
         deployment_id = exp_variables["deployment_id"]
         assert len(deployment_id) > 0
-        _load_runtime_server_config(config, deployment_id=deployment_id)
+        load_runtime_server_config(config, deployment_id=deployment_id)
     else:
         exp_variables = {}
         deployment_id = None
@@ -4006,7 +5229,7 @@ def export_(
     shutil.rmtree(staging, ignore_errors=True)
     try:
         if local:
-            _build_local_export(str(staging), assets)
+            pending_jobs = _build_local_export(str(staging), assets)
         else:
             _fetch_remote_export(
                 experiment_class,
@@ -4047,14 +5270,49 @@ def export_(
         event_local_id,
         **extras,
     )
+    _warn_export_misses_pending_jobs(pending_jobs)
 
 
 def _build_local_export(export_path, assets):
-    """Build an export directly from the local deployment's database."""
+    """Build an export directly from the local deployment's database.
+
+    Returns
+    -------
+    dict or None
+        The pending async job summary taken before the export; see
+        :func:`_get_local_pending_async_jobs`.
+    """
     from .export.service import build_export_tree
 
+    pending_jobs = _get_local_pending_async_jobs()
     log(f"Building export in {export_path}")
     build_export_tree(export_path, assets=assets, local=True)
+    return pending_jobs
+
+
+def _get_local_pending_async_jobs():
+    """Summarize the local database's pending async jobs.
+
+    Returns
+    -------
+    dict or None
+        The summary from :func:`psynet.async_job._get_pending_job_summary`,
+        or ``None`` after printing a warning if the database could not be
+        queried.
+    """
+    from sqlalchemy.exc import DBAPIError
+
+    from .async_job import _get_pending_job_summary
+
+    try:
+        return _get_pending_job_summary()
+    except DBAPIError as exc:
+        db.session.rollback()
+        log(
+            "WARNING: Skipped the check for pending async jobs: "
+            f"could not query the database ({exc.orig})."
+        )
+        return None
 
 
 def _normalize_public_origin(value):
@@ -4081,7 +5339,7 @@ def _normalize_public_origin(value):
 
 
 def _latest_launch_record(app, server):
-    """Return the newest local launch note for this app on this server."""
+    """Return the newest local launch note for this app on this server, with its ``deployment_id``."""
     root = Path("~/psynet-data/launch-data").expanduser()
     if not root.is_dir():
         return None
@@ -4096,13 +5354,20 @@ def _latest_launch_record(app, server):
         if payload.get("app") != app or payload.get("server") != server:
             continue
         if mtime >= chosen_mtime:
-            chosen = payload
+            chosen = {**payload, "deployment_id": path.parent.name}
             chosen_mtime = mtime
     return chosen
 
 
 def _remote_public_origin(app, server):
-    """Read ``public_origin`` from the server's deployment manifest."""
+    """Return an SSH app's public origin as recorded on the server.
+
+    The app's deployment manifest gives it when present. Older classic apps
+    have no manifest, so their Caddy routes give it instead: an app with its
+    own site in ``caddy.d/<app>`` is served at that site's address, and one
+    on the server's root domain (``root.d/<app>``, or older Dallinger's
+    Caddyfile routing the root site to the app) at the Caddyfile's own site.
+    """
     if not isinstance(app, str) or not re.fullmatch(
         r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", app
     ):
@@ -4111,33 +5376,78 @@ def _remote_public_origin(app, server):
 
     from .export.client import SshSession
 
-    command = f'cat "$HOME/dallinger/{shlex.quote(app)}/deployment.json"'
+    marker = "#== psynet-file "
+    command = (
+        "cd ~/dallinger || exit 0; "
+        f"echo '{marker}manifest'; cat {app}/deployment.json 2>/dev/null; "
+        f"echo '{marker}site'; cat caddy.d/{app} 2>/dev/null; "
+        f"echo '{marker}caddyfile'; cat Caddyfile 2>/dev/null; "
+        f"test -f root.d/{app} && echo '{marker}root'; true"
+    )
     try:
         with SshSession(server) as session:
-            raw = session.executor.run(command, raise_=False)
+            raw = session.executor.run(f"sh -c {shlex.quote(command)}", raise_=False)
     except (ExecuteException, OSError, KeyError) as exc:
-        log(f"Could not read the remote deployment manifest: {exc}")
+        log(f"Could not read the app's deployment record on the server: {exc}")
         return None
+    files = dict(
+        section.partition("\n")[::2] for section in (raw or "").split(marker)[1:]
+    )
     try:
-        payload = json.loads(raw or "")
+        manifest = json.loads(files.get("manifest") or "{}")
     except json.JSONDecodeError:
-        return None
-    return _normalize_public_origin(payload.get("public_origin"))
+        manifest = {}
+    origin = _normalize_public_origin(
+        manifest.get("public_origin") if isinstance(manifest, dict) else None
+    )
+    # Older Dallinger's root Caddyfile doesn't import caddy.d, so a leftover
+    # site there isn't served; the root route takes precedence.
+    caddyfile = files.get("caddyfile") or ""
+    if origin is None and (
+        "root" in files or f"reverse_proxy {app}_web:5000" in caddyfile
+    ):
+        origin = _caddy_site_origin(caddyfile)
+    if origin is None and files.get("site"):
+        origin = _caddy_site_origin(files["site"])
+    return origin
+
+
+def _caddy_site_origin(caddy_config):
+    """Return the HTTPS origin of the first site in a Caddy configuration, or ``None``."""
+    for line in caddy_config.splitlines():
+        # Site blocks start unindented; the directives inside them don't.
+        # Snippets start with "(" and named matchers with "@".
+        match = re.fullmatch(r"([^\s{}#(@][^{}#]*?)\s*\{\s*(#.*)?", line)
+        if not match:
+            continue
+        address = match[1].replace(",", " ").split()[0]
+        if "://" not in address:
+            address = f"https://{address}"
+        # Later sites, such as the logs site, belong to something else.
+        return _normalize_public_origin(address)
+    return None
 
 
 def _ssh_dashboard_endpoint(app, server, config):
     """Dashboard address and credentials for an SSH deployment.
 
-    Cloudflare apps are not served at ``https://<app>.<ssh-host>``. The
-    deploy records the public origin locally; the server manifest is the
-    fallback when that note is missing.
+    Cloudflare apps and apps on the server's root domain are not served at
+    ``https://<app>.<ssh-host>``. The deploy records the public origin
+    locally; the server (see :func:`_remote_public_origin`) is the fallback
+    when that note is missing. The note's dashboard credentials take
+    precedence over the local config, which may lack them.
+
+    Raises
+    ------
+    KeyError
+        If neither the note nor the config has dashboard credentials.
     """
     from .export.client import DashboardEndpoint
 
     record = _latest_launch_record(app, server)
     origin = None
-    user = config.get("dashboard_user")
-    password = config.get("dashboard_password")
+    user = config.get("dashboard_user", None)
+    password = config.get("dashboard_password", None)
     if record:
         origin = _normalize_public_origin(record.get("public_origin"))
         record_user = record.get("dashboard_user")
@@ -4145,11 +5455,123 @@ def _ssh_dashboard_endpoint(app, server, config):
         if record_user and record_password:
             user = record_user
             password = record_password
+    if not (user and password):
+        raise KeyError("dashboard_user and dashboard_password")
     if origin is None:
         origin = _remote_public_origin(app, server)
     if origin is None:
         origin = get_experiment_url(app, server)
+        log(
+            f"Found no record of {app}'s address on this computer or {server}; "
+            f"assuming {origin}."
+        )
     return DashboardEndpoint(base_url=origin, auth=(user, password))
+
+
+_PENDING_JOB_CHECK_TIMEOUT_S = 30
+
+
+class _PendingJobCheckError(Exception):
+    """The check for an SSH app's pending async jobs could not run; the message says why."""
+
+
+def _fetch_ssh_pending_async_jobs(app, server):
+    """Ask a docker-ssh app which async jobs are still pending.
+
+    ``psynet async-job-status`` runs in the app's web container over SSH, so
+    the check doesn't depend on the app's public address, which a Cloudflare
+    tunnel or DNS may make unreachable, or on dashboard credentials on this
+    computer. Wake a hibernated app first (see :func:`_awaken_ssh_app`).
+
+    Parameters
+    ----------
+    app : str
+        The app name.
+    server : str
+        The configured SSH server.
+
+    Returns
+    -------
+    dict
+        The summary of :func:`psynet.async_job._get_pending_job_summary`.
+
+    Raises
+    ------
+    _PendingJobCheckError
+        If the app could not be checked, including when it doesn't answer
+        within ``_PENDING_JOB_CHECK_TIMEOUT_S`` seconds.
+    """
+    import paramiko
+
+    from .perf_ssh import RemoteApp
+
+    try:
+        remote = RemoteApp(_ssh_executor(server), app, server)
+        return remote.run_psynet(
+            "async-job-status", timeout_s=_PENDING_JOB_CHECK_TIMEOUT_S
+        )
+    except (click.ClickException, RuntimeError, OSError, paramiko.SSHException) as e:
+        if "No such command" in str(e):
+            reason = f"{app} runs a PsyNet version without this check"
+        else:
+            reason = f"could not query {app}'s web container on {server} ({e})"
+        raise _PendingJobCheckError(reason) from e
+
+
+def _fetch_ssh_pending_async_jobs_for_export(app, server):
+    """Return :func:`_fetch_ssh_pending_async_jobs`, or ``None`` after a warning if the check can't run."""
+    try:
+        return _fetch_ssh_pending_async_jobs(app, server)
+    except _PendingJobCheckError as e:
+        log(
+            f"WARNING: Skipped the check for pending async jobs: {e}. The export "
+            "continues, but it will not include the results of jobs that haven't "
+            "finished; check the app's logs to see whether any are still running."
+        )
+        return None
+
+
+@psynet.command("async-job-status", hidden=True)
+@click.option("--json-output", required=True, type=click.Path(dir_okay=False))
+def async_job_status(json_output):
+    """
+    Write the running app's pending async jobs to --json-output; used by ``psynet destroy ssh`` and ``psynet export ssh``.
+    """
+    from .async_job import _get_pending_job_summary
+    from .experiment import get_experiment
+
+    load_runtime_server_config()
+    # Registers the experiment's own async job classes, whose rows count too.
+    get_experiment()
+    with open(json_output, "w") as f:
+        json.dump(_get_pending_job_summary(), f)
+
+
+def _warn_export_misses_pending_jobs(summary):
+    """Warn that an export lacks the results of pending async jobs."""
+    if summary and summary["total"]:
+        from .async_job import _describe_pending_jobs
+
+        log(
+            f"WARNING: {_describe_pending_jobs(summary)}. This export will not "
+            "include their results; export again once they have finished."
+        )
+
+
+@contextmanager
+def _export_step(text):
+    """Print ``text`` as a step line, such as ``Downloading export...``.
+
+    A terminal shows a spinner while the step runs and keeps the same line
+    as redirected output once it succeeds.
+    """
+    if not sys.stdout.isatty():
+        click.echo(f"{text}...")
+        yield
+        return
+    with yaspin(text=f"{text}...", color="green"):
+        yield
+    click.echo(f"{text}...")
 
 
 def _fetch_remote_export(
@@ -4236,11 +5658,10 @@ def _fetch_remote_export(
             download_dir = tempfile.mkdtemp(prefix="psynet-export-download-")
             try:
                 archive_path = os.path.join(download_dir, "export.zip")
-                with yaspin(text="Downloading export", color="green") as spinner:
+                with _export_step("Downloading export"):
                     download_archive(
                         endpoint, archive_path, assets=assets, asset_bytes=asset_bytes
                     )
-                    spinner.ok("✔")
                 return extract_archive(archive_path, export_path)
             finally:
                 shutil.rmtree(download_dir, ignore_errors=True)
@@ -4250,16 +5671,13 @@ def _fetch_remote_export(
             try:
                 plan = plan_asset_transfer(export_path)
                 rsync_source, ssh_command = ssh_rsync_source(server, ssh_session)
-                with yaspin(
-                    text="Fetching missing asset bytes", color="green"
-                ) as spinner:
+                with _export_step("Downloading media files"):
                     materialized = hydrate_assets(
                         export_path,
                         plan,
                         rsync_source=rsync_source,
                         ssh_command=ssh_command,
                     )
-                    spinner.ok("✔")
             except TransferError as exc:
                 # The server can always read its own asset files, so an archive
                 # is still worth trying before giving up on the export.
@@ -4277,7 +5695,8 @@ def _fetch_remote_export(
                 shutil.rmtree(export_path, ignore_errors=True)
                 manifest = download_into_staging("include")
             else:
-                log(f"Materialized {materialized} asset(s) from the local cache.")
+                if materialized:
+                    log(f"Materialized {materialized} asset(s) from the local cache.")
                 from .export.asset_cache import warn_if_cache_oversized
 
                 oversized = warn_if_cache_oversized()
@@ -4466,7 +5885,7 @@ def rpdb(ip, port):
 @click.argument("path")
 @require_exp_directory
 def load(path):
-    """Replace the local database with a provided zip file.
+    """Replace the local database with an export folder or zip file.
 
     Stop ``psynet debug`` and any other client using this database role first.
     The command refuses to drop tables while another client using the same
@@ -4541,20 +5960,187 @@ def destroy__heroku(ctx, app, comment):
     """
     Destroy the experiment on Heroku.
     """
-    _destroy(
+    if not _destroy(
         ctx,
         dallinger.command_line.destroy,
         app=app,
         comment=comment,
-    )
+    ):
+        raise click.Abort()
 
 
 def user_confirms(question, default=False):
     """
     Like click.confirm but safe for using within our wrapped Docker commands.
+
+    A piped answer isn't echoed, so the prompt line is ended here instead.
     """
-    print(question + " Enter 'y' for yes, 'n' for no.")
-    return click.confirm("", default=default)
+    print(question)
+    try:
+        return click.confirm("", default=default)
+    finally:
+        if not _stdin_is_interactive():
+            click.echo()
+
+
+def _confirm_deployment(question):
+    """Ask ``question`` before a deployment and cancel it if the user declines.
+
+    Raises
+    ------
+    click.exceptions.Exit
+        With exit code 1 if the user declines.
+    """
+    if not user_confirms(question):
+        click.echo("Deployment cancelled.", err=True)
+        raise click.exceptions.Exit(1)
+
+
+def _stdin_is_interactive():
+    """Return whether stdin is a terminal, so the user can answer a prompt."""
+    return sys.stdin.isatty()
+
+
+def _confirm_destroy_with_pending_jobs(
+    app, summary, ask_for_confirmation, discard_pending_jobs=False
+):
+    """Report an app's pending async jobs and decide whether to destroy it.
+
+    Parameters
+    ----------
+    app : str
+        The app name.
+    summary : dict
+        The output of :func:`_fetch_ssh_pending_async_jobs`.
+    ask_for_confirmation : bool
+        Whether the user may be asked. When ``False`` (several apps, or
+        ``--yes``), or when stdin is not a terminal, an app with
+        pending jobs is not destroyed.
+    discard_pending_jobs : bool
+        Destroy the app even if jobs are pending, after reporting them.
+
+    Returns
+    -------
+    bool
+        Whether the app may be destroyed.
+    """
+    if not summary or not summary["total"]:
+        return True
+    from .async_job import _describe_pending_jobs
+
+    if discard_pending_jobs:
+        log(
+            f"WARNING: {app}: {_describe_pending_jobs(summary)}. Discarding them "
+            "because --discard-pending-jobs was passed."
+        )
+        return True
+    log(
+        f"WARNING: {app}: {_describe_pending_jobs(summary)}. Destroying the app "
+        "now loses their results. Wait for them to finish, then run "
+        "`psynet export ssh` again before destroying the app."
+    )
+    if ask_for_confirmation and _stdin_is_interactive():
+        return user_confirms(f"Destroy {app} anyway?", default=False)
+    log(f"Not destroying {app}. Pass --discard-pending-jobs to destroy it anyway.")
+    return False
+
+
+# Config values in a docker-ssh app's compose file, which Dallinger writes as
+# ``    key: "value"`` in the environment of the app's server processes.
+_COMPOSE_SETTING = r'(?m)^\s+{}:\s*"?([^"\n]*)"?\s*$'
+
+
+def _read_ssh_compose_file(server, app):
+    """Return an SSH app's compose file, or ``None`` if it can't be read in full.
+
+    The compose file is read rather than the app's config in its web
+    container, which may not be running. A read that fails or times out
+    returns ``None``, because part of the file could miss settings or services.
+    """
+    import paramiko
+    from dallinger.command_line.docker_ssh import ExecuteException
+
+    cmd = f"cat ~/dallinger/{shlex.quote(app)}/docker-compose.yml"
+    try:
+        status, compose, _ = _ssh_executor(server).run_with_status(
+            _with_remote_timeout(cmd, _PENDING_JOB_CHECK_TIMEOUT_S)
+        )
+    except (ExecuteException, OSError, KeyError, paramiko.SSHException) as e:
+        log(f"Could not read {app}'s compose file on {server}: {e}")
+        return None
+    return compose if status == 0 and compose else None
+
+
+def _compose_settings(compose, *keys):
+    """Return config values from an SSH app's compose file, or ``None`` for each that it lacks."""
+    matches = [re.search(_COMPOSE_SETTING.format(key), compose or "") for key in keys]
+    return [match[1].strip().lower() if match else None for match in matches]
+
+
+def _is_debug_ssh_app(compose):
+    """Say whether ``psynet debug ssh`` deployed an SSH app, from the ``debug_ssh_app`` config in its compose file.
+
+    Apps whose compose file couldn't be read (``None``) count as not deployed
+    by ``psynet debug ssh``.
+    """
+    (debug_ssh_app,) = _compose_settings(compose, "debug_ssh_app")
+    return debug_ssh_app == "true"
+
+
+def _ssh_app_update_command(server, app):
+    """Return the command that updates an SSH app in place, or ``None`` if its compose file doesn't say."""
+    mode, performance_test_app = _compose_settings(
+        _read_ssh_compose_file(server, app), "mode", "performance_test_app"
+    )
+    if performance_test_app == "true":
+        return f"psynet performance-test ssh --app {app}"
+    command = _SSH_COMMAND_FOR_MODE.get(mode)
+    return f"{command} --app {app} --update" if command else None
+
+
+def _destroy_without_pending_job_check(app, server, error, discard_pending_jobs):
+    """Decide whether to destroy an SSH app whose pending async jobs couldn't be checked.
+
+    It is destroyed with ``discard_pending_jobs`` (with a warning), or silently
+    if ``psynet debug ssh`` deployed it (see :func:`_is_debug_ssh_app`).
+
+    Parameters
+    ----------
+    app : str
+        The app name.
+    server : str
+        The configured SSH server.
+    error : _PendingJobCheckError
+        Why the check couldn't run.
+    discard_pending_jobs : bool
+        Whether ``--discard-pending-jobs`` was passed.
+
+    Returns
+    -------
+    bool
+        Whether the app may be destroyed.
+    """
+    problem = f"Could not check {app} for pending async jobs: {error}."
+    if discard_pending_jobs:
+        log(
+            f"WARNING: {problem} Destroying it anyway because "
+            "--discard-pending-jobs was passed."
+        )
+        return True
+    compose = _read_ssh_compose_file(server, app)
+    if _is_debug_ssh_app(compose):
+        return True
+    ingress = compose_ingress(compose) if compose else None
+    log(
+        f"{problem} Not destroying {app}, because destroying it would lose the "
+        "results of any jobs still running. If its web container isn't "
+        f"running, start it (see 'psynet apps ssh --server {server}' or its "
+        f"logs {where_to_read_logs(server, app, ingress)}) and run this command again. "
+        "Otherwise check in its "
+        "logs that its async jobs have finished, then pass "
+        "--discard-pending-jobs to destroy it anyway."
+    )
+    return False
 
 
 def _destroy(
@@ -4563,83 +6149,144 @@ def _destroy(
     app,
     server=None,
     ask_for_confirmation=True,
+    discard_pending_jobs=False,
+    destroy_kwargs=None,
+    deployed=True,
+    warn_unexported=False,
     comment=None,
 ):
-    """Destroy a single app."""
-    extras = event_details(comment=comment)
-    confirmed = (
-        user_confirms(
-            "Would you like to delete the app from the web server?", default=True
-        )
-        if ask_for_confirmation
-        else True
-    )
+    """Destroy a single app.
 
-    if confirmed:
-        _append_deployment_event_if_in_experiment(
-            "destroy.requested",
-            target="ssh" if server else "heroku",
-            app=app,
-            server=server,
-            **extras,
-        )
-        with yaspin(f"Destroying {app}...") as spinner:
+    For docker-ssh apps (``server`` given), the caller confirms first; this
+    wakes a ``deployed`` app and checks for pending async jobs with
+    :func:`_confirm_destroy_with_pending_jobs`, or
+    :func:`_destroy_without_pending_job_check` if the check can't run.
+    With ``warn_unexported``, :func:`_warn_if_not_exported` then reminds the
+    user to export, just before Dallinger asks whether to delete the data.
+    Other apps are confirmed here unless ``ask_for_confirmation`` is false.
+    ``destroy_kwargs`` are extra options for ``f_destroy``. Dallinger's output
+    isn't covered by a spinner, as it may prompt or report what it kept.
+    """
+    if server:
+        if deployed:
+            _awaken_ssh_app(server, app)
             try:
-                kwargs = {"app": app}
-                kwargs = {**kwargs, "server": server} if server else kwargs
-                # Dallinger still exposes this retired-platform option. Keep
-                # it disabled until the upstream command removes it.
-                if "expire_hit" in get_args(f_destroy):
-                    ctx.invoke(
-                        f_destroy,
-                        expire_hit=False,
-                        **kwargs,
-                    )
-                else:
-                    ctx.invoke(
-                        f_destroy,
-                        **kwargs,
-                    )
-                spinner.ok("✔")
-                _append_deployment_event_if_in_experiment(
-                    "destroy.succeeded",
-                    target="ssh" if server else "heroku",
-                    app=app,
-                    server=server,
-                    **extras,
+                pending_jobs = _fetch_ssh_pending_async_jobs(app, server)
+            except _PendingJobCheckError as e:
+                may_destroy = _destroy_without_pending_job_check(
+                    app, server, e, discard_pending_jobs
                 )
-            except subprocess.CalledProcessError as error:
-                spinner.fail("✗")
-                click.echo(
-                    f"Failed to destroy {app}. "
-                    "Maybe it was already destroyed, or the app name was wrong?"
+            else:
+                may_destroy = _confirm_destroy_with_pending_jobs(
+                    app, pending_jobs, ask_for_confirmation, discard_pending_jobs
                 )
-                _append_deployment_event_if_in_experiment(
-                    "destroy.failed",
-                    target="ssh" if server else "heroku",
-                    app=app,
-                    server=server,
-                    return_code=error.returncode,
-                    error=_error_text(error),
-                    **extras,
-                )
+            if not may_destroy:
                 return False
-            except click.Abort:
-                spinner.fail("✗")
-                raise
-            except Exception as error:
-                spinner.fail("✗")
-                _append_deployment_event_if_in_experiment(
-                    "destroy.failed",
-                    target="ssh" if server else "heroku",
-                    app=app,
-                    server=server,
-                    error=_error_text(error),
-                    **extras,
-                )
-                raise
-        return True
-    return False
+            if warn_unexported:
+                _warn_if_not_exported(app, server)
+    elif ask_for_confirmation and not user_confirms(
+        f"Destroy {app or 'the app'}?", default=False
+    ):
+        return False
+
+    kwargs = {"app": app, **({"server": server} if server else {})}
+    # Dallinger still exposes this retired-platform option. Keep it disabled
+    # until the upstream command removes it.
+    if "expire_hit" in _command_params(f_destroy):
+        kwargs["expire_hit"] = False
+    kwargs.update(destroy_kwargs or {})
+    log(
+        f"Destroying {app}..."
+        if deployed
+        else f"Deleting any leftover data of {app}..."
+    )
+    event = {
+        "target": "ssh" if server else "heroku",
+        "app": app,
+        "server": server,
+        **event_details(comment=comment),
+    }
+    _append_deployment_event_if_in_experiment("destroy.requested", **event)
+    try:
+        ctx.invoke(f_destroy, **kwargs)
+    except subprocess.CalledProcessError as error:
+        click.echo(
+            f"Failed to destroy {app}. "
+            "Maybe it was already destroyed, or the app name was wrong?"
+        )
+        _append_deployment_event_if_in_experiment(
+            "destroy.failed",
+            return_code=error.returncode,
+            error=_error_text(error),
+            **event,
+        )
+        return False
+    except click.Abort:
+        raise
+    except Exception as error:
+        _append_deployment_event_if_in_experiment(
+            "destroy.failed", error=_error_text(error), **event
+        )
+        raise
+    _append_deployment_event_if_in_experiment("destroy.succeeded", **event)
+    return True
+
+
+def _command_params(command):
+    """Return the parameter names of a Click command."""
+    return {param.name for param in command.params}
+
+
+def _delete_data_command(app, server):
+    """Make Dallinger name ``psynet destroy ssh`` as the command that deletes kept data."""
+    command = f"psynet destroy ssh {app} --server {server} --remove-data"
+    return {"delete_data_command": command}
+
+
+_SSH_APP_DATA = "database, Redis and Postgres volumes, ~/dallinger-data/<app>"
+
+
+def _ssh_data_options(apps, server, remove_data, keep_data, exportable=()):
+    """Return the data options for Dallinger's ``docker-ssh destroy``.
+
+    Without ``remove_data`` or ``keep_data``, a single app gets no options, so
+    that Dallinger lists its data and asks; several apps are asked about once,
+    after a reminder to export any ``exportable`` app without a local export.
+    """
+    if keep_data:
+        return {"keep_data": True}
+    if not remove_data:
+        if len(apps) == 1:
+            return {}
+        for app in exportable:
+            _warn_if_not_exported(app, server)
+        remove_data = click.confirm(
+            f"Also delete the data of {', '.join(apps)} on {server} "
+            f"({_SSH_APP_DATA})? This cannot be undone. Answer no to keep it.",
+            default=False,
+        )
+    return {"remove_data": True, "yes": True} if remove_data else {"keep_data": True}
+
+
+def _warn_if_not_exported(app, server):
+    """Warn unless ``./exports`` holds an export of the app's newest local deployment."""
+    command = f"psynet export ssh --app {app} --server {server}"
+    record = _latest_launch_record(app, server)
+    if record is None:
+        log(f"Export the data of {app} first if you haven't: {command}")
+        return
+    exports = Path("exports")
+    for folder in [exports / "latest", *exports.glob("history/*")]:
+        try:
+            exported = json.loads((folder / "manifest.json").read_text("utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        if exported.get("deployment_id") == record["deployment_id"]:
+            return
+    log(
+        f"WARNING: Found no export of {app} in {exports.resolve()}. Export its "
+        f"data first if you haven't: {command}"
+    )
 
 
 @psynet.group("hibernate")
@@ -4651,14 +6298,21 @@ def hibernate():
 
 
 @hibernate.command("ssh")
-@click.option("--app", required=True, callback=verify_id, help="Experiment id")
+@click.option(
+    "--app",
+    required=True,
+    callback=_verify_existing_ssh_app,
+    help="Name of the app, as listed by `psynet apps ssh`",
+)
 @option_server
 @click.pass_context
 def hibernate__ssh(ctx, app, server):
     """
     Hibernate the experiment on a remote server via SSH.
     """
-    ctx.invoke(_dallinger_hibernation_command("hibernate"), server=server, app=app)
+    from dallinger.command_line.docker_ssh import hibernate as dallinger_hibernate
+
+    ctx.invoke(dallinger_hibernate, server=server, app=app)
 
 
 @psynet.group("awaken")
@@ -4670,87 +6324,274 @@ def awaken():
 
 
 @awaken.command("ssh")
-@click.option("--app", required=True, callback=verify_id, help="Experiment id")
+@click.option(
+    "--app",
+    required=True,
+    callback=_verify_existing_ssh_app,
+    help="Name of the app, as listed by `psynet apps ssh`",
+)
 @option_server
 @click.pass_context
 def awaken__ssh(ctx, app, server):
     """
     Awaken the experiment on a remote server via SSH.
     """
-    ctx.invoke(_dallinger_hibernation_command("awaken"), server=server, app=app)
+    from dallinger.command_line.docker_ssh import awaken as dallinger_awaken
 
-
-def _dallinger_hibernation_command(name):
-    """Return Dallinger's docker-ssh ``hibernate`` or ``awaken`` command."""
-    docker_ssh = importlib.import_module("dallinger.command_line.docker_ssh")
-    command = getattr(docker_ssh, name, None)
-    if command is None:
-        raise click.UsageError(
-            "The installed Dallinger does not support docker-ssh hibernation."
-        )
-    return command
+    ctx.invoke(dallinger_awaken, server=server, app=app)
 
 
 @destroy.command("ssh")
-@click.option("--app", default=None, help="Experiment id")
+@click.option(
+    "--app", default=None, help="Experiment id; same as giving it as an argument."
+)
 @click.argument("apps", required=False, nargs=-1)
 @option_server
+@click.option(
+    "--yes",
+    "-y",
+    is_flag=True,
+    help="Skip the confirmation prompt.",
+)
+@click.option(
+    "--discard-pending-jobs",
+    is_flag=True,
+    default=False,
+    help=(
+        "Destroy apps even if they still have pending async jobs, or if "
+        "they can't be checked for them, losing those jobs' results."
+    ),
+)
+@click.option(
+    "--remove-data",
+    is_flag=True,
+    help=(
+        f"Also delete the apps' data on the server ({_SSH_APP_DATA}), with no separate question about "
+        "the data; the destroy confirmation (skipped by --yes) mentions it."
+    ),
+)
+@click.option("--keep-data", is_flag=True, help="Keep the apps' data on the server.")
 @option_comment
 @click.pass_context
-def destroy__docker_ssh(ctx, app, apps, server, comment):
+def destroy__docker_ssh(
+    ctx, app, apps, server, yes, discard_pending_jobs, remove_data, keep_data, comment
+):
     """
-    Destroy the experiment on a remote server via SSH.
+    Destroy one or more experiments on a remote server via SSH.
+
+    Give the apps as arguments, with --app, or both. Several apps are
+    confirmed once, then destroyed in turn; failures don't stop the rest.
+
+    Without --remove-data or --keep-data, asks whether to delete the apps'
+    data: Dallinger asks for a single app, listing its data, and PsyNet asks
+    once for several apps; --yes does not answer this. Non-interactive
+    runs must pass one of the two. With --remove-data, it also deletes the
+    data left behind by an app that was destroyed earlier with its data
+    kept, and succeeds if nothing is left. Before the question that decides whether data is
+    deleted, PsyNet reminds you to export apps without a local export.
+
+    Apps with pending async jobs are not destroyed unless you confirm
+    interactively or pass --discard-pending-jobs; --yes does not skip that.
+    Apps that can't be checked for pending jobs are not destroyed without
+    --discard-pending-jobs, except apps deployed with `psynet debug ssh` or
+    `psynet performance-test ssh`.
     """
     from dallinger.command_line.docker_ssh import destroy
 
-    example_usage = "`psynet destroy ssh <app> <app> [--server <server>]`"
-    if not app and not apps:
-        raise click.UsageError(f"Provide an app name. Example: {example_usage}")
-    if app:
-        assert len(apps) == 0, "You cannot provide both --app and a list of apps."
-        click.echo(f"Consider using the batch syntax: {example_usage}")
-        _destroy(
-            ctx,
-            destroy,
-            app=app,
-            server=server,
-            comment=comment,
+    apps = list(dict.fromkeys(([app] if app else []) + list(apps)))
+    if not apps:
+        raise click.UsageError(
+            "Provide an app name. Example: "
+            "`psynet destroy ssh <app> [<app> ...] [--server <server>]`"
         )
-    if len(apps) > 0:
-        assert app is None, "You cannot provide both --app and a list of apps."
-        confirmation = f"""
-            Are you sure you want to remove {len(apps)} apps on {server} ({apps})?
-            """
-        if click.confirm(confirmation, abort=True):
-            failed = []
-            for app in apps:
-                try:
-                    if not _destroy(
-                        ctx,
-                        destroy,
-                        app=app,
-                        server=server,
-                        ask_for_confirmation=False,
-                        comment=comment,
-                    ):
-                        failed.append(app)
-                except click.Abort:
-                    click.echo(
-                        f"Failed to destroy {app}. "
-                        "Maybe it was already destroyed, or the app name was wrong?"
-                    )
-                    failed.append(app)
-                except Exception:
-                    logger.exception(
-                        "Failed to destroy app %s; continuing with remaining apps.",
-                        app,
-                    )
-                    click.echo(
-                        f"Failed to destroy {app}; continuing with remaining apps."
-                    )
-                    failed.append(app)
-            if failed:
-                raise click.Abort()
+    if remove_data and keep_data:
+        raise click.UsageError("Pass only one of --remove-data and --keep-data.")
+    if not (remove_data or keep_data or _stdin_is_interactive()):
+        raise click.UsageError(
+            "Choose what happens to the experiment data: pass --remove-data or "
+            "--keep-data in non-interactive sessions."
+        )
+
+    batch = len(apps) > 1
+    if remove_data:
+        # An app destroyed with its data kept is no longer listed. Dallinger
+        # deletes its leftovers, or says that none are left.
+        undeployed = set(apps) - _ssh_app_names(server)
+    else:
+        _require_ssh_apps_exist(server, apps)
+        undeployed = set()
+    exportable = [name for name in apps if name not in undeployed]
+    if not yes:
+        _confirm_destroy_ssh_apps(server, apps, undeployed, remove_data)
+    data_options = _ssh_data_options(apps, server, remove_data, keep_data, exportable)
+    # Dallinger asks about a single app's data after the pending-job check.
+    warn_unexported = not (remove_data or keep_data or batch)
+    failed = []
+    for name in apps:
+        try:
+            if not _destroy(
+                ctx,
+                destroy,
+                app=name,
+                server=server,
+                ask_for_confirmation=not (yes or batch),
+                discard_pending_jobs=discard_pending_jobs,
+                destroy_kwargs={**data_options, **_delete_data_command(name, server)},
+                deployed=name not in undeployed,
+                warn_unexported=warn_unexported,
+                comment=comment,
+            ):
+                failed.append(name)
+        except Exception as e:
+            if not batch:
+                raise
+            if isinstance(e, click.ClickException):
+                click.echo(f"Problem destroying {name}: {e.format_message()}")
+            elif isinstance(e, click.Abort):
+                click.echo(
+                    f"Failed to destroy {name}; see the messages above. If it "
+                    "stopped while removing the app's Cloudflare tunnel or DNS "
+                    "record, fix that and run this command again."
+                )
+            else:
+                logger.exception(
+                    "Failed to destroy app %s; continuing with remaining apps.", name
+                )
+                click.echo(f"Failed to destroy {name}; continuing with remaining apps.")
+            failed.append(name)
+    if failed:
+        raise click.Abort()
+
+
+def _confirm_destroy_ssh_apps(server, apps, undeployed=(), remove_data=False):
+    """Ask before destroying ``apps``, or deleting the leftover data of ``undeployed`` ones.
+
+    Without a terminal to ask in, requires ``--yes``. With ``remove_data``,
+    the question says that the data is deleted too, after a reminder to
+    export any deployed app without a local export.
+    """
+    deployed = [app for app in apps if app not in undeployed]
+    leftovers = (
+        f"the leftover data of {', '.join(app for app in apps if app in undeployed)}"
+    )
+    if not deployed:
+        action = f"delete {leftovers} on {server}"
+    else:
+        noun = "app" if len(deployed) == 1 else "apps"
+        target = f"{len(deployed)} {noun} on {server}"
+        if remove_data:
+            its = "its" if len(deployed) == 1 else "their"
+            action = f"destroy {target} ({', '.join(deployed)}) and delete {its} data"
+            if undeployed:
+                action += f" and {leftovers}"
+        else:
+            action = f"destroy {target}: {', '.join(deployed)}"
+    if not _stdin_is_interactive():
+        raise click.ClickException(
+            f"Confirmation needed to {action}; re-run with --yes."
+        )
+    if remove_data:
+        for app in deployed:
+            _warn_if_not_exported(app, server)
+    question = f"{action[0].upper()}{action[1:]}?"
+    if remove_data:
+        whose = "the app's" if len(apps) == 1 else "each app's"
+        question += f" This deletes {whose} {_SSH_APP_DATA}. It cannot be undone."
+    if not click.confirm(question, default=False):
+        raise click.Abort()
+
+
+def _ssh_app_names(server):
+    """Return the names of the apps on an SSH server.
+
+    An app counts if Dallinger's ``destroy`` would find it: it has a Caddy
+    configuration, a compose file or, after a failed Cloudflare deploy, just
+    a tunnel token.
+
+    Raises
+    ------
+    click.ClickException
+        If the listing fails or times out, so that it isn't mistaken for a
+        server without apps. Only connection problems suggest checking the
+        SSH connection; an invalid configuration is reported as such.
+    """
+    import paramiko
+    from dallinger.command_line.docker_ssh import ExecuteException
+
+    connection_hint = "; check the SSH connection and try again."
+    cmd = (
+        "ls -1 ~/dallinger/caddy.d 2>/dev/null; "
+        "ls -1d ~/dallinger/*/docker-compose.yml "
+        "~/dallinger/*/secrets/cloudflare-tunnel-token 2>/dev/null; true"
+    )
+    marker = "psynet-app-listing-exit="
+    timeout_s = _PENDING_JOB_CHECK_TIMEOUT_S
+    # The outer sh keeps `$?` out of the login shell, which may be fish.
+    listing_cmd = f"{_with_remote_timeout(cmd, timeout_s)}; echo {marker}$?"
+    try:
+        output = _ssh_executor(server).run(
+            f"sh -c {shlex.quote(listing_cmd)}", raise_=False
+        )
+    except KeyError as e:
+        # Loading the configuration (e.g. for ``server_pem``) raises KeyError
+        # for invalid keys, such as ones an older PsyNet accepted.
+        raise click.ClickException(
+            f"Couldn't list the apps on {server} because of a configuration "
+            f"problem: {e.args[0] if e.args else e}"
+        ) from e
+    except (ExecuteException, OSError, paramiko.SSHException) as e:
+        problem, hint = str(e), connection_hint
+    else:
+        listing, _, status = (output or "").rpartition(marker)
+        problem, hint = {
+            "0": (None, None),
+            str(_REMOTE_TIMEOUT_STATUS): (
+                f"timed out after {timeout_s} s",
+                connection_hint,
+            ),
+            "127": ("the server has no `timeout` command", "."),
+            "": ("no answer from the server", connection_hint),
+        }.get(status.strip(), (f"exit code {status.strip()}", "."))
+    if problem:
+        raise click.ClickException(
+            f"Couldn't list the apps on {server} ({problem}){hint}"
+        )
+    names = set()
+    for entry in listing.split():
+        match = re.search(
+            r"/([^/]+)/(?:docker-compose\.yml|secrets/cloudflare-tunnel-token)$",
+            entry,
+        )
+        names.add(match[1] if match else entry)
+    return names
+
+
+def _require_ssh_apps_exist(server, apps):
+    """Fail, listing the server's apps, if any of ``apps`` is not on ``server``."""
+    existing = sorted(_ssh_app_names(server))
+    missing = [app for app in apps if app not in existing]
+    if not missing:
+        return
+    names = ", ".join(f"'{app}'" for app in missing)
+    message = f"No app named {names} on {server}."
+    if len(missing) > 1:
+        message = f"No apps named {names} on {server}."
+    if not existing:
+        raise click.ClickException(f"{message} It has no apps.")
+    message += f" Apps there: {', '.join(existing)}"
+    # An app deployed without --app is named after its experiment UUID.
+    suggestions = [
+        match
+        for app in missing
+        for match in (
+            [f"dlgr-{app[:8]}"]
+            if f"dlgr-{app[:8]}" in existing
+            else difflib.get_close_matches(app, existing, n=1)
+        )
+    ]
+    if suggestions:
+        message += f" (did you mean {' or '.join(suggestions)}?)"
+    raise click.ClickException(message)
 
 
 @psynet.group("apps")
@@ -4809,6 +6650,7 @@ _test_options["existing"] = click.option(
 
 _test_options["n_bots"] = click.option(
     "--n-bots",
+    type=click.IntRange(min=1),
     help="Number of bots to use in the test. If not specified, will default to Experiment.test_n_bots.",
 )
 
@@ -4832,6 +6674,7 @@ _test_options["serial"] = click.option(
 
 _test_options["stagger"] = click.option(
     "--stagger",
+    type=float,
     help="""
     Time interval to wait (in seconds) between instantiating each parallel bot.
     If not specified, will default to Experiment.test_parallel_stagger_interval_s (0.1 s)""",
@@ -4845,6 +6688,39 @@ _test_options["time_factor"] = click.option(
 )
 
 
+def _in_isolated_test_environment(func):
+    """Run a local test or performance-test command in its own database, Redis and port.
+
+    Applied outside :func:`sql_profiled_command` so that only the re-run child
+    profiles and reports. With ``--existing`` the command tests a live server,
+    so it runs in this process.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        from .isolated_environment import (
+            READY_ENV_VAR,
+            shared_environment_warning,
+            should_isolate,
+        )
+
+        _handle_sigint_even_if_ignored()
+        if not kwargs.get("existing"):
+            try:
+                isolate = should_isolate()
+            except ValueError as e:
+                raise click.ClickException(str(e)) from e
+            if isolate:
+                _rerun_in_isolated_environment()
+            warning = shared_environment_warning()
+            if warning:
+                log(warning)
+                os.environ[READY_ENV_VAR] = "1"
+        return func(*args, **kwargs)
+
+    return wrapper
+
+
 @test.command("local")
 @_test_options["existing"]
 @_test_options["n_bots"]
@@ -4853,6 +6729,7 @@ _test_options["time_factor"] = click.option(
 @_test_options["stagger"]
 @_test_options["time_factor"]
 @_add_sql_profile_options
+@_in_isolated_test_environment
 @sql_profiled_command
 def test__local(
     existing=False,
@@ -4869,6 +6746,10 @@ def test__local(
 ):
     """
     Test the experiment locally.
+
+    The tests get a free port, a database and a Redis server of their own, so
+    they leave local debug servers alone. Set PSYNET_TEST_ENVIRONMENT=shared
+    to run them against the local ones instead, which resets them.
     """
     assert not (parallel and serial)
 
@@ -4885,6 +6766,8 @@ def test__local(
 
     from psynet.experiment import get_experiment
 
+    if existing:
+        load_runtime_server_config()
     exp = get_experiment()
 
     if n_bots:
@@ -4907,7 +6790,10 @@ def test__local(
         # previously made a remote `psynet test ssh` look like it had done
         # nothing at all.
         click.echo(f"Running {exp.test_n_bots} bot(s) against the existing server...")
-        exp.test_experiment()
+        from .sync import fail_on_group_divergence
+
+        with fail_on_group_divergence():
+            exp.test_experiment()
         click.echo(f"Bot test passed ({exp.test_n_bots} bot(s)).")
         return
 
@@ -4920,46 +6806,269 @@ def test__local(
         sys.exit(exit_code)
 
 
+def _rerun_in_isolated_environment(mode="test"):
+    """Re-run this command in a child process with its own database, Redis and port.
+
+    Dallinger connected to the shared database when this module was imported,
+    so the switch needs a new process; see :mod:`psynet.isolated_environment`.
+    The child re-runs the whole original command line (for example
+    ``psynet test local --n-bots 4``) with this interpreter, and this process
+    then exits with its code; if it was interrupted and the child exited with
+    0, it exits with 130 after Ctrl+C and 143 after SIGTERM. SIGTERM and SIGHUP
+    reach the child as SIGTERM. If this process is the foreground job of a
+    terminal, Ctrl+C reaches the child directly. Otherwise (for example if it
+    has no terminal, as when an agent runs it), the child runs in its own
+    process group and SIGINT is passed on to that group; a SIGINT that arrives
+    after this process stopped being the foreground job is passed on as a
+    Ctrl+C would have been, to the child and its processes in this group. A
+    SIGINT sent only to this process while it is still the foreground job
+    looks like a Ctrl+C and isn't passed on. A second signal kills the child. The database and Redis are removed
+    when the child exits.
+
+    Parameters
+    ----------
+    mode : str
+        ``"test"`` or ``"debug"``. Passed to :func:`_check_experiment_directory`;
+        ``"debug"`` also prints when the session has
+        ended (its ``Ready.`` block shows how to reach its data). (The ``--isolated`` decorator holds the experiment directory's
+        lock around this call.)
+    """
+    from .isolated_environment import IsolatedEnvironment
+    from .services import SERVICES_CHECKED_ENV_VAR, ensure_local_services
+    from .testing.locks import record_isolated_server
+
+    _check_no_server_here()
+    # Before creating the database and Redis, so that an experiment that isn't
+    # set up fails without advice about services it won't use.
+    _check_experiment_directory(mode)
+    ensure_local_services(assume_yes=False, strict=True)
+    try:
+        environment = IsolatedEnvironment.start()
+    except RuntimeError as e:
+        raise click.ClickException(str(e)) from e
+    env = {**environment.env, SERVICES_CHECKED_ENV_VAR: "1"}
+    record = (
+        record_isolated_server(os.getcwd(), env) if mode == "debug" else nullcontext()
+    )
+    exit_code = 130
+    interrupted = None
+    with _exit_on_termination_signal(), environment, record:
+        log(environment.describe())
+        # On macOS framework builds, sys.orig_argv[0] is the framework's own
+        # interpreter, which runs outside the virtual environment.
+        # The child must get exactly one SIGINT: a second one cuts its cleanup
+        # short. A terminal's Ctrl+C reaches it in this process group. Otherwise
+        # it gets a group of its own, which only the SIGINT passed on below reaches.
+        own_group = not _ctrl_c_reaches_this_process_group()
+        process = subprocess.Popen(
+            [sys.executable, *sys.orig_argv[1:]],
+            env=env,
+            process_group=0 if own_group else None,
+        )
+        while True:
+            try:
+                exit_code = process.wait()
+                break
+            except (KeyboardInterrupt, SystemExit) as e:
+                # Let the child stop its servers, unless signalled again.
+                if interrupted is not None and process.poll() is None:
+                    process.kill()
+                elif isinstance(e, SystemExit):
+                    process.terminate()
+                elif own_group:
+                    # macOS reports EPERM for a group that only has zombies left.
+                    with suppress(ProcessLookupError, PermissionError):
+                        os.killpg(process.pid, signal.SIGINT)
+                elif not _ctrl_c_reaches_this_process_group():
+                    # Started as a terminal's foreground job but no longer one
+                    # (say the script that started it in the background has
+                    # exited), so this SIGINT wasn't a Ctrl+C the child also got.
+                    _send_sigint_as_ctrl_c_would(process.pid)
+                interrupted = 130 if isinstance(e, KeyboardInterrupt) else e.code
+        # A closing terminal can send SIGHUP again, which mustn't cut the cleanup short.
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+    if mode == "debug":
+        log(
+            "The isolated debug session has ended and its database and Redis "
+            "were removed. If you ran its export line in another terminal, run "
+            "'unset DATABASE_URL REDIS_URL base_port' there."
+        )
+    # A child killed by signal N reports -N; shells report 128 + N.
+    if exit_code < 0:
+        exit_code = 128 - exit_code
+    sys.exit(exit_code or interrupted or 0)
+
+
+def _send_sigint_as_ctrl_c_would(pid):
+    """Send SIGINT to ``pid`` and its descendants in this process group, but not to this process."""
+    try:
+        process = psutil.Process(pid)
+        processes = [process, *process.children(recursive=True)]
+    except psutil.NoSuchProcess:
+        return
+    for target in processes:
+        if _in_own_process_group(target):
+            with suppress(psutil.NoSuchProcess):
+                target.send_signal(signal.SIGINT)
+
+
+def _ctrl_c_reaches_this_process_group():
+    """Return whether this process is in the foreground process group of its terminal."""
+    try:
+        fd = os.open("/dev/tty", os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        return os.tcgetpgrp(fd) == os.getpgrp()
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _check_no_server_here():
+    """Raise ``click.ClickException`` if a local server holds the current directory."""
+    from .testing.locks import check_no_server
+
+    try:
+        check_no_server(os.getcwd())
+    except (OSError, RuntimeError) as e:
+        raise click.ClickException(str(e)) from e
+
+
+def _hold_experiment_directory(stack, kind):
+    """Hold the current directory's lock until ``stack`` closes.
+
+    Parameters
+    ----------
+    stack : contextlib.ExitStack
+        The stack that releases the lock.
+    kind : str
+        :data:`psynet.testing.locks.SERVER`,
+        :data:`psynet.testing.locks.REMOTE_LAUNCH` or
+        :data:`psynet.testing.locks.TEST_SESSION`; see
+        :func:`psynet.testing.locks.experiment_directory_lock`.
+
+    Raises
+    ------
+    click.ClickException
+        If the lock is held by anything but a test session, or ``kind`` isn't a
+        test session and the lock is held at all, or the lock file can't be
+        opened.
+    """
+    from .testing.locks import experiment_directory_lock
+
+    try:
+        stack.enter_context(experiment_directory_lock(os.getcwd(), kind=kind))
+    except (OSError, RuntimeError) as e:
+        raise click.ClickException(str(e)) from e
+
+
 def build_remote_experiment_command(app, cmd):
     """Build a remote shell command that runs ``cmd`` inside the app's web container.
 
     ``docker compose exec -T`` disables TTY allocation, which is what makes the
     command safe to run when the local process has no interactive terminal.
     """
-    return f"cd ~/dallinger/{app} && docker compose exec -T web {cmd}"
+    return f"cd ~/dallinger/{shlex.quote(app)} && docker compose exec -T web {cmd}"
 
 
-def run_remote_experiment_command(executor, app, cmd):
+def _stop_when_disconnected(cmd):
+    """Wrap ``cmd`` in a shell command that stops it once its stdin closes.
+
+    Docker leaves an exec'd process running when its client goes away, so a
+    dropped SSH connection would leave a load test running unwatched. The SSH
+    session never writes to the container's stdin, which therefore reaches
+    end-of-file only when the session ends.
+    """
+    script = (
+        "exec 3<&0; "
+        f"{cmd} </dev/null & pid=$!; "
+        '(cat <&3 >/dev/null; kill "$pid") >/dev/null 2>&1 & '
+        'wait "$pid"'
+    )
+    return f"sh -c {shlex.quote(script)}"
+
+
+# GNU timeout's exit status for a command that it stopped.
+_REMOTE_TIMEOUT_STATUS = 124
+# How much longer than the server's timeout to wait for an answer over SSH.
+_SSH_TIMEOUT_GRACE_S = 10
+
+
+def _with_remote_timeout(cmd, timeout_s):
+    """Wrap the server shell command ``cmd`` so that the server stops it after ``timeout_s`` seconds."""
+    return f"timeout {int(timeout_s)} sh -c {shlex.quote(cmd)}"
+
+
+def run_remote_experiment_command(executor, app, cmd, timeout_s=None):
     """Run ``cmd`` in the app's web container, echoing its output as it arrives.
 
     Dallinger's ``Executor.run_and_echo`` also watches local stdin so that the user
     can quit by pressing ``q``; that makes it exit immediately when stdin is closed
     or not a terminal, which silently truncates long-running remote tests. This
-    helper only reads the remote channel, and raises ``click.Abort`` if the remote
-    command fails.
+    helper only reads the remote channel, and raises ``click.ClickException`` if
+    the remote command fails.
 
     Output is read to end-of-file rather than until the remote exit status is
     available. The exit status arrives before the last of the output, so polling
     on it drops whatever is still in flight -- typically the test summary, which
     is the part worth reading.
+
+    With ``timeout_s``, the command is stopped after that many seconds and
+    ``click.ClickException`` says so.
     """
-    remote_cmd = build_remote_experiment_command(app, cmd)
+    remote_cmd = build_remote_experiment_command(app, _stop_when_disconnected(cmd))
+    if timeout_s is not None:
+        remote_cmd = _with_remote_timeout(remote_cmd, timeout_s)
+        deadline = time.monotonic() + timeout_s + _SSH_TIMEOUT_GRACE_S
     channel = executor.client.get_transport().open_session()
-    # Interleaving two streams without threads risks reordering the output, and
-    # the caller only wants to read it, so merge stderr into stdout.
-    channel.set_combine_stderr(True)
-    channel.exec_command(remote_cmd)
+    # Closing the channel, also after Ctrl-C, ends the remote command's stdin,
+    # which stops it (see _stop_when_disconnected).
+    try:
+        if timeout_s is not None:
+            channel.settimeout(timeout_s + _SSH_TIMEOUT_GRACE_S)
+        # Interleaving two streams without threads risks reordering the output,
+        # and the caller only wants to read it, so merge stderr into stdout.
+        channel.set_combine_stderr(True)
+        channel.exec_command(remote_cmd)
 
-    stream = channel.makefile("rb", 0)
-    for line in iter(stream.readline, b""):
-        sys.stdout.write(line.decode("utf-8", "replace"))
-        sys.stdout.flush()
+        recent = collections.deque(maxlen=50)
+        with channel.makefile("rb", 0) as stream:
+            for line in iter(stream.readline, b""):
+                text = line.decode("utf-8", "replace")
+                recent.append(text.strip())
+                sys.stdout.write(text)
+                sys.stdout.flush()
 
-    status = channel.recv_exit_status()
+        if timeout_s is not None:
+            while not channel.exit_status_ready():
+                if time.monotonic() > deadline:
+                    raise TimeoutError
+                time.sleep(0.1)
+        status = channel.recv_exit_status()
+    except TimeoutError as e:
+        raise click.ClickException(f"no answer within {timeout_s} s") from e
+    finally:
+        channel.close()
+    if timeout_s is not None and status == _REMOTE_TIMEOUT_STATUS:
+        raise click.ClickException(f"no answer within {timeout_s} s")
     if status != 0:
         log(f"The following remote command failed with exit code {status}:\n{cmd}")
-        raise click.Abort
+        raise click.ClickException(_remote_failure_summary(status, recent))
     return status
+
+
+def _remote_failure_summary(status, recent_lines):
+    """Return ``exit code N``, followed by the last error line of a failed remote command's output.
+
+    Without an error line, the last non-empty line is used instead, if any.
+    """
+    lines = [line for line in recent_lines if line]
+    errors = [line for line in lines if re.search(r"Error\b|Exception\b|FATAL\b", line)]
+    last = (errors or lines)[-1:]
+    return f"exit code {status}" + (f": {last[0]}" if last else "")
 
 
 @test.command("ssh")
@@ -4970,6 +7079,13 @@ def run_remote_experiment_command(executor, app, cmd):
 @_test_options["serial"]
 @_test_options["stagger"]
 @_test_options["time_factor"]
+@click.option(
+    "--allow-live",
+    is_flag=True,
+    help="Run the bots even against an app deployed with `psynet deploy ssh`, "
+    "or one whose deployment mode can't be read. They join its live data and "
+    "can take recruitment places.",
+)
 @click.pass_context
 def test__docker_ssh(
     ctx,
@@ -4980,18 +7096,18 @@ def test__docker_ssh(
     serial=None,
     stagger=None,
     time_factor=None,
+    allow_live=False,
 ):
     """
     Runs experiment tests on the remote server.
     Assumes that the app has already been launched on the remote server using ``psynet debug ssh``.
+    An app deployed with ``psynet deploy ssh`` is refused unless ``--allow-live`` is given.
 
     Running this command will not reset the database to a vanilla state, but will instead just use the state
     that exists already. This may cause strange results if the tests are run multiple times.
 
     Note: this feature is currently experimental and the API is likely to change without warning.
     """
-    from dallinger.command_line.docker_ssh import Executor
-
     cmd = "psynet test local --existing"
 
     if n_bots:
@@ -5009,52 +7125,162 @@ def test__docker_ssh(
     if time_factor:
         cmd += f" --time-factor {time_factor}"
 
-    server_info = CONFIGURED_HOSTS[server]
-    ssh_host = server_info["host"]
-    ssh_user = server_info.get("user")
-    executor = Executor(ssh_host, user=ssh_user)
-    run_remote_experiment_command(executor, app, cmd)
+    if not allow_live:
+        _refuse_testing_a_live_ssh_app(server, app)
+    run_remote_experiment_command(_ssh_executor(server), app, cmd)
+
+
+def _refuse_testing_a_live_ssh_app(server, app):
+    """Refuse to run bots against an app that isn't known to be a debug deployment.
+
+    Bot participants of a live app join its data and can take recruitment places.
+    Only the mode that ``psynet debug ssh`` records passes, so a missing or
+    unrecognized mode is refused too.
+    """
+    try:
+        mode = _read_running_deployment_info(server, app)["mode"]
+    except Exception as err:
+        raise click.ClickException(
+            f"Could not read how {app} on {server} was deployed ({err!r}). Check "
+            "that it is running, or pass --allow-live to run the bots anyway."
+        ) from err
+    if mode == "live":
+        raise click.ClickException(
+            f"{app} was deployed with `psynet deploy ssh`, so the bots would join "
+            "its live data and could take recruitment places. Pass --allow-live "
+            "to run them anyway."
+        )
+    if mode != "sandbox":
+        raise click.ClickException(
+            f"Could not tell how {app} on {server} was deployed (its deployment "
+            f"mode is {mode!r}). Pass --allow-live to run the bots anyway."
+        )
+
+
+def _validate_performance_n_bots(ctx, param, value):
+    """Click callback: return ``--n-bots`` as ``"auto"``, a list of bot counts, or ``None``."""
+    if value is None:
+        return None
+    if value.strip().lower() == "auto":
+        return "auto"
+    try:
+        counts = [int(x) for x in value.split(",")]
+    except ValueError:
+        counts = []
+    if not counts or any(n < 1 for n in counts):
+        raise click.BadParameter(
+            "use 'auto' or comma-separated whole numbers of at least 1, such as 5,10,20."
+        )
+    return counts
 
 
 _test_options["performance_n_bots"] = click.option(
     "--n-bots",
+    callback=_validate_performance_n_bots,
     help="""
-    The --n-bots parameter can accept a comma-separated list of integers
-    to run sequential tests with different maximum concurrency levels.
-    Example: --n-bots "5,10,20" will run three separate tests.
-    If not specified, will default to Experiment.test_n_bots""",
+    Bots at once in each test: a comma-separated list, such as 5,10,20, runs
+    one test per count, and 'auto' searches for the most bots that stay within
+    the capacity limits, then runs a validation test at the recommended
+    number (see 'Testing scalability' in the docs). Defaults to
+    Experiment.test_n_bots.""",
+)
+
+_test_options["performance_no_confirm"] = click.option(
+    "--no-confirm",
+    is_flag=True,
+    help="""
+    With --n-bots auto, skip the validation test at the recommended number
+    of participants, which can take up to an hour.""",
+)
+
+
+def _validate_bot_processes(ctx, param, value):
+    """Click callback: return ``--bot-processes`` as ``"auto"`` or a whole number."""
+    if value.strip().lower() == "auto":
+        return "auto"
+    try:
+        n_processes = int(value)
+    except ValueError:
+        n_processes = 0
+    if n_processes < 1:
+        raise click.BadParameter("use 'auto' or a whole number of at least 1.")
+    return n_processes
+
+
+_test_options["performance_bot_processes"] = click.option(
+    "--bot-processes",
+    default="auto",
+    show_default=True,
+    callback=_validate_bot_processes,
+    help="""
+    Number of processes to run the bots in. 'auto' uses a process per 250
+    bots, up to one per four CPU cores.""",
+)
+
+_test_options["performance_force"] = click.option(
+    "--force",
+    is_flag=True,
+    help="""
+    Run even if the database has participants that PsyNet bots didn't
+    create, or the experiment runs in live mode or with a recruiter that
+    may bring real participants (e.g. Prolific or Cint).""",
+)
+
+_test_options["performance_max_p95_ms"] = click.option(
+    "--max-p95-ms",
+    type=click.FloatRange(min=0, min_open=True),
+    default=None,
+    help="""
+    The 95th-percentile response time of /timeline and /response that a
+    passing test may reach. Defaults to 500.""",
+)
+
+_test_options["performance_max_queue_p95_s"] = click.option(
+    "--max-queue-p95-s",
+    type=click.FloatRange(min=0),
+    default=None,
+    help="""
+    The 95th-percentile time, in seconds, that high-priority async jobs may
+    wait for a worker in a passing test. Defaults to 5.""",
 )
 
 _test_options["performance_time_factor"] = click.option(
     "--time-factor",
-    type=float,
-    default=None,
+    type=click.FloatRange(min=0),
+    default=1.0,
+    show_default=True,
     help="""
-    Multiply the timings in time_estimate by a random amount around this factor.
-    Actual multiplier will vary randomly using a lognormal distribution with an upper
-    bound of 3x this factor. When equal to zero, the bot will run through the
-    experiment as fast as possible. If not specified, defaults to 1.0""",
+    Pace the bots at about this multiple of the timeline's time estimates;
+    each bot's pace varies from 0.7 to 3 times it. 0 runs the bots as fast
+    as possible.""",
 )
 
 _test_options["performance_stagger"] = click.option(
     "--stagger",
+    type=click.FloatRange(min=0),
     help="""
-    Average time interval to wait (in seconds) between starting each bot.
-    Start times will vary randomly using a gamma distribution with an upper bound of 5x this value.
-    If not specified, will default to Experiment.test_parallel_stagger_interval_s (0.1 s)""",
+    Average seconds between starting bots. Defaults to
+    Experiment.test_parallel_stagger_interval_s (0.1 s).""",
+)
+
+_test_options["performance_arrival_minutes"] = click.option(
+    "--arrival-minutes",
+    type=click.FloatRange(min=0, min_open=True),
+    default=None,
+    help="""
+    Spread each test's bots evenly over this many minutes, as participants
+    arrive while a study is open, instead of --stagger. Not with --n-bots
+    auto, whose validation test spreads them over one session.""",
 )
 
 _test_options["duration_minutes"] = click.option(
     "--duration-minutes",
-    type=float,
+    type=click.FloatRange(min=0, min_open=True),
     default=None,
     help="""
-    Total performance-test measurement window in minutes. This includes
-    first-bot initialization and ramp-up towards 'n-bots', so the test may spend
-    less than 'duration-minutes' at the target concurrency. A short first pass
-    (default 1 minute) is fine; use a longer window when finalizing, and at
-    least the estimated experiment duration if you want bots to finish.
-    If not specified, defaults to Experiment.test_duration_minutes (1 minute)""",
+    Length of each test in minutes. Defaults to 1.5 participant sessions
+    (at most 30 minutes), or one session (at most 5 minutes) for the tests
+    of --n-bots auto.""",
 )
 
 _test_options["performance_json_output"] = click.option(
@@ -5062,13 +7288,56 @@ _test_options["performance_json_output"] = click.option(
     type=click.Path(dir_okay=False, writable=True),
     default=None,
     help="""
-    If provided, write performance test results to this path as JSON.
-    The file will contain a top-level object with: schema_version, psynet_version,
-    dallinger_version, python_version, platform, experiment_label,
-    started_at / finished_at (ISO timestamps), options (n_bots_sweep,
-    duration_minutes, stagger_interval_s, time_factor), and results
-    (one entry per bot count tested, with all metrics).
-    Useful for downstream consumption (e.g. benchmarking tools like asv).""",
+    Write the results, with the run's options and environment, to this path
+    as JSON after each test (see 'Testing scalability' in the docs).""",
+)
+
+
+def _performance_load_options(function):
+    """Add the options that set a performance test's load and limits."""
+    for name in reversed(
+        [
+            "performance_n_bots",
+            "performance_stagger",
+            "performance_time_factor",
+            "duration_minutes",
+            "performance_arrival_minutes",
+            "performance_no_confirm",
+            "performance_max_p95_ms",
+            "performance_max_queue_p95_s",
+            "performance_bot_processes",
+        ]
+    ):
+        function = _test_options[name](function)
+    return function
+
+
+# ``performance-test ssh`` chooses where the remote run writes its bot log, so
+# that it can copy the log back afterwards. It also prints where it saved the
+# log and results, so the remote run doesn't print the container's paths.
+_test_options["performance_bot_log"] = click.option(
+    "--bot-log",
+    type=click.Path(dir_okay=False, writable=True),
+    default=None,
+    hidden=True,
+)
+
+# ``performance-test ssh`` runs each test of its suite on its own in the
+# web container: with a label, ``performance-test local`` runs one test of
+# one bot count, without the suite's header and summary.
+_test_options["performance_test_label"] = click.option(
+    "--test-label",
+    default=None,
+    hidden=True,
+)
+
+# A later test of such a suite without database resets first pauses as a
+# local suite would between tests, for a suite that started this long ago.
+_test_options["performance_suite_started_s_ago"] = click.option(
+    "--suite-started-s-ago",
+    type=click.FloatRange(min=0),
+    default=None,
+    hidden=True,
 )
 
 AUDIT_PERFORMANCE_JSON = Path("artifacts") / "performance.json"
@@ -5125,17 +7394,8 @@ def mark_audit_artifact_present(relative_path: Path) -> Path:
 
 
 def performance_results_have_successful_bots(all_results) -> bool:
-    """Return True when any performance result completed at least one bot."""
-    for result in all_results or []:
-        if not isinstance(result, dict):
-            continue
-        try:
-            succeeded = int(result.get("bots_succeeded") or 0)
-        except (TypeError, ValueError):
-            continue
-        if succeeded > 0:
-            return True
-    return False
+    """Return True when any :class:`~psynet.perf_test.PerformanceTestResult` completed a bot."""
+    return any(result.bots_succeeded > 0 for result in all_results or [])
 
 
 def mark_performance_result_present(all_results) -> None:
@@ -5216,63 +7476,65 @@ def performance_test(ctx):
 
 @performance_test.command("local")
 @_test_options["existing"]
-@_test_options["performance_n_bots"]
-@_test_options["performance_stagger"]
-@_test_options["performance_time_factor"]
-@_test_options["duration_minutes"]
+@_performance_load_options
 @_test_options["performance_json_output"]
+@_test_options["performance_bot_log"]
+@_test_options["performance_test_label"]
+@_test_options["performance_suite_started_s_ago"]
+@_test_options["performance_force"]
 @click.option("--debug", is_flag=True, help="Enable debug logging for verbose output")
+@click.option(
+    "--export/--no-export",
+    default=True,
+    show_default=True,
+    help="Time psynet export local after the tests.",
+)
+@_in_isolated_test_environment
 def performance_test__local(
-    existing=False,
-    n_bots=None,
-    stagger=None,
-    time_factor=None,
-    duration_minutes=None,
-    json_output=None,
-    debug=False,
+    existing=False, json_output=None, debug=False, export=True, **options
 ):
     """
     Run a performance test of the experiment locally.
 
     The --n-bots parameter can accept a comma-separated list of integers
     to run sequential tests with different concurrency levels.
-    Example: --n-bots "5,10,20" will run three separate tests.
+    Example: --n-bots "5,10,20" will run three separate tests, and
+    --n-bots auto searches for the most bots that pass the limits.
 
-    By default, this command starts a new experiment server automatically.
-    Use --existing to connect to an already-running server instead.
+    By default, this command starts a new experiment server automatically,
+    with a free port, a database and a Redis server of its own, so it leaves
+    local debug servers alone (set PSYNET_TEST_ENVIRONMENT=shared to use the
+    local ones instead, which resets them). Use --existing to connect to an
+    already-running server instead.
 
-    This command never updates an experiment audit. Use
-    ``psynet audit performance-test`` to collect audit evidence.
+    Results are not saved to the experiment's audit record. Use
+    ``psynet audit performance-test`` if you need a permanent record
+    (e.g., before a study launch).
     """
-    return _run_performance_test_local(
-        existing=existing,
-        n_bots=n_bots,
-        stagger=stagger,
-        time_factor=time_factor,
-        duration_minutes=duration_minutes,
-        json_output=json_output,
-        debug=debug,
-    )
+    with _exit_on_termination_signal():
+        return _run_performance_test_local(
+            existing=existing,
+            json_output=json_output,
+            debug=debug,
+            export=export,
+            **options,
+        )
 
 
 def _run_performance_test_local(
-    *,
-    existing,
-    n_bots,
-    stagger,
-    time_factor,
-    duration_minutes,
-    json_output,
-    debug,
+    *, existing, json_output, debug, export=True, **options
 ):
-    """Run a local performance test and return its result records."""
+    """Run a local performance test and return its result records.
 
+    ``options`` are the performance-test options, such as ``n_bots``.
+    """
+    _check_arrival_options(**options)
     if existing:
         return _run_performance_test_with_existing_server(
-            n_bots, stagger, time_factor, duration_minutes, debug, json_output
+            debug=debug, json_output=json_output, export=export, **options
         )
     return _run_performance_test_with_new_server(
-        n_bots, stagger, time_factor, duration_minutes, debug, json_output
+        debug=debug, json_output=json_output, export=export, **options
     )
 
 
@@ -5295,47 +7557,111 @@ def _collect_run_metadata(experiment_label):
 
 def _write_json_results(json_output, *, metadata, options, all_results):
     """Write performance test results plus the metadata that produced them to JSON."""
-    from psynet.perf_test import _to_json_safe
+    from dataclasses import asdict
 
     payload = {
         "schema_version": 1,
         **metadata,
-        "options": _to_json_safe(options),
-        "results": [_to_json_safe(r) for r in all_results],
+        "options": options,
+        "results": [asdict(r) for r in all_results],
     }
-    with open(json_output, "w") as f:
-        json.dump(payload, f, indent=2, allow_nan=False)
+    # Written to a temporary file and renamed, so that an interrupt can't
+    # leave a truncated file in place of the last complete one.
+    # Unlike mkstemp's owner-only files, open() applies the umask.
+    path = Path(json_output)
+    temporary = path.with_name(f".{path.name}.{os.urandom(6).hex()}.tmp")
+    try:
+        with open(temporary, "x") as f:
+            json.dump(payload, f, indent=2, allow_nan=False, default=str)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _check_existing_server_answers():
+    """Raise ``click.ClickException`` unless a server runs for this shell's settings."""
+    from psynet.perf_test import server_is_reachable
+
+    if redis_vars.get("base_url", None) is None:
+        raise click.ClickException(
+            "No experiment server has registered in this shell's Redis. Start one "
+            "with psynet debug local, or set REDIS_URL and DATABASE_URL to those "
+            "of the running server."
+        )
+    base_url = get_experiment_url()
+    if not server_is_reachable(base_url):
+        raise click.ClickException(
+            f"No server answers at {base_url}. Start one with psynet debug local, "
+            "or remove --existing."
+        )
+
+
+_KEPT_PERFORMANCE_LOGS = 20
+
+
+def _performance_log_directory():
+    """Return the folder for performance-test logs, pruning old logs.
+
+    Logs go to ``~/psynet-data/performance-logs``, because the OS may purge
+    its temporary folder (macOS does). Each run writes a server log and a bot
+    log; only the newest ``_KEPT_PERFORMANCE_LOGS`` of each kind are kept.
+    """
+    try:
+        directory = Path("~/psynet-data/performance-logs").expanduser()
+        directory.mkdir(parents=True, exist_ok=True)
+    except (OSError, RuntimeError) as err:
+        # Containers may run as a uid without a home directory, or an unwritable one.
+        logger.warning(
+            f"Can't create ~/psynet-data/performance-logs ({err}); "
+            "using a temporary folder."
+        )
+        return Path(tempfile.mkdtemp(prefix="psynet-performance-logs-"))
+    for prefix in ("psynet_server_", "psynet_bots_"):
+        logs = []
+        for path in directory.glob(f"{prefix}*.log"):
+            try:
+                logs.append((path.stat().st_mtime, path))
+            except FileNotFoundError:
+                continue
+        for _mtime, path in sorted(logs, reverse=True)[_KEPT_PERFORMANCE_LOGS - 1 :]:
+            path.unlink(missing_ok=True)
+    return directory
 
 
 def _run_performance_test_with_existing_server(
-    n_bots, stagger, time_factor, duration_minutes, debug, json_output=None
+    *,
+    debug=False,
+    json_output=None,
+    n_bots=None,
+    stagger=None,
+    time_factor=1.0,
+    duration_minutes=None,
+    arrival_minutes=None,
+    bot_processes="auto",
+    bot_log=None,
+    test_label=None,
+    suite_started_s_ago=None,
+    force=False,
+    export=False,
+    **suite_options,
 ):
-    """Run performance test connecting to an already-running server."""
-    import logging
+    """Run performance test connecting to an already-running server.
+
+    With ``test_label``, it runs a single test of the one count in ``n_bots``
+    under that label, without a suite; with ``suite_started_s_ago`` too, it
+    first pauses as between the tests of a suite that started that long ago.
+    ``suite_options`` are those of :func:`_run_performance_suite`.
+    """
     import sys
 
     from psynet.experiment import get_experiment
+    from psynet.perf_test import log_to_console
 
-    # Configure logging to output to console
-    root_logger = logging.getLogger()
-    log_level = logging.DEBUG if debug else logging.INFO
-    root_logger.setLevel(log_level)
+    log_to_console(logging.DEBUG if debug else logging.INFO)
 
-    # Remove any existing handlers
-    for handler in root_logger.handlers[:]:
-        root_logger.removeHandler(handler)
-
-    # Add console handler with clean format (no prefixes)
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setLevel(log_level)
-    formatter = logging.Formatter("%(message)s")
-    console_handler.setFormatter(formatter)
-    root_logger.addHandler(console_handler)
-
-    bot_log_file = tempfile.NamedTemporaryFile(
-        delete=False, prefix="psynet_bots_", suffix=".log"
-    )
-    print(f"Bot output log: {bot_log_file.name}")
+    load_runtime_server_config()
+    _check_existing_server_answers()
 
     try:
         exp = get_experiment()
@@ -5349,59 +7675,456 @@ def _run_performance_test_with_existing_server(
 
     from psynet.perf_test import PerformanceTester
 
+    _check_no_real_participants(force)
     os.environ["PASSTHROUGH_ERRORS"] = "True"
 
-    # Parse n_bots - can be comma-separated list
-    if n_bots:
-        bot_counts = [int(x.strip()) for x in n_bots.split(",")]
-    else:
-        bot_counts = [exp.test_n_bots]
+    bot_counts = n_bots or [exp.test_n_bots]
+    if test_label is not None and (bot_counts == "auto" or len(bot_counts) != 1):
+        raise click.UsageError("--test-label runs one test of one --n-bots count.")
 
+    estimated_duration_minutes = exp.estimated_duration_in_minutes
     tester = PerformanceTester(
         authenticated_session=exp.authenticated_session,
         base_url=exp.base_url,
-        n_bots=exp.test_n_bots,
-        duration_minutes=(
-            exp.test_duration_minutes if duration_minutes is None else duration_minutes
+        duration_minutes=_performance_test_duration(
+            estimated_duration_minutes=estimated_duration_minutes,
+            minimum_minutes=exp.test_duration_minutes,
+            time_factor=time_factor,
+            duration_minutes=duration_minutes,
+            arrival_minutes=arrival_minutes,
+            find_capacity=bot_counts == "auto",
         ),
         stagger_interval_s=(
             exp.test_parallel_stagger_interval_s if stagger is None else float(stagger)
         ),
-        # Documented CLI default is 1.0 (realistic pacing). Do not fall back to
-        # Experiment.test_time_factor, which defaults to 0.0 for correctness tests.
-        time_factor=(1.0 if time_factor is None else time_factor),
+        time_factor=time_factor,
+        bot_processes=bot_processes,
+        estimated_duration_minutes=estimated_duration_minutes,
+        arrival_minutes=arrival_minutes,
     )
-    started_at = datetime.datetime.now().isoformat(timespec="seconds")
-    all_results = tester.run(bot_counts=bot_counts, bot_log_file=bot_log_file)
-    finished_at = datetime.datetime.now().isoformat(timespec="seconds")
-    bot_log_file.close()
-    print(f"Bot output log: {bot_log_file.name}")
+    # Bot processes append to this log too.
+    if bot_log is None:
+        bot_log_file = tempfile.NamedTemporaryFile(
+            mode="a",
+            delete=False,
+            prefix="psynet_bots_",
+            suffix=".log",
+            dir=_performance_log_directory(),
+        )
+    else:
+        # Bot processes append to the log, so clear an earlier run's output first.
+        open(bot_log, "w").close()
+        bot_log_file = open(bot_log, "a")
+    remote = test_label is not None or bot_log is not None
+    if not remote:
+        print(f"Bot log: {bot_log_file.name}")
+    with bot_log_file:
+        if test_label is None:
+            return _run_performance_suite(
+                tester,
+                bot_counts,
+                bot_log_file=bot_log_file,
+                label=exp.label,
+                metadata=_collect_run_metadata(exp.label),
+                json_output=json_output,
+                quiet=remote,
+                export=export,
+                **suite_options,
+            )
+        with tester.bot_runner(bot_counts[0], bot_log_file):
+            if suite_started_s_ago is not None:
+                tester.pause_between_tests(
+                    datetime.datetime.now()
+                    - datetime.timedelta(seconds=suite_started_s_ago)
+                )
+            result = tester.run_test(
+                test_label,
+                bot_counts[0],
+                bot_log_file,
+                tester.duration_minutes,
+                arrival_minutes,
+            )
+        if json_output:
+            _write_json_results(
+                json_output,
+                metadata=_collect_run_metadata(exp.label),
+                options=_performance_json_options(
+                    tester,
+                    _performance_limits(
+                        suite_options.get("max_p95_ms"),
+                        suite_options.get("max_queue_p95_s"),
+                    ),
+                    capacity_search=False,
+                ),
+                all_results=[result],
+            )
+        return [result]
 
-    if json_output:
-        metadata = {
-            **_collect_run_metadata(exp.label),
-            "started_at": started_at,
-            "finished_at": finished_at,
-        }
-        options = {
-            "n_bots_sweep": bot_counts,
-            "duration_minutes": tester.duration_minutes,
-            "stagger_interval_s": tester.stagger_interval_s,
-            "time_factor": tester.time_factor,
-        }
+
+def _run_performance_suite(
+    tester,
+    n_bots,
+    *,
+    bot_log_file,
+    label,
+    metadata,
+    json_output=None,
+    no_confirm=False,
+    max_p95_ms=None,
+    max_queue_p95_s=None,
+    database_reset=None,
+    ssh_options=None,
+    quiet=False,
+    cleanup=None,
+    export=False,
+):
+    """Run the tests of ``n_bots`` with ``tester`` and return their results.
+
+    Parameters
+    ----------
+    tester : PerformanceTester or RemotePerformanceTester
+        Runs each test.
+    n_bots : list[int] or str
+        The ``--n-bots`` counts, or ``"auto"`` for a capacity search.
+    bot_log_file : file
+        Where the bots log.
+    label : str
+        The experiment's label for the summary.
+    metadata : dict
+        The environment that :func:`_write_json_results` records.
+    json_output : str, optional
+        Where to write the results after each test.
+    no_confirm, max_p95_ms, max_queue_p95_s
+        The options of the same names.
+    database_reset : psynet.perf_ssh.DatabaseReset, optional
+        Resets the database before each test; closed at the end.
+    ssh_options : dict, optional
+        The options that only ``performance-test ssh`` has, for the JSON.
+    quiet : bool
+        Whether to leave out where the JSON was written.
+    cleanup : callable, optional
+        Called after ``database_reset`` closes, even after an error, for
+        example to start the services it stopped.
+    export : bool
+        Time ``psynet export local`` after the last test. Only for local
+        servers: remote suites would time the export of the local database.
+
+    Raises
+    ------
+    click.ClickException
+        If a reset stopped the run early, the final restore of the database
+        failed or ``cleanup`` failed, once the results are saved.
+    """
+    from psynet.perf_test import PerformanceSuite
+
+    find_capacity = n_bots == "auto"
+    limits = _performance_limits(max_p95_ms, max_queue_p95_s)
+    options = {
+        **_performance_json_options(tester, limits, capacity_search=find_capacity),
+        "open_link_recruiter": _open_link_recruiter(),
+        **(ssh_options or {}),
+    }
+    if find_capacity:
+        options["confirm"] = not no_confirm
+    started_at = datetime.datetime.now().isoformat(timespec="seconds")
+    export_record = None
+
+    def save_json(all_results, finished=False):
+        if json_output:
+            _write_suite_json(
+                json_output,
+                suite,
+                all_results,
+                metadata={
+                    **metadata,
+                    "started_at": started_at,
+                    "export": export_record,
+                },
+                options=options,
+                finished=finished,
+                quiet=quiet,
+            )
+
+    suite = PerformanceSuite(
+        tester,
+        limits=limits,
+        before_test=database_reset,
+        label=label,
+        after_test=save_json,
+        local=ssh_options is None,
+        open_link=options["open_link_recruiter"],
+    )
+    restore_error = cleanup_error = None
+    try:
+        if find_capacity:
+            all_results = suite.find_capacity(
+                bot_log_file=bot_log_file, confirm=not no_confirm
+            )
+        else:
+            all_results = suite.run(n_bots, bot_log_file=bot_log_file)
+        if export and all_results:
+            export_record = _measure_export(all_results[-1].db_rows_after)
+        # Before the cleanup, which may fail.
+        save_json(all_results, finished=True)
+    finally:
+        # Errors are reported with the reset's error, or after an error that
+        # is already propagating.
+        if database_reset is not None:
+            try:
+                try:
+                    database_reset.close()
+                except (click.Abort, click.exceptions.Exit):
+                    raise
+                except Exception as e:
+                    # close() has already warned how to restore it by hand.
+                    restore_error = e
+            finally:
+                try:
+                    if cleanup is not None:
+                        cleanup()
+                except Exception as e:
+                    logger.warning(
+                        "Starting the app's server processes again failed: "
+                        f"{str(e) or type(e).__name__}"
+                    )
+                    cleanup_error = e
+    _raise_reset_error(suite, cleanup_error, restore_error)
+    return all_results
+
+
+def _performance_limits(max_p95_ms=None, max_queue_p95_s=None):
+    """Return the :class:`~psynet.perf_test.CapacityLimits` of the ``--max-p95-ms`` and ``--max-queue-p95-s`` options."""
+    from psynet.perf_test import CapacityLimits
+
+    return CapacityLimits.from_options(
+        max_p95_s=None if max_p95_ms is None else max_p95_ms / 1000,
+        max_queue_p95_s=max_queue_p95_s,
+    )
+
+
+def _performance_json_options(tester, limits, *, capacity_search):
+    """Return the options of a performance test run that ``--json-output`` records.
+
+    Parameters
+    ----------
+    tester : PerformanceTester or RemotePerformanceTester
+        Runs each test.
+    limits : CapacityLimits
+        The limits that the tests are judged by.
+    capacity_search : bool
+        Whether the run is a capacity search (``--n-bots auto``).
+
+    Returns
+    -------
+    dict
+    """
+    return {
+        "capacity_search": capacity_search,
+        "max_p95_s": limits.max_p95_s,
+        "max_queue_p95_s": limits.max_queue_p95_s,
+        "duration_minutes": tester.duration_minutes,
+        "estimated_duration_minutes": tester.estimated_duration_minutes,
+        "session_minutes": tester.session_minutes,
+        "stagger_interval_s": tester.stagger_interval_s,
+        "arrival_minutes": tester.arrival_minutes,
+        "time_factor": tester.time_factor,
+        "bot_processes": tester.bot_processes,
+    }
+
+
+def _raise_reset_error(suite, cleanup_error=None, restore_error=None):
+    """Fail the command if a database reset stopped ``suite`` early, the final restore failed or ``cleanup_error`` ended it, once its results are saved."""
+    problems = []
+    if suite.reset_error:
+        problems.append(
+            f"Resetting the database failed, so the run stopped early: "
+            f"{suite.reset_error}"
+        )
+    if restore_error is not None:
+        problems.append(
+            "Restoring the database to how the run found it failed: "
+            f"{str(restore_error) or type(restore_error).__name__}"
+        )
+    if cleanup_error is not None:
+        problems.append(
+            "Starting the app's server processes again failed: "
+            f"{str(cleanup_error) or type(cleanup_error).__name__}"
+        )
+    if problems:
+        raise click.ClickException("\n".join(problems))
+
+
+def _performance_test_duration(
+    *,
+    estimated_duration_minutes,
+    minimum_minutes,
+    time_factor,
+    duration_minutes,
+    arrival_minutes,
+    find_capacity,
+):
+    """Return the length of each (search) test in minutes, filling in its default.
+
+    Parameters
+    ----------
+    estimated_duration_minutes : float
+        The experiment's ``estimated_duration_in_minutes``.
+    minimum_minutes : float
+        The shortest default test, ``Experiment.test_duration_minutes``.
+    time_factor : float
+        The ``--time-factor`` option.
+    duration_minutes, arrival_minutes : float or None
+        The ``--duration-minutes`` and ``--arrival-minutes`` options.
+    find_capacity : bool
+        Whether this is a capacity search (``--n-bots auto``).
+    """
+    from psynet.perf_test import default_duration_minutes
+
+    if duration_minutes is not None:
+        return duration_minutes
+    return default_duration_minutes(
+        estimated_duration_minutes * time_factor,
+        minimum_minutes,
+        search=find_capacity,
+    ) + (arrival_minutes or 0)
+
+
+def _check_arrival_options(
+    *,
+    arrival_minutes=None,
+    stagger=None,
+    duration_minutes=None,
+    n_bots=None,
+    test_label=None,
+    **_options,
+):
+    """Raise ``click.UsageError`` if ``--arrival-minutes`` conflicts with the other options.
+
+    A single test of a remote suite (``test_label``) was checked on this
+    computer; it may combine its stagger with a confirmation test's arrivals.
+    """
+    if arrival_minutes is None or test_label is not None:
+        return
+    if stagger is not None:
+        raise click.UsageError(
+            "--arrival-minutes and --stagger both set when bots start; use one."
+        )
+    if n_bots == "auto":
+        raise click.UsageError(
+            "--arrival-minutes can't be used with --n-bots auto, whose validation "
+            "test spreads the bots' arrivals over one session. To try another "
+            "window, run that test alone with --n-bots N --arrival-minutes M."
+        )
+    if duration_minutes is not None and arrival_minutes >= duration_minutes:
+        raise click.UsageError(
+            "--arrival-minutes must be shorter than --duration-minutes, so that "
+            "every bot starts during the test."
+        )
+
+
+def _open_link_recruiter():
+    """Return whether the configured recruiter supports ``max_concurrent_participants``."""
+    from psynet.capacity import recruiter_supports_participant_limits
+    from psynet.recruiters import named_recruiter_class
+
+    config = get_config()
+    if not config.ready:
+        config.load()
+    return recruiter_supports_participant_limits(named_recruiter_class(config))
+
+
+def _write_suite_json(
+    json_output, suite, all_results, *, metadata, options, finished, quiet=False
+):
+    """Write ``suite``'s results so far, with its ``options`` and ``metadata``, to ``json_output``.
+
+    Unless ``finished``, the suite is still running, ``finished_at`` is
+    null, and a failed write is only logged. Once ``finished``, unless
+    ``quiet``, it prints where it wrote them.
+    """
+    database_reset = suite.before_test
+    # A remote run records the server's environment, such as its PsyNet version.
+    metadata = {
+        **(getattr(suite.tester, "remote_metadata", None) or {}),
+        **metadata,
+        "finished_at": (
+            datetime.datetime.now().isoformat(timespec="seconds") if finished else None
+        ),
+        # The rows in each growing table of the snapshot every test started from.
+        "snapshot_rows": database_reset.snapshot_rows if database_reset else None,
+        "reset_error": suite.reset_error,
+    }
+    options = {
+        "n_bots_sweep": [r.n_bots for r in all_results if not r.confirmation],
+        **options,
+    }
+    if options["capacity_search"]:
+        options["confirmation_skipped"] = suite.confirmation_skipped
+    try:
         _write_json_results(
             json_output,
             metadata=metadata,
             options=options,
             all_results=all_results,
         )
+    except (OSError, ValueError) as e:
+        if finished:
+            raise
+        logger.warning(
+            f"Could not save the results so far to {json_output}, so the run "
+            f"continues without them for now: {e}"
+        )
+        return
+    if finished and not quiet:
         print(f"Performance results (JSON): {json_output}")
-    return all_results
+
+
+def _check_no_real_participants(force, resetting=False):
+    """Refuse to test an experiment that may have real participants, unless ``force``.
+
+    That is one with participants that bots didn't create, or with live
+    recruitment (see :func:`psynet.recruiters.recruits_real_participants`).
+    When ``resetting`` the database, live mode is refused even with ``force``.
+    """
+    from psynet.perf_test import count_non_bot_participants
+    from psynet.recruiters import recruits_real_participants
+
+    if resetting and get_config().get("mode", None) == "live":
+        raise click.ClickException(
+            "Refusing to reset the database of an experiment in live mode, "
+            "even with --force: resetting replaces its data."
+        )
+    reasons = []
+    n = count_non_bot_participants()
+    if n:
+        reasons.append(
+            f"the database has {n:,} participant(s) that PsyNet bots didn't create"
+        )
+    if live := recruits_real_participants():
+        reasons.append(live)
+    if not reasons:
+        return
+    message = (
+        f"This may be an experiment with real participants: {'; '.join(reasons)}. "
+        "Performance tests add bot participants to the database and load the "
+        "server, so they must not run against an experiment that is collecting "
+        "real data."
+    )
+    if not force:
+        raise click.ClickException(
+            f"{message} If it isn't collecting real data, rerun with --force."
+        )
+    print(f"Warning: {message} Continuing because of --force.")
 
 
 class _OutputTee:
+    """Write to several streams, behaving otherwise like the first (e.g. ``isatty``)."""
+
     def __init__(self, *streams):
         self.streams = streams
+
+    def __getattr__(self, name):
+        return getattr(self.streams[0], name)
 
     def write(self, data):
         for stream in self.streams:
@@ -5447,10 +8170,13 @@ def _start_local_server_and_wait_for_ready(
     extra_env : dict[str, str], optional
         Environment variables to set for the server process.
     """
-    print("▶ Starting experiment server...")
+    print("Starting the experiment server...")
 
     tmp_log = tempfile.NamedTemporaryFile(
-        delete=False, prefix="psynet_server_", suffix=".log"
+        delete=False,
+        prefix="psynet_server_",
+        suffix=".log",
+        dir=_performance_log_directory(),
     )
     tmp_log_path = tmp_log.name
     tmp_log.close()
@@ -5461,6 +8187,7 @@ def _start_local_server_and_wait_for_ready(
     env = os.environ.copy()
     env.setdefault("SKIP_DEPENDENCY_CHECK", "1")
     env.setdefault("BROWSER", "true")
+    env["PATH"] = _path_with_interpreter_bin()
     env.update(extra_env or {})
 
     try:
@@ -5476,11 +8203,11 @@ def _start_local_server_and_wait_for_ready(
         raise click.ClickException("Failed to start experiment server process.")
 
     process.logfile = logfile
-    print("⏳ Waiting for server to be ready...", end="", flush=True)
+    print("Waiting for the server...", end="", flush=True)
 
     try:
         process.expect_exact(ready_phrase, timeout=max_wait)
-        print(" Ready!")
+        print(" ready.")
         print()
         drain_thread = threading.Thread(
             target=_drain_pexpect_output,
@@ -5502,7 +8229,7 @@ def _start_local_server_and_wait_for_ready(
         else:
             failure_message = f"Server failed to start within {max_wait} seconds"
         print(
-            f"\n❌ {failure_message}",
+            f"\n{failure_message}.",
             file=sys.stderr,
         )
         if recent_output:
@@ -5510,7 +8237,12 @@ def _start_local_server_and_wait_for_ready(
             for line in recent_output:
                 print(line, file=sys.stderr)
         log_file.close()
-        raise click.ClickException("Failed to start experiment server.")
+        from .isolated_environment import postgres_connection_limit_message
+
+        advice = postgres_connection_limit_message("\n".join(recent_output))
+        raise click.ClickException(
+            "Failed to start experiment server." + (f" {advice}" if advice else "")
+        )
 
 
 def _terminate_server_process(process):
@@ -5595,106 +8327,548 @@ def _stop_server(server_info):
         except Exception:
             pass
 
-    print(f"✓ Server stopped (log: {tmp_log_path})")
+    print(f"Server stopped (log: {tmp_log_path})")
+
+
+def _measure_export(db_rows):
+    """Time the export of the database after the last test, which holds ``db_rows``.
+
+    Returns
+    -------
+    dict
+        The ``export`` record of the JSON results: ``duration_s``, ``error``
+        (``None`` on success) and ``db_rows``, the rows in each table.
+    """
+    sizes = [
+        f"{db_rows[table]:,} {table}s"
+        for table in ("participant", "response")
+        if table in db_rows
+    ]
+    print(f"\n▶ Exporting {' and '.join(sizes) or 'the database'}...")
+    duration, error = _time_export()
+    return {"duration_s": duration, "error": error, "db_rows": dict(db_rows)}
+
+
+def _path_with_interpreter_bin():
+    """Return ``PATH`` with this interpreter's ``bin`` directory first.
+
+    This finds ``psynet`` in an unactivated virtual environment.
+    """
+    return os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", "")
+
+
+def _time_export():
+    """Run ``psynet export local`` in a subprocess and time it.
+
+    Returns
+    -------
+    tuple
+        ``(duration_s, error)``, where ``error`` is ``None`` on success.
+    """
+    start = time.time()
+    try:
+        with tempfile.TemporaryDirectory(prefix="psynet_export_") as tmpdir:
+            result = subprocess.run(
+                ["psynet", "export", "local", "--assets", "none", "--path", tmpdir],
+                capture_output=True,
+                text=True,
+                timeout=600,
+                env={**os.environ, "PATH": _path_with_interpreter_bin()},
+            )
+            duration = time.time() - start
+    except subprocess.TimeoutExpired:
+        duration = time.time() - start
+        error = "Export timed out (600s)"
+    except OSError as e:
+        duration = time.time() - start
+        error = f"Export could not run: {e}"
+    else:
+        error = None
+        if result.returncode != 0:
+            stderr_tail = "\n".join((result.stderr or "").strip().splitlines()[-20:])
+            error = f"Exit code {result.returncode}" + (
+                f": {stderr_tail}" if stderr_tail else ""
+            )
+    if error:
+        print(f"Export failed after {duration:.1f}s: {error}")
+    else:
+        print(f"Export completed in {duration:.1f}s")
+    return duration, error
 
 
 def _run_performance_test_with_new_server(
-    n_bots, stagger, time_factor, duration_minutes, debug, json_output=None
+    *, debug=False, json_output=None, export=False, **options
 ):
-    """Run performance test after starting a new experiment server"""
-    # Prefer legacy debug: gunicorn with several workers is closer to a deployed
-    # server than the auto-reload develop path used by normal
-    # ``psynet debug local``.
-    server_info = _start_local_server_and_wait_for_ready(
-        ["debug", "local", "--legacy", "--no-browsers"],
-        debug=debug,
-        extra_env={"PSYNET_PERFORMANCE_TEST": "1"},
+    """Run performance test after starting a new experiment server."""
+    from .testing.locks import TEST_SESSION
+
+    with ExitStack() as stack:
+        _hold_experiment_directory(stack, TEST_SESSION)
+        # Prefer legacy debug: gunicorn with several workers is closer to a deployed
+        # server than the auto-reload develop path used by normal
+        # ``psynet debug local``.
+        server_info = _start_local_server_and_wait_for_ready(
+            ["debug", "local", "--legacy", "--no-browsers"],
+            debug=debug,
+            extra_env={"PSYNET_PERFORMANCE_TEST": "1"},
+        )
+        try:
+            all_results = _run_performance_test_with_existing_server(
+                debug=debug, json_output=json_output, export=export, **options
+            )
+            print("Performance test completed.")
+            return all_results
+        finally:
+            _stop_server(server_info)
+
+
+def _performance_test_app_info():
+    """Return whether the running experiment is a performance-test app."""
+    config = load_runtime_server_config()
+    return {"performance_test_app": bool(config.get("performance_test_app", False))}
+
+
+@performance_test.command("app-info", hidden=True)
+@click.option("--json-output", required=True, type=click.Path(dir_okay=False))
+def performance_test__app_info(json_output):
+    """
+    Write whether this app is a performance-test app, whether it has launched, and its experiment's test defaults, to --json-output; used by ``performance-test ssh``.
+
+    The defaults are left out if the experiment can't be loaded, so that an
+    app whose experiment is broken can still be updated.
+    """
+    from psynet.experiment import get_experiment, is_experiment_launched
+
+    info = _performance_test_app_info()
+    try:
+        info["launched"] = bool(is_experiment_launched())
+    except Exception as e:
+        logger.warning(f"Could not check whether the experiment has launched: {e}")
+    try:
+        exp = get_experiment()
+        info["experiment"] = {
+            "label": exp.label,
+            "test_n_bots": exp.test_n_bots,
+            "test_duration_minutes": exp.test_duration_minutes,
+            "test_parallel_stagger_interval_s": exp.test_parallel_stagger_interval_s,
+            "estimated_duration_minutes": exp.estimated_duration_in_minutes,
+        }
+    except Exception as e:
+        logger.warning(f"Could not load the experiment's test defaults: {e}")
+    with open(json_output, "w") as f:
+        json.dump(info, f)
+
+
+def _require_performance_test_app(server, app):
+    """Return the :func:`_performance_test_app_info` of ``app`` on ``server``.
+
+    The app's own config says whether it is a performance-test app, so this
+    runs in its web container.
+
+    Raises
+    ------
+    click.ClickException
+        If ``performance-test ssh`` didn't deploy the app, its deploy never
+        finished launching the experiment, or that can't be checked. Apps
+        whose PsyNet predates the launch check count as launched.
+    """
+    from psynet.perf_ssh import RemoteApp
+
+    _awaken_ssh_app(server, app)
+    remote = RemoteApp(_ssh_executor(server), app, server)
+    advice = (
+        "Performance tests only run on apps that 'psynet performance-test ssh' "
+        "deployed for them, whose data is disposable. Choose another --app name, "
+        "and 'performance-test ssh' deploys a new app under that name."
+    )
+    try:
+        info = remote.run_psynet("performance-test app-info")
+    except (click.ClickException, RuntimeError) as e:
+        raise click.ClickException(
+            f"Could not check whether {app} on {server} is a performance-test app "
+            f"({str(e) or 'see the output above'}). {advice}"
+        ) from e
+    if not info.get("performance_test_app"):
+        raise click.ClickException(
+            f"Refusing to use {app} on {server}: 'performance-test ssh' didn't "
+            f"deploy it, so it may hold data that matters. {advice}"
+        )
+    if info.get("launched") is False:
+        raise click.ClickException(
+            f"Refusing to use {app} on {server}: its deploy didn't finish launching "
+            "the experiment, so its containers run but it can't be tested. Destroy "
+            f"it with 'psynet destroy ssh --server {server} --app {app}' and rerun "
+            "this command to deploy it again, or choose another --app name."
+        )
+    return info
+
+
+@performance_test.command("prepare-reset", hidden=True)
+@click.option("--prefill-participants", type=click.IntRange(min=1))
+@click.option("--wait-for-async-jobs", "async_timeout_s", type=int)
+@click.option("--json-output", required=True, type=click.Path(dir_okay=False))
+@_test_options["performance_bot_log"]
+@_test_options["performance_force"]
+def performance_test__prepare_reset(
+    prefill_participants, async_timeout_s, json_output, bot_log, force
+):
+    """
+    Check that the running server's database may be reset; used by ``performance-test ssh``.
+
+    Refuses apps that ``performance-test ssh`` didn't deploy, live mode, and
+    unless --force, non-bot participants and recruiters that may bring real
+    ones. Then it pre-fills the database, waits for async jobs, and
+    writes the number of async jobs still waiting to --json-output.
+    """
+
+    from psynet.experiment import get_experiment
+    from psynet.perf_test import (
+        log_to_console,
+        prefill_database,
+        wait_for_async_jobs,
     )
 
-    try:
-        _load_runtime_server_config()
-        all_results = _run_performance_test_with_existing_server(
-            n_bots, stagger, time_factor, duration_minutes, debug, json_output
+    log_to_console(logging.INFO)
+    if not _performance_test_app_info()["performance_test_app"]:
+        raise click.ClickException(
+            "Refusing to reset the database: 'performance-test ssh' didn't deploy "
+            "this app, so its data may matter."
         )
-        print("✓ Performance test completed")
-        return all_results
+    _check_existing_server_answers()
+    get_experiment()
+    _check_no_real_participants(force, resetting=True)
+    if prefill_participants:
+        from psynet.participant import Participant
 
-    finally:
-        _stop_server(server_info)
+        if n_existing := Participant.query.count():
+            print(
+                f"Warning: the database already has {n_existing:,} participants, "
+                "for example from earlier tests; the pre-fill adds to them, and "
+                "the snapshot keeps them all. To pre-fill an empty database, "
+                "destroy the app, then run this command again: it deploys the "
+                "app with an empty database and pre-fills it before any test."
+            )
+        with open(bot_log or os.devnull, "a") as bot_log_file:
+            try:
+                prefill_database(prefill_participants, bot_log_file)
+            except RuntimeError as e:
+                raise click.ClickException(str(e)) from e
+    waiting = 0
+    if async_timeout_s is not None:
+        waiting = wait_for_async_jobs(timeout_s=async_timeout_s, finished=True)
+    with open(json_output, "w") as f:
+        json.dump({"waiting": waiting}, f)
 
 
 @performance_test.command("ssh")
-@click.option("--app", required=True, help="Name of the experiment app.")
-@option_server
-@_test_options["performance_n_bots"]
-@_test_options["performance_stagger"]
-@_test_options["performance_time_factor"]
-@_test_options["duration_minutes"]
+@click.option(
+    "--app",
+    required=True,
+    callback=_verify_ssh_app,
+    help="""
+    Name of the app to test. If the server has no app of that name, it is
+    deployed in debug mode from this directory for performance tests.""",
+)
+@_add_ssh_deployment_options
+@_use_local_psynet_option
+@_use_local_dallinger_option
+@_performance_load_options
 @_test_options["performance_json_output"]
+@click.option(
+    "--reset-database",
+    is_flag=True,
+    help="""
+    Start every test from the same database: take a snapshot before the
+    first test, and before each later test stop the app's server
+    processes, recreate its database from the snapshot, empty the async
+    job queues and start the processes again. Adds about a minute per
+    test, more for a large database. Never in live mode.""",
+)
+@click.option(
+    "--prefill-participants",
+    type=click.IntRange(min=1),
+    help="""
+    Before the first test, run this many bots through the experiment,
+    50 at a time and without pauses, so that every test starts with that
+    much data. Implies --reset-database.""",
+)
+@_test_options["performance_force"]
 @click.pass_context
+@_holding_experiment_directory
 def performance_test__docker_ssh(
     ctx,
     app,
     server,
-    n_bots=None,
-    stagger=None,
-    time_factor=None,
-    duration_minutes=None,
+    dns_host=None,
+    ingress=None,
+    use_local_psynet=False,
+    use_local_dallinger=False,
     json_output=None,
+    reset_database=False,
+    prefill_participants=None,
+    **options,
 ):
     """
-    Runs performance tests on the remote server. Assumes that the app has
-    already been launched on the remote server using ``psynet debug ssh``.
+    Runs performance tests on the remote server, in an app deployed for them.
 
-    Running this command will not reset the database to a vanilla state, but
-    will instead just use the state that exists already. Be sure the app has is
-    configured to allow a large quantity of bots.
+    If the server has no app named --app, this deploys one from this
+    directory in debug mode, as ``psynet debug ssh`` would, and marks it as
+    a performance-test app, whose data is disposable. Since only bots take
+    part, the experiment needn't have a consent page. Later runs update it
+    in place from this directory before testing, keeping its database, and
+    build in the local checkouts again if the deploy used
+    --use-local-psynet or --use-local-dallinger. They
+    refuse apps that this command didn't deploy, or whose deploy didn't
+    finish launching the experiment. The app is kept after the run; destroy
+    it with ``psynet destroy ssh``.
 
-    If the app is in use during the performance test, results may not be
-    reliable.
+    The bots run inside the app's web container, while this computer runs
+    the suite: it runs each test in the web container. With
+    --reset-database or --prefill-participants, between tests it stops the
+    app's server processes, restores the app's database from a snapshot in
+    the app's PostgreSQL, and starts them again. At the end of the run it
+    restores the database to how the run found it and drops the snapshot,
+    and fails if it can't restore it. Without them, the tests use the
+    database as it is.
 
-    Note: --json-output is not yet supported for remote SSH execution. For
-    JSON output, run ``psynet performance-test local --json-output`` instead.
+    Be sure the app is configured to allow a large quantity of bots. If the
+    app is in use during the performance test, results may not be reliable.
     """
-    if json_output:
-        raise click.UsageError(
-            "--json-output is not yet implemented for SSH mode. "
-            "Use 'psynet performance-test local --json-output' instead.",
+    _check_arrival_options(**options)
+    experiment, deployed = _prepare_performance_test_app(
+        ctx,
+        app,
+        server=server,
+        dns_host=dns_host,
+        ingress=ingress,
+        use_local_psynet=use_local_psynet,
+        use_local_dallinger=use_local_dallinger,
+    )
+    try:
+        _run_ssh_performance_test(
+            app,
+            server,
+            experiment,
+            deployed=deployed,
+            reset=reset_database or bool(prefill_participants),
+            prefill_participants=prefill_participants,
+            json_output=json_output,
+            **options,
+        )
+    finally:
+        print(
+            f"{app} is kept for later performance tests. Destroy it with:\n"
+            f"    psynet destroy ssh --server {server} --app {app}"
         )
 
-    from dallinger.command_line.docker_ssh import Executor
 
-    cmd = _build_ssh_performance_test_cmd(
-        n_bots=n_bots,
-        stagger=stagger,
-        time_factor=time_factor,
-        duration_minutes=duration_minutes,
+def _prepare_performance_test_app(ctx, app, *, server, **deploy_options):
+    """Deploy ``app`` for performance tests, or update it in place if it exists.
+
+    ``deploy_options`` are the options of ``psynet debug ssh`` (see
+    :func:`_debug_ssh`).
+
+    Returns
+    -------
+    tuple of (dict, tuple)
+        The experiment's test defaults that ``performance-test app-info``
+        reports, and what :func:`_debug_ssh` returned plus whether the app
+        was updated, for the Ready block
+        that :func:`_run_ssh_performance_test` prints.
+
+    Raises
+    ------
+    click.ClickException
+        If the app exists but ``performance-test ssh`` didn't deploy it, or
+        its experiment can't be loaded.
+    """
+    from dallinger.command_line.docker_ssh import get_apps
+
+    # Contacting the server loads the config, so a missing config.txt must be
+    # scaffolded first.
+    _check_experiment_directory("sandbox", require_git_commit=True)
+    _check_ssh_deploy_credentials(server, deploy_options.get("ingress"))
+    update = app in {entry.name for entry in get_apps(server)}
+    if update:
+        _require_performance_test_app(server, app)
+        _reuse_local_packages(server, app, deploy_options)
+        print(f"Updating {app} on {server}, keeping its database...")
+    else:
+        print(f"Deploying {app} on {server} for performance tests...")
+    result, launch_info = _debug_ssh(
+        ctx,
+        app=app,
+        server=server,
+        update=update,
+        performance_test_app=True,
+        **deploy_options,
     )
+    try:
+        info = _require_performance_test_app(server, app)
+        if "experiment" not in info:
+            raise click.ClickException(
+                f"Could not load the experiment in {app}'s web container; see the "
+                "output above."
+            )
+    except click.ClickException as e:
+        e.message += f" The app's passwords are saved in {launch_info}."
+        raise
+    return info["experiment"], (result, launch_info, update)
 
-    server_info = CONFIGURED_HOSTS[server]
-    ssh_host = server_info["host"]
-    ssh_user = server_info.get("user")
-    executor = Executor(ssh_host, user=ssh_user)
-    run_remote_experiment_command(executor, app, cmd)
+
+def _reuse_local_packages(server, app, deploy_options):
+    """Build the local packages that ``app``'s deploy used into its update too.
+
+    The record is read from the app's compose file rather than from its web
+    container, whose PsyNet may come from ``requirements.txt`` and be too old
+    to report it. ``deploy_options`` holds the ``use_local_*`` options to turn
+    on, in place.
+
+    Raises
+    ------
+    click.ClickException
+        If the compose file can't be read and some ``use_local_*`` option is
+        off.
+    """
+    if all(deploy_options.get(f"use_local_{p}") for p in _LOCAL_PACKAGE_NAMES):
+        return
+    compose = _read_ssh_compose_file(server, app)
+    if compose is None:
+        raise click.ClickException(
+            f"Could not read {app}'s compose file to check which local checkouts "
+            "its deploy used. Rerun, or pass both --use-local-psynet and "
+            "--use-local-dallinger to skip the check."
+        )
+    (local_packages,) = _compose_settings(compose, "performance_test_local_packages")
+    recorded = [package.strip() for package in (local_packages or "").split(",")]
+    reused = [
+        package
+        for package in recorded
+        if package in _LOCAL_PACKAGE_NAMES
+        and not deploy_options.get(f"use_local_{package}")
+    ]
+    for package in reused:
+        deploy_options[f"use_local_{package}"] = True
+    if reused:
+        flags = " and ".join(f"--use-local-{package}" for package in reused)
+        print(
+            f"Using {flags}, as when {app} was deployed. To build from "
+            "requirements.txt instead, destroy the app first."
+        )
 
 
-def _build_ssh_performance_test_cmd(n_bots, stagger, time_factor, duration_minutes):
-    """Build the remote performance-test command, preserving explicit zeros."""
-    cmd = "psynet performance-test local --existing"
+def _run_ssh_performance_test(
+    app,
+    server,
+    experiment,
+    *,
+    deployed=None,
+    reset=False,
+    prefill_participants=None,
+    n_bots=None,
+    stagger=None,
+    time_factor=1.0,
+    duration_minutes=None,
+    arrival_minutes=None,
+    bot_processes="auto",
+    force=False,
+    **suite_options,
+):
+    """Run a suite from this computer, each test in ``app``'s web container.
 
-    if n_bots is not None:
-        cmd += f" --n-bots {n_bots}"
+    ``experiment`` holds the experiment's test defaults (see
+    :func:`_prepare_performance_test_app`), and ``deployed`` the deploy's
+    result, launch-info path and whether it updated the app, for the Ready block that starts the run's
+    output. With ``reset``, the database is
+    reset before each test, after ``prefill_participants`` bots have run
+    through the experiment. Default test lengths are those of
+    ``performance-test local``, and ``suite_options`` those of
+    :func:`_run_performance_suite`.
+    """
 
-    if stagger is not None:
-        cmd += f" --stagger {stagger}"
+    from psynet.perf_ssh import RemoteApp, RemotePerformanceTester
+    from psynet.perf_test import log_to_console
 
-    if time_factor is not None:
-        cmd += f" --time-factor {time_factor}"
+    log_to_console(logging.INFO)
+    bot_log_file = tempfile.NamedTemporaryFile(
+        mode="a",
+        delete=False,
+        prefix=f"psynet_bots_{app}_",
+        suffix=".log",
+        dir=_performance_log_directory(),
+    )
+    if deployed:
+        result, launch_info, update = deployed
+        _print_ssh_ready(
+            {**result, "bot_log": bot_log_file.name}, launch_info, update=update
+        )
+    else:
+        print(f"Bot log: {bot_log_file.name}")
+    remote = RemoteApp(
+        _ssh_executor(server), app, server, force=force, bot_log_file=bot_log_file
+    )
+    bot_counts = n_bots or [experiment["test_n_bots"]]
+    tester = RemotePerformanceTester(
+        remote,
+        duration_minutes=_performance_test_duration(
+            estimated_duration_minutes=experiment["estimated_duration_minutes"],
+            minimum_minutes=experiment["test_duration_minutes"],
+            time_factor=time_factor,
+            duration_minutes=duration_minutes,
+            arrival_minutes=arrival_minutes,
+            find_capacity=bot_counts == "auto",
+        ),
+        stagger_interval_s=(
+            experiment["test_parallel_stagger_interval_s"]
+            if stagger is None
+            else stagger
+        ),
+        time_factor=time_factor,
+        bot_processes=bot_processes,
+        estimated_duration_minutes=experiment["estimated_duration_minutes"],
+        arrival_minutes=arrival_minutes,
+    )
+    with bot_log_file, _exit_on_termination_signal():
+        return _run_performance_suite(
+            tester,
+            bot_counts,
+            bot_log_file=bot_log_file,
+            label=f"{app} on {server}",
+            metadata={"experiment_label": experiment["label"]},
+            database_reset=(
+                _ssh_database_reset(remote, prefill_participants) if reset else None
+            ),
+            ssh_options={
+                "reset_database": reset,
+                "prefill_participants": prefill_participants,
+            },
+            cleanup=remote.start_stopped_services,
+            **suite_options,
+        )
 
-    if duration_minutes is not None:
-        cmd += f" --duration-minutes {duration_minutes}"
 
-    return cmd
+def _ssh_database_reset(remote, prefill_participants):
+    """Return the :class:`~psynet.perf_ssh.DatabaseReset` of the SSH app.
+
+    Raises
+    ------
+    click.ClickException
+        If the database may not be reset.
+    """
+    from psynet.perf_ssh import DatabaseReset
+
+    try:
+        database_reset = DatabaseReset(remote, prefill_participants)
+    except ValueError as e:
+        raise click.ClickException(str(e)) from e
+    print(
+        f"\nDatabase to reset: {database_reset.database} in "
+        f"{database_reset.container} on {remote.server}"
+    )
+    return database_reset
+
+
+_CONTAINER_WEB_PORT = 5000
 
 
 @psynet.command(name="list-experiment-dirs")
@@ -5753,31 +8927,16 @@ def audit_simulate(ctx, n_bots=None):
 
 @audit.command("performance-test")
 @_test_options["existing"]
-@_test_options["performance_n_bots"]
-@_test_options["performance_stagger"]
-@_test_options["performance_time_factor"]
-@_test_options["duration_minutes"]
+@_performance_load_options
 @click.option("--debug", is_flag=True, help="Enable debug logging for verbose output")
 @require_exp_directory
-def audit_performance_test(
-    existing=False,
-    n_bots=None,
-    stagger=None,
-    time_factor=None,
-    duration_minutes=None,
-    debug=False,
-):
+@_in_isolated_test_environment
+def audit_performance_test(existing=False, debug=False, **options):
     """Run a local performance test and write its audit evidence."""
 
     json_output = str(resolve_audit_artifact_path(AUDIT_PERFORMANCE_JSON))
     all_results = _run_performance_test_local(
-        existing=existing,
-        n_bots=n_bots,
-        stagger=stagger,
-        time_factor=time_factor,
-        duration_minutes=duration_minutes,
-        json_output=json_output,
-        debug=debug,
+        existing=existing, json_output=json_output, debug=debug, **options
     )
     mark_performance_result_present(all_results)
 
@@ -6220,7 +9379,13 @@ def locales(codes_only):
 @psynet.command("translate")
 @click.argument("locales", nargs=-1)
 @click.option(
-    "--force", is_flag=True, help="Force retranslation of existing translations"
+    "--force",
+    is_flag=True,
+    help=(
+        "Delete each locale's catalog and retranslate everything, including "
+        "translations you have reviewed. Without --force, only untranslated "
+        "texts are sent."
+    ),
 )
 @click.option(
     "--skip-pot",
@@ -6253,7 +9418,7 @@ def translate(locales, force, skip_pot, continue_on_error, translator):
     languages :
         The target languages, specified as space-separated language codes
     force : bool
-        If True, force retranslation of existing translations
+        If True, delete each locale's catalog and retranslate everything, including reviewed translations
     skip_pot : bool
         If True, skip the generation of the translation template (.pot file); useful for checking failed translations
         since recreating the template takes some time, but the translation did not change.

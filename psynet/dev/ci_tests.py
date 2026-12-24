@@ -14,8 +14,10 @@ Two things make this faster than running items one after another:
   local PsyNet environment: its own Postgres database, Redis server, web
   port and Dallinger develop directory. A Redis server (not just a database
   number) is needed because Redis pub/sub channels are shared across
-  database numbers. Slot 0 uses the caller's environment unchanged, so
-  ``--slots 1`` behaves like a plain serial run.
+  database numbers. In CI, slot 0 uses the caller's environment, so
+  ``--slots 1`` behaves like a plain serial run. Outside CI, slot 0 is
+  isolated too (see :mod:`psynet.isolated_environment`), so that stopping
+  the run removes every slot's services.
 
 Items that share an experiment directory are serialized by
 :func:`psynet.testing.locks.experiment_directory_lock`.
@@ -24,7 +26,8 @@ The Playwright jobs reuse the same balancing: ``playwright-files`` prints the
 spec files for one shard, because Playwright's own ``--shard`` splits by test
 count, and a single spec of 40 sub-second layout tests then fills a shard.
 Playwright durations are keyed ``<spec>::<mode>`` since the default and
-legacy jobs select different tests from the same files.
+legacy jobs select different tests from the same files. They come from the
+chromium jobs only; shards of the other browser projects reuse them.
 
 Refresh the durations after the suite changes noticeably with
 ``psynet dev ci update-test-durations``, passing the ``ci_durations_*.json``
@@ -36,6 +39,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import threading
@@ -43,10 +47,14 @@ import time
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
 import click
 
+from psynet.isolated_environment import (
+    IsolatedEnvironment,
+    IsolationError,
+    should_isolate,
+)
 from psynet.testing.locks import HELD_LOCK_ENV_VAR, experiment_directory_lock
 from psynet.utils import get_psynet_root, list_experiment_dirs, list_isolated_tests
 
@@ -57,6 +65,13 @@ _COMMON_PYTEST_ARGS = [
     "-Werror",
     "-W",
     "ignore:color, on_color and attrs are not supported when output stream is not a TTY:UserWarning:yaspin.core",
+    # Importing Dallinger raises these while pytest loads PsyNet's plugin,
+    # where pytest 9.2 applies -Werror. Dallinger still uses SQLAlchemy 1.4
+    # APIs, and imports the deprecated pythonjsonlogger.jsonlogger module.
+    "-W",
+    "ignore::sqlalchemy.exc.MovedIn20Warning",
+    "-W",
+    "ignore:pythonjsonlogger.jsonlogger has been moved:DeprecationWarning",
     "-q",
     "-o",
     "log_cli=False",
@@ -147,108 +162,32 @@ def load_durations():
 
 
 class _Slot:
-    """An isolated local environment (database, Redis, port) for one worker."""
+    """An isolated local environment (database, Redis, port) for one worker.
 
-    def __init__(self, index, workspace):
+    Isolated slots claim their port with the same lock as other isolated
+    sessions, so they never collide with a test session or debug server.
+    """
+
+    def __init__(self, index):
         self.index = index
-        self.env = dict(os.environ)
-        self._redis = None
-        self._redis_log = None
-        if index == 0:
+        self._environment = None
+        if index == 0 and not should_isolate():
+            self.env = dict(os.environ)
             return
-
-        database_url = os.environ.get(
-            "DATABASE_URL", "postgresql://dallinger:dallinger@localhost/dallinger"
-        )
-        base_port, redis_port = _slot_ports(
-            _caller_base_port(), os.environ.get("REDIS_URL", ""), index
-        )
-        self.env["DATABASE_URL"] = _create_slot_database(database_url, index)
-        self.env["REDIS_URL"] = self._start_redis(redis_port, workspace)
-        self.env["base_port"] = str(base_port)
-        self.env["dallinger_develop_directory"] = (
-            f"/tmp/dallinger_develop_{base_port}_slot{index}"
-        )
-
-    def _start_redis(self, port, workspace):
-        if shutil.which("redis-server") is None:
+        if index > 0 and shutil.which("redis-server") is None:
             raise click.ClickException(
                 "--slots > 1 needs redis-server on PATH to give each slot its own Redis."
             )
-        self._redis_log = open(workspace / f"redis_slot{self.index}.log", "w")
-        self._redis = subprocess.Popen(
-            ["redis-server", "--bind", "127.0.0.1", "--port", str(port)]
-            + ["--dir", str(workspace), "--dbfilename", f"redis_slot{self.index}.rdb"]
-            + ["--save", "", "--appendonly", "no"],
-            stdout=self._redis_log,
-            stderr=subprocess.STDOUT,
-        )
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            probe = subprocess.run(
-                ["redis-cli", "-p", str(port), "ping"], capture_output=True, text=True
-            )
-            if probe.stdout.strip() == "PONG":
-                return f"redis://127.0.0.1:{port}"
-            time.sleep(0.2)
-        self.close()
-        raise click.ClickException(f"Redis for slot {self.index} did not start.")
+        try:
+            self._environment = IsolatedEnvironment.start()
+        except IsolationError as e:
+            raise click.ClickException(f"Slot {index}: {e}") from e
+        self.env = self._environment.env
 
     def close(self):
-        if self._redis is not None:
-            self._redis.terminate()
-            try:
-                self._redis.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                self._redis.kill()
-                self._redis.wait()
-            self._redis = None
-        if self._redis_log is not None:
-            self._redis_log.close()
-            self._redis_log = None
-
-
-def _caller_base_port():
-    """Return the caller's ``base_port``, from the environment or Dallinger's config files."""
-    if "base_port" in os.environ:
-        return int(os.environ["base_port"])
-    from dallinger.config import get_config
-
-    config = get_config()
-    if not config.ready:
-        config.load()
-    return config.get("base_port")
-
-
-def _slot_ports(base_port, redis_url, index):
-    """Return ``(base_port, redis_port)`` for slot ``index``, offset from the caller's."""
-    redis_port = (urlsplit(redis_url).port or 6379) + 100 * index
-    return base_port + 10 * index, redis_port
-
-
-def _create_slot_database(database_url, index):
-    """Create a fresh ``<database>_slot<index>`` next to ``database_url``."""
-    import psycopg2
-    from psycopg2 import sql
-
-    parts = urlsplit(database_url)
-    name = f"{parts.path.lstrip('/') or 'dallinger'}_slot{index}"
-    connection = psycopg2.connect(database_url)
-    connection.autocommit = True
-    with connection.cursor() as cursor:
-        # DROP DATABASE ... WITH (FORCE) needs PostgreSQL 13, but
-        # `psynet services ensure` starts PostgreSQL 12.
-        cursor.execute(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-            "WHERE datname = %s AND pid <> pg_backend_pid()",
-            (name,),
-        )
-        cursor.execute(
-            sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(name))
-        )
-        cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-    connection.close()
-    return urlunsplit(parts._replace(path=f"/{name}"))
+        if self._environment is not None:
+            self._environment.close()
+            self._environment = None
 
 
 def _junit_args(item, junit_dir, python_version):
@@ -262,16 +201,62 @@ def _junit_args(item, junit_dir, python_version):
     ]
 
 
-def _run(cmd, env, cwd=None):
-    completed = subprocess.run(
-        cmd,
-        env=env,
-        cwd=cwd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    return completed.returncode, completed.stdout
+_running = set()
+_running_lock = threading.Lock()
+_stopping = threading.Event()
+_STOP_GRACE_S = 30
+
+
+def _run(cmd, env, cwd=None, stoppable=True):
+    """Run ``cmd`` and return its exit code and output.
+
+    Once :func:`_stop_starting_processes` has been called, stoppable commands
+    are not started.
+    """
+    with _running_lock:
+        if stoppable and _stopping.is_set():
+            return 1, f"Not started because the run was stopped: {' '.join(cmd)}\n"
+        process = subprocess.Popen(
+            cmd,
+            env=env,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        if stoppable:
+            _running.add(process)
+    try:
+        with process:
+            output = process.communicate()[0]
+    finally:
+        _running.discard(process)
+    return process.returncode, output
+
+
+def _stop_starting_processes():
+    """Stop :func:`_run` from starting test processes; return the running ones."""
+    with _running_lock:
+        _stopping.set()
+        return list(_running)
+
+
+def _stop_running_processes(processes, done_events):
+    """Terminate ``processes`` and wait for the workers to set ``done_events``.
+
+    Processes still running after a grace period are killed. Workers that
+    are still blocked after that, e.g. on a pipe held open by a
+    grandchild, are abandoned; they are daemon threads.
+    """
+    for process in processes:
+        process.terminate()
+    deadline = time.monotonic() + _STOP_GRACE_S
+    for done in done_events:
+        done.wait(max(0, deadline - time.monotonic()))
+    for process in processes:
+        process.kill()
+    for done in done_events:
+        done.wait(5)
 
 
 def _run_item(item, slot, timeout, junit_dir, python_version):
@@ -301,7 +286,10 @@ def _run_item(item, slot, timeout, junit_dir, python_version):
             )
             output += test_output
         prune_code, prune_output = _run(
-            ["psynet", "scripts", "prune", "--include-modified"], env, cwd=directory
+            ["psynet", "scripts", "prune", "--include-modified"],
+            env,
+            cwd=directory,
+            stoppable=False,
         )
         output += prune_output
         if prune_code != 0:
@@ -318,7 +306,13 @@ def run_items(items, n_slots, timeout, junit_dir, python_version, log_dir):
     print_lock = threading.Lock()
     results = []
 
-    def worker(slot):
+    def worker(slot, done):
+        try:
+            run_queued_items(slot)
+        finally:
+            done.set()
+
+    def run_queued_items(slot):
         while True:
             with lock:
                 if not queue:
@@ -348,27 +342,49 @@ def run_items(items, n_slots, timeout, junit_dir, python_version, log_dir):
                 if code != 0:
                     print(f"----- output of {item.path} -----\n{output}", flush=True)
 
+    from psynet.command_line import _exit_on_termination_signal
+
+    _stopping.clear()
     slots = []
-    threads = []
+    # Workers are awaited through these events rather than Thread.join():
+    # Python 3.11 and 3.12 mark a thread as stopped when a signal interrupts
+    # its join(), so every later join() returns at once.
+    workers = []
+    ignored_signals = {}
     try:
-        for index in range(n_slots):
-            slots.append(_Slot(index, log_dir))
-        threads = [threading.Thread(target=worker, args=(slot,)) for slot in slots]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-    except BaseException:
-        # On Ctrl+C the terminal also interrupts the running pytest processes;
-        # emptying the queue stops workers from starting new ones.
+        with _exit_on_termination_signal():
+            for index in range(n_slots):
+                slots.append(_Slot(index))
+            for slot in slots:
+                done = threading.Event()
+                thread = threading.Thread(target=worker, args=(slot, done), daemon=True)
+                workers.append((thread, done))
+                thread.start()
+            for _, done in workers:
+                done.wait()
+    except BaseException as e:
+        done_events = [done for thread, done in workers if thread.ident is not None]
+        # Emptying the queue stops workers from starting new items. This must
+        # happen before SIGTERM is ignored, which new processes would inherit.
         with lock:
             queue.clear()
-        for thread in threads:
-            thread.join()
+        processes = _stop_starting_processes()
+        # A second SIGTERM or SIGHUP must not cut the cleanup short.
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            ignored_signals[signum] = signal.signal(signum, signal.SIG_IGN)
+        # Ctrl+C in the terminal also interrupts the running pytest processes;
+        # SIGTERM and SIGHUP reach only this process, so they are passed on.
+        if isinstance(e, KeyboardInterrupt):
+            for done in done_events:
+                done.wait()
+        else:
+            _stop_running_processes(processes, done_events)
         raise
     finally:
         for slot in slots:
             slot.close()
+        for signum, handler in ignored_signals.items():
+            signal.signal(signum, handler)
     return results
 
 
@@ -445,13 +461,20 @@ def playwright_files_command(mode, node_total, node_index):
 
 
 def _playwright_junit_durations(path):
-    """Sum test times per spec file in a ``playwright-<mode>-<shard>-junit.xml`` report."""
+    """Sum test times per spec file in a ``playwright-<mode>-<project>-<shard>-junit.xml`` report.
+
+    Reports of browser projects other than chromium give no durations.
+    """
     import xml.etree.ElementTree as ET
 
-    match = re.search(r"(default|legacy)", Path(path).name)
+    match = re.search(r"playwright-(default|legacy)-([a-z]+)-", Path(path).name)
     if match is None:
-        raise click.ClickException(f"Cannot tell the Playwright mode of {path}.")
-    mode = match.group(1)
+        raise click.ClickException(
+            f"Cannot tell the Playwright mode and project of {path}."
+        )
+    mode, project = match.groups()
+    if project != "chromium":
+        return {}
     durations = {}
     for case in ET.parse(path).getroot().iter("testcase"):
         key = _playwright_key(f"{PLAYWRIGHT_DIR}/{case.get('classname')}", mode)
@@ -463,7 +486,7 @@ def update_test_durations_command(paths):
     """Merge duration artifacts into :data:`DURATIONS_PATH`.
 
     Accepts the JSON files written by ``run-tests`` and the
-    ``playwright-<mode>-<shard>-junit.xml`` reports of the Playwright jobs. Entries
+    ``playwright-<mode>-<project>-<shard>-junit.xml`` reports of the Playwright jobs. Entries
     for paths that no longer exist are dropped.
     """
     samples = {}

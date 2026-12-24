@@ -20,7 +20,17 @@ moving on.
 import inspect
 import random
 from dataclasses import dataclass
-from typing import Any, Iterable, List, Literal, Optional, Type, Union
+from typing import (
+    Any,
+    Callable,
+    Iterable,
+    List,
+    Literal,
+    Optional,
+    Sequence,
+    Type,
+    Union,
+)
 
 from dallinger import db
 from dallinger.models import Node, Vector
@@ -48,9 +58,10 @@ from ..db import forbid_commits
 from ..field import PythonList, PythonObject, VarStore
 from ..page import wait_while
 from ..participant import Participant
-from ..sync import SyncGroup
+from ..sync import LateAction, SyncGroup
 from ..timeline import is_list_of
 from ..utils import (
+    NoArgumentProvided,
     call_function_with_context,
     deep_copy,
     get_logger,
@@ -96,7 +107,7 @@ def _count_viable_trials_for_nodes(node_ids: Iterable[int]) -> dict[int, int]:
     if not ids:
         return {}
     rows = (
-        db.session.query(Trial.node_id, func.count(Trial.id))
+        db.session.query(Trial.node_id, func.count())
         .filter(
             Trial.node_id.in_(ids),
             Trial.is_repeat_trial.is_(False),
@@ -216,11 +227,34 @@ def _uses_planned_order(setting):
     return any(_is_planned_order(value) for value in _order_setting_values(setting))
 
 
+def _network_needs_trials(network):
+    """Return whether a busy network will still need trials once it is free.
+
+    The in-memory form of the check in
+    :meth:`ChainTrialMaker._busy_candidates_need_trials`.
+    """
+    head = network.head
+    if network.async_post_grow_network_pending or (
+        head is not None and head.async_on_deploy_pending
+    ):
+        return True
+    return (
+        head is not None
+        and bool(head.can_spawn)
+        and (network.max_size is None or head.degree + 1 < network.max_size)
+    )
+
+
 def _viable_trial_count_expression(node_id):
-    """Return a correlated expression counting viable trials for a node ID."""
+    """Return a correlated expression counting viable trials for a node ID.
+
+    ``count(*)`` keeps the count answerable from ``ix_trial_viable_node_id``
+    alone; balanced selection evaluates it once per candidate node.
+    """
 
     return (
-        select(func.count(Trial.id))
+        select(func.count())
+        .select_from(Trial)
         .where(
             Trial.node_id == node_id,
             Trial.is_repeat_trial.is_(False),
@@ -365,9 +399,6 @@ class ChainNetwork(TrialNetwork):
     target_n_trials : int or None
         Indicates the target number of trials for that network.
         Left empty by default, but can be set by custom ``__init__`` functions.
-
-    earliest_async_process_start_time : Optional[datetime]
-        Time at which the earliest pending async process was called.
 
     var : :class:`~psynet.field.VarStore`
         A repository for arbitrary variables; see :class:`~psynet.field.VarStore` for details.
@@ -772,7 +803,6 @@ class ChainNode(TrialNode):
     child_id = Column(Integer, ForeignKey("node.id"), index=True)
     parent_id = Column(Integer, ForeignKey("node.id"), index=True)
     seed = Column(PythonObject, default=lambda: {})
-    definition = Column(PythonObject, default=lambda: {})
     context = Column(PythonObject)
     participant_group = Column(String, index=True)
     block = Column(String, index=True)
@@ -984,7 +1014,7 @@ class ChainNode(TrialNode):
         trials
             Trials to be summarized. By default only trials that are completed
             (i.e. have received a response) and processed
-            (i.e. aren't waiting for an asynchronous process)
+            (i.e. aren't waiting for an async job)
             are provided here.
 
         experiment
@@ -1189,9 +1219,6 @@ class ChainTrial(Trial):
         The user should not typically change this directly.
         Stored in ``details`` in the database.
 
-    earliest_async_process_start_time : Optional[datetime]
-        Time at which the earliest pending async process was called.
-
     propagate_failure : bool
         Whether failure of a trial should be propagated to other
         parts of the experiment depending on that trial
@@ -1283,6 +1310,12 @@ class ChainTrialMakerState(NetworkTrialMakerState):
     # block's order is "listed" or a callable; None otherwise.
     planned_network_ids = Column(PythonList)
     plan_position = Column(Integer)
+    # Blocks the participant finished early because every eligible chain or
+    # node was busy, one still needed trials, and wait_for_networks=False;
+    # performance tests report it.
+    blocks_ended_busy = Column(Integer, default=0)
+    # Set during one selection when discovery found every candidate busy.
+    _candidates_were_busy = False
 
     @property
     def block(self):
@@ -1346,7 +1379,8 @@ class ChainTrialMaker(NetworkTrialMaker):
         or ``"across"`` for across-participant chains.
 
     expected_trials_per_participant
-        Expected number of trials that each participant will complete.
+        Expected number of trials that each participant will complete, not
+        counting repeat trials: the ``n_repeat_trials`` are added on top.
         This can either be an integer, or the string ``"n_start_nodes"``,
         which will be read as referring to the number of start nodes with
         which the trial maker is initialized
@@ -1355,8 +1389,9 @@ class ChainTrialMaker(NetworkTrialMaker):
         This is used for timeline/progress estimation purposes.
 
     max_trials_per_participant
-        Maximum number of trials that each participant may complete (optional);
-        once this number is reached, the participant will move on
+        Maximum number of trials that each participant may complete (optional),
+        not counting repeat trials, which follow once it is reached.
+        Once this number is reached, the participant will move on
         to the next stage in the timeline.
         This can either be an integer, or the string ``"n_start_nodes"``,
         which will be read as referring to the number of start nodes with
@@ -1425,7 +1460,8 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     check_performance_every_trial
         If ``True``, the participant's performance
-        is evaluated after each trial.
+        is evaluated after each trial, or after the trials chosen by
+        :meth:`~psynet.trial.main.TrialMaker.should_check_performance_after`.
 
     recruit_mode
         Selects a recruitment criterion for determining whether to recruit
@@ -1474,7 +1510,7 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     wait_for_networks
         If ``True``, then the participant will be made to wait if there are
-        still more networks to participate in, but these networks are pending asynchronous processes.
+        still more networks to participate in, but these networks are pending async jobs.
 
     allow_revisiting_networks_in_across_chains : bool
         If this is set to ``True``, then participants can revisit the same network
@@ -1497,30 +1533,47 @@ class ChainTrialMaker(NetworkTrialMaker):
         When this is set, then the ordinary node allocation logic will only apply to the 'leader'
         of each SyncGroup. The other members of this SyncGroup will follow that leader around,
         so that in every given trial the SyncGroup works on the same node together.
+        The other ``sync_group_*`` options raise an error without it.
 
     sync_group_max_wait_time
-        The maximum time that the participant will be allowed to wait for the SyncGroup to be ready.
-        If this time is exceeded, the participant is either failed or kicked (see ``sync_group_max_wait_action``).
-        Defaults to 45.0 seconds.
+        Acts on members waiting for their group at the trial maker's own barriers: the longest
+        each may wait, in seconds, counted from their arrival, before
+        ``sync_group_max_wait_action`` is applied to them. Defaults to 45 seconds, or to no limit
+        with ``sync_group_late_after``, which then moves slow members on; passing a number or a
+        function together with ``sync_group_late_after`` raises an error. ``None`` means no limit.
 
     sync_group_max_wait_action
-        When ``sync_group_max_wait_time`` is exceeded: ``"fail"`` fails the participant; ``"kick"`` removes them
-        from the group and lets them continue. Defaults to ``"fail"``.
+        What happens to a member who waits longer than ``sync_group_max_wait_time``: ``"fail"``
+        (default) fails them and sends them to the end of the experiment; ``"leave_group"`` removes them
+        from the group, and they get no more trials from this trial maker, or skip the rest of it if
+        they haven't finished a trial (see :ref:`sync-leaving-a-group`).
 
-    sync_group_timeout_between_barriers_time
-        Optional timeout in seconds (since the group's last barrier pass) after which a participant
-        is considered too slow. When ``None`` (default), no between-barrier timeout is applied.
+    sync_group_late_after
+        Acts on members who haven't reached the trial maker's barrier yet: the longest each may
+        take to reach it, in seconds, counted from the group's previous barrier pass or from when
+        they joined the group, whichever is later, before ``sync_group_late_action`` is applied
+        to them. ``None`` (default) never treats anyone as late. See ``late_after`` in
+        :class:`~psynet.sync.GroupBarrier`.
 
-    sync_group_timeout_between_barriers_action
-        When ``sync_group_timeout_between_barriers_time`` is set: ``"kick"`` removes the participant from the group so
-        the rest can proceed, or ``"fail"`` fails the participant. Defaults to ``"fail"``.
+    sync_group_late_action
+        What happens to a member who is later than ``sync_group_late_after``, which requires it:
+        ``"fail"`` fails them; ``"leave_group"`` removes them from the group, so the rest can go on
+        without them (see :ref:`sync-leaving-a-group`). See ``late_action`` in
+        :class:`~psynet.sync.GroupBarrier`.
 
-    sync_group_wait_content
-        Message shown by the trial maker's own sync-group waits (initialization and
-        trial preparation). If omitted, participants see "Waiting for other
-        participants…". Author-defined :class:`~psynet.sync.Grouper` and
-        :class:`~psynet.sync.GroupBarrier` waits still use their own ``content``;
-        pass the same string on those constructs if they should match.
+    sync_group_also_leave
+        With ``sync_group_late_action="leave_group"``, the other group types a late member also
+        leaves, for example ``["cohort"]``. See ``also_leave`` in :class:`~psynet.sync.GroupBarrier`.
+
+    sync_group_waiting_message
+        Message on the waiting indicator at the trial maker's own sync-group wait
+        (trial preparation). If omitted, participants see "Waiting for other
+        participants…". :class:`~psynet.sync.Grouper` and :class:`~psynet.sync.GroupBarrier`
+        elements use their own ``waiting_message``; pass the same text to them if the messages
+        should match.
+
+    sync_group_newcomer_max_wait
+        See :class:`~psynet.trial.main.TrialMaker`.
 
     Attributes
     ----------
@@ -1529,8 +1582,9 @@ class ChainTrialMaker(NetworkTrialMaker):
         How often to check for trials that have timed out, in seconds (default = 30).
         Users are invited to override this.
 
-    response_timeout_sec : float
-        How long until a trial's response times out, in seconds (default = 60)
+    response_timeout_sec : float or None
+        How long until a trial's response times out, in seconds (default = 300),
+        or ``None`` for no limit
         (i.e. how long PsyNet will wait for the participant's response to a trial).
         This is a lower bound on the actual timeout
         time, which depends on when the timeout daemon next runs,
@@ -1538,7 +1592,9 @@ class ChainTrialMaker(NetworkTrialMaker):
         Users are invited to override this.
 
     async_timeout_sec : float
-        How long until an async process times out, in seconds (default = 300).
+        How long an async job may run before it times out, in seconds
+        (default = 300), counted from when the job starts running, not
+        from when it is queued.
         This is a lower bound on the actual timeout
         time, which depends on when the timeout daemon next runs,
         which in turn depends on :attr:`~psynet.trial.main.TrialMaker.check_timeout_interval_sec`.
@@ -1561,7 +1617,7 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     end_performance_check_waits : bool
         If ``True`` (default), then the final performance check waits until all trials no
-        longer have any pending asynchronous processes, and until trials that are ready
+        longer have any pending async jobs, and until trials that are ready
         to finalize have been finalized (so their scores are set).
     """
 
@@ -1601,11 +1657,13 @@ class ChainTrialMaker(NetworkTrialMaker):
         assets=None,
         choose_participant_group: Optional[callable] = None,
         sync_group_type: Optional[str] = None,
-        sync_group_max_wait_time: float = 45.0,
-        sync_group_max_wait_action: Literal["fail", "kick"] = "fail",
-        sync_group_timeout_between_barriers_time: Optional[float] = None,
-        sync_group_timeout_between_barriers_action: Literal["kick", "fail"] = "fail",
-        sync_group_wait_content=None,
+        sync_group_max_wait_time: Optional[Union[float, Callable]] = NoArgumentProvided,
+        sync_group_max_wait_action: Literal["fail", "leave_group"] = "fail",
+        sync_group_late_after: Optional[float] = None,
+        sync_group_late_action: Optional[LateAction] = None,
+        sync_group_also_leave: Optional[Sequence[str]] = None,
+        sync_group_waiting_message=None,
+        sync_group_newcomer_max_wait: Optional[float] = None,
     ):
         if network_class is None:
             network_class = self.default_network_class
@@ -1615,6 +1673,8 @@ class ChainTrialMaker(NetworkTrialMaker):
             "balance_across_chains", balance_across_chains, "chain_order"
         )
 
+        if node_class is not None:
+            node_class._check_async_on_deploy_cpu_heavy()
         self.node_class = node_class
         assert isinstance(expected_trials_per_participant, (int, float, str))
         if isinstance(expected_trials_per_participant, str):
@@ -1769,9 +1829,11 @@ class ChainTrialMaker(NetworkTrialMaker):
             sync_group_type=sync_group_type,
             sync_group_max_wait_time=sync_group_max_wait_time,
             sync_group_max_wait_action=sync_group_max_wait_action,
-            sync_group_timeout_between_barriers_time=sync_group_timeout_between_barriers_time,
-            sync_group_timeout_between_barriers_action=sync_group_timeout_between_barriers_action,
-            sync_group_wait_content=sync_group_wait_content,
+            sync_group_late_after=sync_group_late_after,
+            sync_group_late_action=sync_group_late_action,
+            sync_group_also_leave=sync_group_also_leave,
+            sync_group_waiting_message=sync_group_waiting_message,
+            sync_group_newcomer_max_wait=sync_group_newcomer_max_wait,
             n_participants_completion=n_participants_completion,
         )
 
@@ -1806,6 +1868,7 @@ class ChainTrialMaker(NetworkTrialMaker):
                     f"{self.node_class.__name__} (or subclasses). "
                     f"Got {type(node).__name__} at index {index}."
                 )
+            type(node)._check_async_on_deploy_cpu_heavy()
 
     def _selection_hook_overrides(self):
         return [
@@ -1917,14 +1980,16 @@ class ChainTrialMaker(NetworkTrialMaker):
         super().init_participant(experiment, participant)
         participant.module_state.participated_networks = []
 
-        sync_group = (
-            participant.active_sync_groups[self.sync_group_type]
-            if self.sync_group_type
-            else None
-        )
-        is_follower = sync_group and participant != sync_group.leader
+        sync_group = self._active_sync_group(participant)
+        if self.sync_group_type is not None and sync_group is None:
+            # Removed from their group: they leave before their first trial,
+            # so they need no networks or block order.
+            return
+        is_follower = participant != sync_group.leader if sync_group else False
+        _, run = self._group_run(participant)
+        copies_block_order = run is not None and "block_order" in run
 
-        if not is_follower:
+        if not (is_follower and copies_block_order):
             if self.chain_type == "within":
                 networks = self.create_networks_within(experiment, participant)
                 rows = [(n.block, n.participant_group) for n in networks]
@@ -1948,16 +2013,19 @@ class ChainTrialMaker(NetworkTrialMaker):
                     )
             self.check_participant_groups({group for _, group in rows})
 
+        if copies_block_order:
+            participant.module_state.block_order = list(run["block_order"])
+            participant.module_state.set_block_position(run["block_position"])
+        else:
             # Blocks are in network creation order, which "listed" block orders follow.
             blocks = list(dict.fromkeys(block for block, _ in rows))
             self.init_block_order(experiment, participant, blocks)
-        else:
-            participant.module_state.block_order = (
-                sync_group.leader.module_state.block_order
-            )
-            participant.module_state.set_block_position(
-                sync_group.leader.module_state.block_position
-            )
+            if run is not None:
+                self._update_group_run(
+                    sync_group,
+                    block_order=list(participant.module_state.block_order),
+                    block_position=0,
+                )
 
     def init_block_order(self, experiment, participant, blocks):
         """Choose and store the participant's block order.
@@ -2170,12 +2238,13 @@ class ChainTrialMaker(NetworkTrialMaker):
         if len(nodes) == 0:
             raise ValueError(f"No nodes provided for trial maker {self.id}")
 
-        for node in tqdm(nodes, desc="Creating networks"):
+        # leave=False: a finished bar is cleared rather than left as a blank line.
+        for node in tqdm(nodes, desc="Creating networks", disable=None, leave=False):
             self.create_network(experiment, start_node=node)
 
         db.session.flush()
 
-        for node in tqdm(nodes, desc="Staging assets"):
+        for node in tqdm(nodes, desc="Staging assets", disable=None, leave=False):
             if node is not None:
                 node.stage_assets(experiment)
 
@@ -2213,7 +2282,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         """Find eligible chains for the participant's next trial.
 
         This method applies PsyNet's built-in eligibility checks (the
-        participant's current block, capacity, asynchronous processes, and
+        participant's current block, capacity, async jobs, and
         :meth:`~psynet.trial.chain.ChainTrialMaker.custom_chain_filter`).
         Override ``select_chain`` to change which eligible chain is assigned.
         To wait, exit, or drop candidates after those built-in checks, override
@@ -2341,7 +2410,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         has nothing more to give the participant. ``for_selection`` marks the
         query whose first result is given to the participant.
         """
-        logger.info(
+        logger.debug(
             "Looking for eligible %ss for participant %i in block %r.",
             self._candidate_label,
             participant.id,
@@ -2368,7 +2437,7 @@ class ChainTrialMaker(NetworkTrialMaker):
                 return self._when_candidates_are_busy(participant, experiment)
             return []
         if spread:
-            logger.info(
+            logger.debug(
                 "No unlocked %s is available, probably because the others are "
                 "being given to other participants; sharing one.",
                 self._candidate_label,
@@ -2377,20 +2446,23 @@ class ChainTrialMaker(NetworkTrialMaker):
             self._warn_if_many_candidates(len(networks))
         return [self._candidate_value(network) for network in networks]
 
-    def _when_candidates_are_busy(self, participant, experiment):
+    def _when_candidates_are_busy(self, participant, experiment, busy_networks=None):
         """Decide between waiting and finishing the block when every candidate is busy.
 
-        Candidates are busy when they await an asynchronous process or, in
+        Candidates are busy when they await an async job or, in
         chains, have no trial capacity left for now. A participant committed
         to one chain or planned node waits for it; otherwise
-        ``wait_for_networks`` decides.
+        ``wait_for_networks`` decides. Finishing the block is noted for
+        :meth:`_select_in_block` if a busy candidate still needs trials (see
+        :meth:`_busy_candidates_need_trials`). ``busy_networks`` are the busy
+        candidates' networks when discovery loaded them for a Python filter.
         """
         state = participant.module_state
         if self._focus_network_id(state) is not None:
-            logger.info("Will wait for the current %s.", self._candidate_label)
+            logger.debug("Will wait for the current %s.", self._candidate_label)
             return "wait"
         if self.wait_for_networks:
-            logger.info("Will wait for an eligible %s.", self._candidate_label)
+            logger.debug("Will wait for an eligible %s.", self._candidate_label)
             return "wait"
         logger.info(
             "Every eligible %s in block %r is busy and wait_for_networks=False; "
@@ -2398,7 +2470,52 @@ class ChainTrialMaker(NetworkTrialMaker):
             self._candidate_label,
             state.block,
         )
+        # Assigned rather than set, because a Python filter's discovery can
+        # reach here twice, first with a partial pool and then with every
+        # candidate.
+        state._candidates_were_busy = self._busy_candidates_need_trials(
+            participant, experiment, busy_networks
+        )
         return []
+
+    def _note_candidates_busy(self, participant):
+        """Note that discovery found every candidate busy, for :meth:`_select_in_block`.
+
+        The note lives on the module state for this request only. The block
+        counts towards ``blocks_ended_busy`` only if it then finishes, so an
+        overridden ``find_chains`` or ``find_nodes`` that returns ``"wait"``
+        instead does not.
+        """
+        participant.module_state._candidates_were_busy = True
+
+    def _busy_candidates_need_trials(self, participant, experiment, busy_networks=None):
+        """Return whether a busy candidate will still need trials once it is free.
+
+        A candidate awaiting an asynchronous process does. One that is only
+        out of trial capacity does unless its head is the chain's last node
+        to take trials, since once those trials finish the chain is full:
+        near the end of data collection the participant would get nothing
+        from it anyway.
+
+        With ``busy_networks``, the networks that passed the Python filter,
+        they are checked in memory, so chains the filter rejected don't count.
+        Otherwise discovery applied no Python filter, and the SQL candidate
+        query is the participant's whole eligibility; an overridden
+        ``find_chains`` only sees the empty result, not the busy chains.
+        """
+        if busy_networks is not None:
+            return any(_network_needs_trials(n) for n in busy_networks)
+        network, node = self.network_class, self.node_class
+        still_growing = and_(
+            node.can_spawn.is_(True),
+            or_(network.max_size.is_(None), node.degree + 1 < network.max_size),
+        )
+        busy_with_demand = and_(
+            not_(self._candidate_is_available()),
+            or_(not_(self._candidate_is_not_pending()), still_growing),
+        )
+        query = self._candidate_query(participant, experiment).filter(busy_with_demand)
+        return db.session.query(query.exists()).scalar()
 
     def _focus_network_id(self, state):
         """Return the network the participant is committed to in this block, if any."""
@@ -2445,6 +2562,21 @@ class ChainTrialMaker(NetworkTrialMaker):
         ):
             query = self.exclude_participated(query, participant)
 
+        # A failed recording must not silently turn into another capture of the
+        # same answer. Exclude only this participant's failed head, leaving it
+        # available to other participants and preserving other retry policies.
+        failed_recording_answer = (
+            db.session.query(Trial.id)
+            .filter(
+                Trial.node_id == network.head_id,
+                Trial.participant_id == participant.id,
+                Trial.failed,
+                Trial.failed_reason.startswith("recording_", autoescape=True),
+            )
+            .exists()
+        )
+        query = query.filter(~failed_recording_answer)
+
         # An outer join keeps headless networks, which are data errors, so
         # that selection raises on them instead of silently skipping them.
         query = query.outerjoin(
@@ -2464,7 +2596,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         return self._filter_candidate_query(query, participant, experiment)
 
     def _candidate_is_not_pending(self):
-        """Return a SQL condition for candidates not awaiting an asynchronous process."""
+        """Return a SQL condition for candidates not awaiting an async job."""
         return and_(
             # The pending flags are nullable; NULL means not pending.
             self.network_class.async_post_grow_network_pending.is_not(True),
@@ -2598,7 +2730,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             and pool_size is not None
             and len(rows) == pool_size
         ):
-            logger.info(
+            logger.debug(
                 "The custom filter accepted no available %s among the first %i; "
                 "loading every candidate.",
                 self._candidate_label,
@@ -2626,7 +2758,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             for candidate in candidates
             if is_available[candidate.network.id]
         ]
-        logger.info(
+        logger.debug(
             "%i of %i %ss accepted by the custom filter can take a trial now.",
             len(selectable),
             len(candidates),
@@ -2635,7 +2767,11 @@ class ChainTrialMaker(NetworkTrialMaker):
         if selectable:
             return selectable
         if candidates:
-            return self._when_candidates_are_busy(participant, experiment)
+            return self._when_candidates_are_busy(
+                participant,
+                experiment,
+                busy_networks=[candidate.network for candidate in candidates],
+            )
         return []
 
     def _warn_if_many_candidates(self, n_candidates):
@@ -2691,7 +2827,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             self.max_trials_per_participant is not None
             and state.n_completed_trials >= self.max_trials_per_participant
         ):
-            logger.info(
+            logger.debug(
                 "N completed trials (%i) >= N trials per participant (%i), skipping forward",
                 state.n_completed_trials,
                 self.max_trials_per_participant,
@@ -2705,12 +2841,12 @@ class ChainTrialMaker(NetworkTrialMaker):
                     "before_selection must return None, 'wait', or 'exit'; "
                     f"got {outcome!r}"
                 )
-            logger.info("before_selection returned %r.", outcome)
+            logger.debug("before_selection returned %r.", outcome)
             return outcome
 
         while True:
             if self.should_finish_block(participant, state.block):
-                logger.info("Block %r is finished.", state.block)
+                logger.debug("Block %r is finished.", state.block)
             else:
                 self._plan_block(participant, experiment)
                 found = self._select_in_block(participant, experiment)
@@ -2731,6 +2867,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             and self._focus_network_id(state) is None
         ):
             return None
+        state._candidates_were_busy = False
         if self._uses_list_selection_hooks():
             discovered = getattr(self, self._find_hook_name)(participant, experiment)
         else:
@@ -2750,6 +2887,12 @@ class ChainTrialMaker(NetworkTrialMaker):
                 "'wait', or 'exit'; it must not return None"
             )
         if not discovered:
+            if state._candidates_were_busy:
+                # Sync-group followers copy the leader's decision.
+                for member_state in self._group_states(participant):
+                    member_state.blocks_ended_busy = (
+                        member_state.blocks_ended_busy or 0
+                    ) + 1
             return None
         selection = self._coerce_selection(
             getattr(self, self._select_hook_name)(discovered, participant, experiment),
@@ -2775,7 +2918,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         if focus is None:
             return False
         if state.planned_network_ids is None:
-            logger.info("Chain %i is finished for this participant.", focus)
+            logger.debug("Chain %i is finished for this participant.", focus)
             self._update_group_states(participant, current_chain_id=None)
             return True
         if self._plan_entries_are_single_trials:
@@ -2786,7 +2929,7 @@ class ChainTrialMaker(NetworkTrialMaker):
                 participant.id,
             )
         else:
-            logger.info("Planned chain %i is finished for this participant.", focus)
+            logger.debug("Planned chain %i is finished for this participant.", focus)
         self._update_group_states(participant, plan_position=state.plan_position + 1)
         return True
 
@@ -2848,7 +2991,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             self._validate_plan(planned, candidates)
         network_ids = [self._candidate_network_id(value) for value in planned]
         self._warn_if_plan_length_is_unexpected(len(network_ids), state)
-        logger.info(
+        logger.debug(
             "Planned %i %ss for participant %i in block %r.",
             len(network_ids),
             self._candidate_label,
@@ -2916,7 +3059,14 @@ class ChainTrialMaker(NetworkTrialMaker):
         """Return the module states that move together: the participant's, or the sync group's."""
         if self.sync_group_type:
             group = participant.active_sync_groups[self.sync_group_type]
-            return [member.module_state for member in group.participants]
+            # Members who have left, or not yet reached this trial maker, are
+            # in another module, so their current state isn't for this one.
+            return [
+                member.module_state
+                for member in group.active_participants
+                if member.module_state is not None
+                and member.module_state.module_id == self.id
+            ]
         return [participant.module_state]
 
     def _update_group_states(self, participant, **values):
@@ -2927,7 +3077,12 @@ class ChainTrialMaker(NetworkTrialMaker):
     def _go_to_next_block(self, participant):
         for state in self._group_states(participant):
             state.set_block_position(state.block_position + 1)
-        logger.info(
+        group, run = self._group_run(participant)
+        if run is not None:
+            self._update_group_run(
+                group, block_position=participant.module_state.block_position
+            )
+        logger.debug(
             "Participant %i moved to block %r.",
             participant.id,
             participant.module_state.block,
@@ -3221,4 +3376,6 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     def finalize_trial(self, answer, trial, experiment, participant):
         super().finalize_trial(answer, trial, experiment, participant)
-        participant.module_state.participated_networks.append(trial.network_id)
+        participated = participant.module_state.participated_networks
+        if trial.network_id not in participated:
+            participated.append(trial.network_id)

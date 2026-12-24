@@ -38,6 +38,9 @@ node_modules
 pip-log.txt
 pip-delete-this-directory.txt
 
+# Dallinger's JSON server log, written to the working directory
+logs.jsonl*
+
 # Unit test / coverage reports
 htmlcov/
 test-results/
@@ -165,8 +168,13 @@ source_code.zip
 **/data/deployment-events.jsonl
 **/data/.deployment-events.lock
 **/static/assets
+**/static/fonts/GoNotoKurrent-Bold.ttf
 **/deploy_logs/
 dump.rdb
+
+# Files staged by `psynet debug ssh --use-local-psynet` / `--use-local-dallinger`
+psynet-*.whl
+local-image-pins.txt
 
 # Scaffold and dependency files generated inside bundled demos.
 # Patterns use ``/**/`` so nested experiment roots (e.g. create_and_rate/basic)

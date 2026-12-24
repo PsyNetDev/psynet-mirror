@@ -10,7 +10,7 @@ also adds tools for developing experiments with coding agents.
 Some of these changes break existing experiments. Each section below says
 what to change, and :doc:`upgrading_to_psynet_14` gives the step-by-step
 checklist. The
-`changelog <https://gitlab.com/PsyNetDev/PsyNet/-/blob/master/CHANGELOG.md>`_
+`changelog <https://gitlab.com/PsyNetDev/PsyNet/-/blob/release-14.0/CHANGELOG.md>`_
 lists every change.
 
 Participant pages
@@ -21,21 +21,37 @@ the page content instead of loading a new page. Transitions are faster, and
 audio, video and custom front ends keep their state between pages. Custom
 pages must follow the new page lifecycle: fragment templates, page data read
 from ``psynet.var``, and setup code in a page module's ``activate()``
-function. Pages that don't raise an error that names the problem. While you
+function. Pages that don't comply raise an error that names the problem. While you
 migrate, ``requires_full_page_reload=True`` exempts a single page and
 ``inplace_timeline_transitions = false`` exempts the whole experiment. See
 :doc:`/code/pages/custom_front_ends`.
 
+**Recordings upload in the background.** Audio and video answers now upload
+after the participant moves on, so slow connections no longer hold up the
+next page. A later page that plays back a recording must wait for it; see
+step 18 of :doc:`upgrading_to_psynet_14`.
+
 **A new default theme.** Pages sit on a content panel with a readable line
-length, a blue accent and a matching footer and progress bar, and have a dark
-palette; ``color_mode = auto`` follows the participant's system setting.
+length, a blue accent and a matching footer and progress bar. The theme is
+light by default; ``color_mode = dark`` switches to a dark palette, and
+``color_mode = auto`` follows the participant's system setting.
 Radio buttons and checkboxes are full-width
 rows that are easy to tap. If your CSS targeted bare ``label`` or ``input``
 elements, check how those controls look.
 
 **Phones and tablets.** Experiments now accept phones and tablets by default;
-set ``allow_mobile_devices = false`` to keep a study desktop-only. The oldest
-supported browser is now Chrome 105.
+set ``allow_mobile_devices = false`` to keep a study desktop-only.
+
+**Browsers.** Participants can use any modern browser (Chrome 105+,
+Firefox 121+, Safari 15.4+), not only Chrome. Declare the browser features
+your experiment needs, such as ``browser_capabilities = {"microphone"}``, and
+PsyNet screens participants for them at the start of the timeline.
+
+**jQuery 4.** Timeline pages now load jQuery 4.0.0, and PsyNet no longer
+bundles jQuery UI. Custom JavaScript that uses utilities jQuery 4 removed,
+such as ``$.trim`` or ``$.isArray``, must switch to native JavaScript, and
+pages that use jQuery UI must ship their own copy in ``static/``. See
+:doc:`upgrading_to_psynet_14` (step 3).
 
 **Leaving and errors.** The **Leave** button now explains what leaving means
 for the participant's payment on each recruiter, and error pages are shorter
@@ -51,21 +67,42 @@ be reached. Pages meant to be taller than the window declare
 Setting up experiments
 ----------------------
 
-**One setup command.** ``pip install psynet`` now installs only a small
-command-line tool. ``psynet setup``, run in the experiment directory, creates
-the virtual environment, installs the full PsyNet runtime from
+**One setup command.** ``uv pip install psynet`` now installs only a small
+command-line tool. ``psynet setup``, run in the experiment directory with the
+experiment's ``.venv`` active, installs the full PsyNet runtime from
 ``constraints.txt`` and adds the boilerplate files. ``psynet services ensure``
 starts PostgreSQL and Redis in Docker. See :doc:`/install` and
 :doc:`/code/project/creating_an_experiment`.
 
-**Python.** PsyNet supports Python 3.11 to 3.14, and 3.13 is recommended.
+**Python.** PsyNet supports Python 3.11 to 3.14, and 3.14 is recommended.
 Python 3.10 is no longer supported.
+
+**Translation.** ``psynet translate`` translates with ChatGPT only; Google
+Translate support is removed. See
+:doc:`/code/participants/internationalization`.
 
 **Coding agents.** ``psynet setup`` adds an ``AGENTS.md`` file and PsyNet's
 :doc:`Agent Skills </skills/index>` to the experiment, which tell a coding
 agent how to plan, build, test and deploy it. ``psynet audit`` keeps a
 record of the work, from the original request to test evidence, for you to
 review. See :doc:`/code/project/agentic_programming` and :doc:`/test/audits`.
+
+Timeline code
+-------------
+
+**Variables and conditions.** ``participant.var.get(name)``, and ``get`` on
+the other variable stores, now returns ``None`` for a variable that isn't
+set, like ``dict.get``, instead of raising ``KeyError``; code that relied on
+the error should use ``participant.var.has(name)``.
+:func:`~psynet.timeline.conditional` now accepts any truthy or falsy value
+from its condition, such as a list, instead of raising an error. Both
+affect code in almost any experiment, so check them first: see step 12 of
+:doc:`upgrading_to_psynet_14`.
+
+**Time limits.** Any page can take a ``time_limit``: it shows a countdown
+and submits ``time_limit_answer`` when time runs out, counted on the server
+so that a reload doesn't restart the clock. See "Time limits" in
+:doc:`/code/writing_a_timeline`.
 
 Trials and groups
 -----------------
@@ -86,13 +123,39 @@ participant leaves or fails, their unfinished trials fail and their
 submitted trials are kept.
 
 **Groups.** Barriers can time out participants who wait too long, and
-groupers can let the remaining members continue when a group becomes too
-small (``fail_participants_below_min_size``). A new dashboard page shows
+groupers can let the remaining members continue when a group is dissolved
+for becoming too small (``below_quorum``; see :ref:`groups_below_quorum`). A new dashboard page shows
 active groups and waiting participants, and participants see when their
 partners are ready. Group membership changes through
 ``SyncGroup.add_participant()`` and ``remove_participant()``, and custom
 barriers implement ``check_waiting_participants()`` and
 ``choose_who_to_release()``. See :doc:`/code/multiplayer/synchronization`.
+Pages shown from a barrier's ``waiting_logic``, such as filler trials, now
+end when the barrier releases the participant instead of running to their
+end, and an unfinished filler trial fails; pass ``release_grace=None`` to
+keep the old behavior (see :ref:`sync-waiting-pages`).
+
+**Newcomers and seeing the group.** With
+``use_admission_points=True``, a group takes newcomers during a
+game without anyone waiting for them: a newcomer holds a seat but takes
+part only from the group's next admission point, such as the start of a
+round (see :ref:`sync-admission-points`). Participants see each other by
+pseudonym, such as "Blue fox", instead of by ID (see
+:doc:`/code/multiplayer/pseudonyms`), and
+:class:`~psynet.group_prompt.GroupPrompt` shows a group's members, ticks
+them off as they answer and then shows everyone's answers (see
+:ref:`sync-showing-the-group`).
+
+**Round-based games.** A ``Regrouper`` forms new groups every round, for
+example new pairs within a cohort, and lets a slow player miss a round
+instead of holding up or failing the others. Each round can be one
+``Trial.cue`` per player: with ``sync_group_type`` on the trial class, the
+trials of a group's round share a round record
+(:class:`~psynet.sync.SyncGroupRound`) that holds the group's results, and
+every trial records its group, the player's role, the round and how the
+round ended for the player. A trial maker with ``sync_group_type`` makes
+such a round each time it prepares the group's trials. See
+:doc:`/code/multiplayer/writing_a_round_based_experiment`.
 
 Stimuli and assets
 ------------------
@@ -118,11 +181,11 @@ that the new ``deploy.toml`` does not exclude, the next debug, test or deploy
 command stops once and lists them, because they would now be deployed. Remote deployments need a Git commit, and stop early if
 ``constraints.txt`` is out of date. See :doc:`/deploy/how_deployment_works`.
 
-**MTurk is gone.** Amazon is `closing MTurk on September 30, 2026
+**MTurk is gone.** Amazon `closed MTurk on September 30, 2026
 <https://docs.aws.amazon.com/sagemaker/latest/dg/sms-workforce-management-public.html>`_,
 and PsyNet no longer supports it. Experiments configured with the ``mturk``,
-``bots`` or ``multi`` recruiter stop with an error; move active studies to
-another recruiter before upgrading.
+``bots`` or ``multi`` recruiter stop with an error; switch them to another
+recruiter.
 
 **Prolific.** Participants who fail or hit an error are now paid a small
 fixed amount through Prolific by default (``prolific_pay_unsuccessful``).

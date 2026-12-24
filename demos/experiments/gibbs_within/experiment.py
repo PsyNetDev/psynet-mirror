@@ -73,6 +73,7 @@ class ColorSliderPage(ModularPage):
 
 class CustomNetwork(GibbsNetwork):
     run_async_post_grow_network = True
+    async_post_grow_network_cpu_heavy = False
 
     def async_post_grow_network(self):
         # This is a silly example of how we might define a function that runs every time
@@ -93,10 +94,10 @@ class CustomTrial(GibbsTrial):
     def show_trial(self, experiment, participant):
         target = self.context["target"]
         prompt = Markup(
-            f"<h3 id='participant-group'>Participant group = {participant.module_state.participant_group}</h3>"
+            "<h3 id='participant-group'>Participant group = {}</h3>"
             "<p>Adjust the slider to match the following word as well as possible: "
-            f"<strong>{target}</strong></p>"
-        )
+            "<strong>{}</strong></p>"
+        ).format(participant.module_state.participant_group, target)
         page = ColorSliderPage(
             "color_trial",
             prompt,
@@ -133,8 +134,8 @@ class CustomTrialMaker(GibbsTrialMaker):
         score_to_display = "NA" if score is None else f"{(100 * score):.0f}"
 
         return InfoPage(
-            Markup(
-                f"Your consistency score was <strong>{score_to_display}&#37;</strong>."
+            Markup("Your consistency score was <strong>{}&#37;</strong>.").format(
+                score_to_display
             ),
             time_estimate=5,
         )
@@ -166,7 +167,7 @@ trial_maker = CustomTrialMaker(
     recruit_mode="n_participants",
     target_n_participants=1,
     n_repeat_trials=0,
-    wait_for_networks=True,  # wait for asynchronous processes to complete before continuing to the next trial
+    wait_for_networks=True,  # wait for async jobs to complete before continuing to the next trial
 )
 
 

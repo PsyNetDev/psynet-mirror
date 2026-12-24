@@ -1,7 +1,7 @@
-export async function activate({root, vars, psynet}) {
-    const numberOfRooms = vars.num_chatrooms;
-    const maxOccupancy = vars.max_occupancy;
-    const globalChannel = vars.chatroom_global_channel;
+export async function activate({root, config, psynet}) {
+    const numberOfRooms = config.num_chatrooms;
+    const maxOccupancy = config.max_occupancy;
+    const globalChannel = config.chatroom_global_channel;
     const buttonContainer = root.querySelector("#room-buttons");
 
     function buildButtons(rooms) {
@@ -34,11 +34,12 @@ export async function activate({root, vars, psynet}) {
     buttonContainer.addEventListener("click", selectRoom);
 
     const wsScheme = location.protocol === "https:" ? "wss://" : "ws://";
-    const occupancySocket = new ReconnectingWebSocket(
+    const occupancySocket = dallinger.stopReconnectingIfRefused(new ReconnectingWebSocket(
         wsScheme + location.host + "/chat?channel=" + globalChannel
-        + "&worker_id=" + dallinger.identity.workerId
         + "&participant_id=" + dallinger.identity.participantId
-    );
+        // PsyNet refuses a socket that names a participant without their token.
+        + "&scope=" + encodeURIComponent(psynetTemplateData.websocketScope)
+    ));
 
     occupancySocket.onopen = function () {
         occupancySocket.send(

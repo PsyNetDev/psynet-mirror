@@ -11,13 +11,13 @@ from sqlalchemy.orm import relationship
 
 import psynet.experiment
 from psynet.asset import FileAsset
+from psynet.async_job import AsyncJob
 from psynet.bot import Bot
 from psynet.data import SQLBase, SQLMixin, register_table
 from psynet.demography.general import ExperimentFeedback
 from psynet.modular_page import ModularPage, Prompt, PushButtonControl, SliderControl
 from psynet.page import InfoPage
 from psynet.participant import Participant
-from psynet.process import AsyncProcess
 from psynet.timeline import CodeBlock, Timeline
 from psynet.trial.gibbs import GibbsNetwork, GibbsNode, GibbsTrial, GibbsTrialMaker
 from psynet.utils import get_logger
@@ -85,6 +85,7 @@ class ColorSliderPage(ModularPage):
 
 class CustomNetwork(GibbsNetwork):
     run_async_post_grow_network = True
+    async_post_grow_network_cpu_heavy = False
 
     def async_post_grow_network(self):
         # This is a silly example of how we might define a function that runs every time
@@ -99,16 +100,17 @@ class CustomTrial(GibbsTrial):
     # If True, then the starting value for the free parameter is resampled
     # on each trial.
     run_async_post_trial = True
+    async_post_trial_cpu_heavy = False
     resample_free_parameter = True
     time_estimate = 5
 
     def show_trial(self, experiment, participant):
         target = self.context["target"]
         prompt = Markup(
-            f"<h3 id='participant-group'>Participant group = {participant.module_state.participant_group}</h3>"
+            "<h3 id='participant-group'>Participant group = {}</h3>"
             "<p>Adjust the slider to match the following word as well as possible: "
-            f"<strong>{target}</strong></p>"
-        )
+            "<strong>{}</strong></p>"
+        ).format(participant.module_state.participant_group, target)
         page = ColorSliderPage(
             "color_trial",
             prompt,
@@ -159,8 +161,8 @@ class CustomTrialMaker(GibbsTrialMaker):
         score_to_display = "NA" if score is None else f"{(100 * score):.0f}"
 
         return InfoPage(
-            Markup(
-                f"Your consistency score was <strong>{score_to_display}&#37;</strong>."
+            Markup("Your consistency score was <strong>{}&#37;</strong>.").format(
+                score_to_display
             ),
             time_estimate=5,
         )
@@ -198,7 +200,7 @@ trial_maker = CustomTrialMaker(
     recruit_mode="n_trials",
     target_n_participants=None,
     n_repeat_trials=3,
-    wait_for_networks=True,  # wait for asynchronous processes to complete before continuing to the next trial
+    wait_for_networks=True,  # wait for async jobs to complete before continuing to the next trial
     choose_participant_group=lambda participant: participant.var.participant_group,
 )
 
@@ -283,7 +285,7 @@ class Exp(psynet.experiment.Experiment):
             assert len(b.alive_trials) == 7  # 4 normal trials + 3 repeat trials
             assert all([t.finalized for t in b.alive_trials])
 
-        processes = AsyncProcess.query.all()
-        assert all([not p.failed for p in processes])
+        async_jobs = AsyncJob.query.all()
+        assert all([not job.failed for job in async_jobs])
 
         super().test_check_bots(bots)

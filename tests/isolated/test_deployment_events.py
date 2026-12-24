@@ -403,7 +403,7 @@ def test_destroy_records_comment_on_success(monkeypatch, tmp_path):
         return None
 
     monkeypatch.setattr("psynet.command_line.user_confirms", lambda *a, **k: True)
-    monkeypatch.setattr("psynet.command_line.get_args", lambda func: ())
+    monkeypatch.setattr("psynet.command_line._command_params", lambda command: ())
 
     with working_directory(tmp_path):
         _destroy(
@@ -440,7 +440,7 @@ def test_destroy_records_failure_for_generic_exceptions(monkeypatch, tmp_path):
         raise RuntimeError("SSH connection reset")
 
     monkeypatch.setattr("psynet.command_line.user_confirms", lambda *a, **k: True)
-    monkeypatch.setattr("psynet.command_line.get_args", lambda func: ())
+    monkeypatch.setattr("psynet.command_line._command_params", lambda command: ())
 
     with working_directory(tmp_path):
         with pytest.raises(RuntimeError, match="SSH connection reset"):

@@ -78,8 +78,8 @@ class CustomTrial(AudioGibbsTrial):
     def get_prompt(self, experiment, participant):
         return Markup(
             "Adjust the slider to make the speaker sound like she is "
-            f"<strong>{self.context['target']}</strong>."
-        )
+            "<strong>{}</strong>."
+        ).format(self.context["target"])
 
 
 class CustomNode(AudioGibbsNode):
@@ -101,6 +101,9 @@ class CustomNode(AudioGibbsNode):
 
 class CustomTrialMaker(AudioGibbsTrialMaker):
     response_timeout_sec = 1e9
+    # Synthesising the start nodes' stimuli can take over a minute on a busy
+    # server, and the first participants wait for it.
+    max_time_waiting_for_trial = 300
 
 
 trial_maker = CustomTrialMaker(

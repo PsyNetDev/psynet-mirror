@@ -1,4 +1,4 @@
-image: docker:26.1.1
+image: docker:29
 
 workflow:
   auto_cancel:
@@ -14,6 +14,19 @@ workflow:
     # pipelines and merge request pipelines from those branches.
     - if: $CI_COMMIT_REF_NAME =~ /^deployment-tests\// || $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^deployment-tests\//
       when: never
+    # First match wins: any file outside the allowlist keeps normal CI,
+    # even if a previously labeled MR later adds Python or runtime changes.
+    - if: &nightly_candidate >-
+        $CI_PIPELINE_SOURCE == "merge_request_event" &&
+        $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH &&
+        $CI_MERGE_REQUEST_LABELS =~ /(^|,)run-nightly-playwright(,|$)/
+      changes:
+        regexp: '\A(?!tests/playwright/.*\.js\z|changelog\.d/[^/]+\.md\z|AGENTS\.md\z).*'
+    - if: *nightly_candidate
+      changes:
+        - tests/playwright/**/*.js
+      variables:
+        PLAYWRIGHT_NIGHTLY_MR: "1"
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_TAG
@@ -22,21 +35,22 @@ workflow:
 default:
   interruptible: true
 
+# Keep the Docker-in-Docker version in step with the job image above.
 services:
-  - docker:26.1.1-dind
-  - postgres:16.2-bookworm
-  - redis:latest
+  - &dind_image docker:29-dind
+  - &postgres_image postgres:18-trixie
+  - &redis_image redis:latest
 
 # Test jobs run Postgres without durability: their databases are thrown away,
 # and database-heavy tests run about twice as fast. Benchmark jobs keep the
 # default services so their results stay comparable over time.
 .test_services: &test_services
   services:
-    - docker:26.1.1-dind
-    - name: postgres:16.2-bookworm
+    - *dind_image
+    - name: *postgres_image
       alias: postgres
       command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
-    - redis:latest
+    - *redis_image
 
 variables:
   AWS_ACCESS_KEY_ID: $AWS_ACCESS_KEY_ID
@@ -50,10 +64,12 @@ variables:
   REDIS_URL: redis://redis:6379
   HEADLESS: "TRUE"
   DOCKER_LOCAL_TAG: psynet-build
-  PYTHON_VERSION: "3.13"
+  PYTHON_VERSION: "3.14"
   DOCKER_HOST: tcp://docker:2375
   DOCKER_DRIVER: overlay2
   DOCKER_TLS_CERTDIR: ""
+  # Retry git fetch in get_sources when GitLab's internal ci-gateway drops a connection.
+  GET_SOURCES_ATTEMPTS: 3
 
 before_script: &docker_setup
   - export POSTGRES_IP=$(getent ahostsv4 postgres | awk '{ print $1 }' | tail -n 1)
@@ -72,7 +88,7 @@ before_script: &docker_setup
 # and never to jobs that publish or deploy. Master push pipelines still run
 # everything, so they catch that drift and keep a full record of each merge.
 check_already_tested:
-  image: python:3.13-alpine
+  image: python:3.14-alpine
   stage: .pre
   services: []
   before_script: []
@@ -102,11 +118,12 @@ check_already_tested:
 # The nightly benchmark schedule sets NIGHTLY_BENCHMARKS=1. Its pipelines only
 # run `asv_benchmarks` (and `pages`, which republishes the results), so every
 # other job opts out of them. The weekly linkcheck schedule sets
-# WEEKLY_LINKCHECK=1, and its pipelines only run `docs_linkcheck_strict`.
-# Other schedules run the usual jobs.
+# WEEKLY_LINKCHECK=1, and its pipelines only run `docs_linkcheck_strict`. The
+# nightly browser schedule sets NIGHTLY_E2E=1, and its pipelines only run
+# `playwright_e2e_nightly`. Other schedules run the usual jobs.
 .default_rules: &default_rules
   rules:
-    - if: $NIGHTLY_BENCHMARKS == "1" || $WEEKLY_LINKCHECK == "1"
+    - if: $NIGHTLY_BENCHMARKS == "1" || $WEEKLY_LINKCHECK == "1" || $NIGHTLY_E2E == "1"
       when: never
     - if: $CI_MERGE_REQUEST_ID
       when: always
@@ -122,10 +139,12 @@ check_already_tested:
 # The `changes` list is an allowlist, so a path missing from it silently
 # skips the tests on MRs that touch only that path. When you add a top-level
 # file or directory that tests, the CI image, or packaging depend on, or a
-# test that reads a docs page, add it here. GitLab `changes` patterns cannot
-# exclude paths, so "everything except docs/" cannot be written instead.
+# test that reads a docs page, add it here.
 .docker_test_rules: &docker_test_rules
   rules:
+    - &skip_nightly_mr
+      if: $PLAYWRIGHT_NIGHTLY_MR == "1"
+      when: never
     - <<: *stacked_mr_manual
       changes: &docker_test_changes
         - .gitlab-ci.yml
@@ -137,10 +156,10 @@ check_already_tested:
         - demos/**/*
         - docs/scripts/**/*
         # Docs pages whose content is checked by isolated tests.
-        - docs/dependencies/docker.rst
+        - docs/demos/index.rst
         - docs/deploy/index.rst
         - docs/developer/timeline_hold_traces.rst
-        - docs/experiment_development/experiment_directory.rst
+        - docs/skills/index.rst
         - install-ci-dependencies.sh
         - package-lock.json
         - package.json
@@ -151,7 +170,7 @@ check_already_tested:
         - run-ci-tests.sh
         - scripts/**/*
         - tests/**/*
-    - if: $NIGHTLY_BENCHMARKS == "1" || $WEEKLY_LINKCHECK == "1"
+    - if: $NIGHTLY_BENCHMARKS == "1" || $WEEKLY_LINKCHECK == "1" || $NIGHTLY_E2E == "1"
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes: *docker_test_changes
@@ -166,7 +185,7 @@ check_already_tested:
       when: always
 
 pre_commit:
-  image: python:3.13
+  image: python:3.14
   <<: *default_rules
   services: []
   before_script:
@@ -175,7 +194,7 @@ pre_commit:
     - pre-commit run --all-files
 
 validate_agent_skills:
-  image: python:3.13
+  image: python:3.14
   <<: *default_rules
   services: []
   before_script:
@@ -184,7 +203,7 @@ validate_agent_skills:
     - python scripts/validate_agent_skills.py
 
 changelog_check:
-  image: python:3.13
+  image: python:3.14
   stage: test
   services: []
   # Importing ``psynet.dev.changelog`` from the checkout needs only ``click``
@@ -269,25 +288,25 @@ changelog_check:
     paths:
       - public/
 
-tests_python_3_13:
+tests_python_3_14:
   extends: .test_suite
   # Stated explicitly rather than inherited from the global default, so this
-  # job keeps testing 3.13 even if the default Python version changes.
+  # job keeps testing 3.14 even if the default Python version changes.
   variables:
-    PYTHON_VERSION: "3.13"
+    PYTHON_VERSION: "3.14"
 
-# To reduce CI cost, non-recommended Python versions (3.11, 3.12, 3.14) are
+# To reduce CI cost, non-recommended Python versions (3.11, 3.12, 3.13) are
 # only verified on release branches: day-to-day MRs rarely affect version
 # compatibility. Note that regular pipelines validate dependency resolution
 # only for the default Python version (via the Docker build's `uv pip
 # compile`); all supported versions are resolution-checked when maintainers
 # run `psynet dev ci update-dallinger-constraints`, and fully tested on
 # release-branch pipelines.
-tests_python_3_14:
+tests_python_3_13:
   extends: .test_suite
   <<: *release_branch_only
   variables:
-    PYTHON_VERSION: "3.14"
+    PYTHON_VERSION: "3.13"
     SKIP_PYTHON_VERSION_CHECK: "1"
 
 # GitLab does not allow combining `parallel: N` with a matrix, so the shard is
@@ -304,32 +323,49 @@ compatibility_tests:
     SKIP_PYTHON_VERSION_CHECK: "1"
     TEST_SCOPE: isolated
 
-# Each Playwright mode runs in three shards. `psynet dev ci playwright-files`
-# picks this shard's spec files by recorded duration, because Playwright's own
-# --shard splits by test count and leaves one shard with most of the work.
+# Playwright jobs run in the image from Dockerfile.playwright, which builds on
+# the official Playwright image rather than on the main image, so they skip
+# the global before_script's build. Each job runs one browser project
+# (PLAYWRIGHT_PROJECT, chromium unless set) in one mode.
+#
+# Chromium runs every spec in three shards per mode. `psynet dev ci
+# playwright-files` picks this shard's spec files by recorded duration,
+# because Playwright's own --shard splits by test count and leaves one shard
+# with most of the work. Matrix jobs set SHARD_INDEX/SHARD_TOTAL, as in
+# `.test_suite`, and jobs that set PLAYWRIGHT_FILES run those specs instead.
+#
+# Firefox captures the screen only in a headed browser on an X display, so
+# its jobs run headed; the image's entrypoint then starts Xvfb.
 .playwright_e2e:
+  # A browser that waits forever should not hold a runner for three hours.
+  timeout: 90m
   stage: test
   parallel: 3
   <<: [*docker_test_rules, *test_services]
   before_script:
     - . ci/skip-if-already-passed.sh
-    - *docker_setup
+    - export POSTGRES_IP=$(getent ahostsv4 postgres | awk '{ print $1 }' | tail -n 1)
+    - export REDIS_IP=$(getent ahostsv4 redis | awk '{ print $1 }' | tail -n 1)
   script:
     - export PSYNET_WORKSPACE=/root/workspaces/PsyNet
+    - export PLAYWRIGHT_PROJECT="${PLAYWRIGHT_PROJECT:-chromium}"
+    - if [ "$PLAYWRIGHT_PROJECT" = firefox ]; then export HEADLESS=false; fi
+    - export SHARD_INDEX="${SHARD_INDEX:-$CI_NODE_INDEX}" SHARD_TOTAL="${SHARD_TOTAL:-$CI_NODE_TOTAL}"
     - mkdir -p public test-results
-    - docker build --build-arg BASE_IMAGE=$DOCKER_LOCAL_TAG --tag $DOCKER_LOCAL_TAG-playwright -f Dockerfile.playwright .
+    - docker build --build-arg PYTHON_VERSION=$PYTHON_VERSION --tag $DOCKER_LOCAL_TAG-playwright -f Dockerfile.playwright .
     - docker run
       --add-host=postgres:$POSTGRES_IP
       --add-host=redis:$REDIS_IP
-      -e HEADLESS=TRUE -e REDIS_URL -e DATABASE_URL -e POSTGRES_DB -e POSTGRES_USER -e POSTGRES_PASSWORD
+      -e HEADLESS -e REDIS_URL -e DATABASE_URL -e POSTGRES_DB -e POSTGRES_USER -e POSTGRES_PASSWORD
       -e AWS_ACCESS_KEY_ID -e AWS_DEFAULT_REGION -e AWS_SECRET_ACCESS_KEY
-      -e PLAYWRIGHT_JUNIT_OUTPUT_NAME=public/playwright-${PLAYWRIGHT_MODE}-${CI_NODE_INDEX}-junit.xml
+      -e PLAYWRIGHT_JUNIT_OUTPUT_NAME=public/playwright-${PLAYWRIGHT_MODE}-${PLAYWRIGHT_PROJECT}-${SHARD_INDEX}-junit.xml
+      -e PLAYWRIGHT_FILES
       -e PSYNET_WORKSPACE
       -e PSYNET_USE_LEGACY_DEBUG=1
       -e inplace_timeline_transitions
       -v "$PWD:$PSYNET_WORKSPACE"
       -w $PSYNET_WORKSPACE
-      $DOCKER_LOCAL_TAG-playwright bash -c "uv pip install --no-cache --system --no-deps -e \"$PSYNET_WORKSPACE\" && npm ci && node tests/playwright/check-mode-tags.js && files=\$(psynet dev ci playwright-files --mode $PLAYWRIGHT_MODE --node-total $CI_NODE_TOTAL --node-index $CI_NODE_INDEX) && test -n \"\$files\" && npx playwright test \$files --grep '$PLAYWRIGHT_GREP' --pass-with-no-tests --reporter=line,junit,html"
+      $DOCKER_LOCAL_TAG-playwright bash -c "uv pip install --no-cache --system --no-deps -e \"$PSYNET_WORKSPACE\" && npm ci && node tests/playwright/check-mode-tags.js && files=\${PLAYWRIGHT_FILES:-\$(psynet dev ci playwright-files --mode $PLAYWRIGHT_MODE --node-total $SHARD_TOTAL --node-index $SHARD_INDEX)} && test -n \"\$files\" && npx playwright test \$files --project $PLAYWRIGHT_PROJECT --grep '$PLAYWRIGHT_GREP' --pass-with-no-tests --reporter=line,junit,html"
   artifacts:
     when: always
     paths:
@@ -341,6 +377,11 @@ compatibility_tests:
 
 playwright_e2e_legacy:
   extends: .playwright_e2e
+  # Keep both Chromium modes even when a schedule flag is also set.
+  rules: &chromium_rules
+    - if: $PLAYWRIGHT_NIGHTLY_MR == "1"
+      when: always
+    - !reference [.docker_test_rules, rules]
   variables:
     PLAYWRIGHT_MODE: legacy
     PLAYWRIGHT_GREP: "@both|@legacy-only"
@@ -348,26 +389,72 @@ playwright_e2e_legacy:
 
 playwright_e2e_default:
   extends: .playwright_e2e
+  rules: *chromium_rules
   variables:
     PLAYWRIGHT_MODE: default
     PLAYWRIGHT_GREP: "@both|@inplace-only"
 
+# Standard merge requests also run a few specs on Firefox and WebKit: media,
+# page layout, and browser checks, where engines differ most.
+playwright_e2e_browsers:
+  extends: .playwright_e2e
+  parallel:
+    matrix:
+      - PLAYWRIGHT_PROJECT: [firefox, webkit]
+  variables:
+    PLAYWRIGHT_MODE: default
+    PLAYWRIGHT_GREP: "@both|@inplace-only"
+    SHARD_INDEX: "1"
+    SHARD_TOTAL: "1"
+    PLAYWRIGHT_FILES: >-
+      tests/playwright/demos/audio.spec.js
+      tests/playwright/demos/video_feature.spec.js
+      tests/playwright/demos/sliders.spec.js
+      tests/playwright/participant_page_invariants.spec.js
+      tests/playwright/browser_capability_check.spec.js
+      tests/playwright/entry_check.spec.js
+      tests/playwright/enable_audio.spec.js
+      tests/playwright/background_recording.spec.js
+
+# The nightly schedule and opted-in Playwright MRs share the default-mode
+# browser matrix. Only the MR jobs can be canceled by a newer push.
+playwright_e2e_nightly:
+  extends: .playwright_e2e
+  # A push must not cancel the nightly run.
+  interruptible: false
+  parallel:
+    matrix:
+      - PLAYWRIGHT_PROJECT: [firefox, webkit, iphone, android, ipad]
+        SHARD_INDEX: ["1", "2", "3"]
+  variables:
+    PLAYWRIGHT_MODE: default
+    PLAYWRIGHT_GREP: "@both|@inplace-only"
+    SHARD_TOTAL: "3"
+  rules:
+    - if: $PLAYWRIGHT_NIGHTLY_MR == "1"
+      interruptible: true
+      when: always
+    - if: $NIGHTLY_E2E == "1"
+      when: always
+    - when: never
+
 merge_test_results:
-  image: python:3.13-alpine
+  image: python:3.14-alpine
   stage: test
   # Must match the jobs it needs, or skipped test jobs break pipeline creation.
   <<: *docker_test_rules
   services: []
   needs:
-    - "tests_python_3_13"
-    # tests_python_3_14 and compatibility_tests only exist on
+    - "tests_python_3_14"
+    # tests_python_3_13 and compatibility_tests only exist on
     # release-branch pipelines.
-    - job: "tests_python_3_14"
+    - job: "tests_python_3_13"
       optional: true
     - job: "compatibility_tests"
       optional: true
     - "playwright_e2e_legacy"
     - "playwright_e2e_default"
+    - "playwright_e2e_browsers"
     - job: "check_already_tested"
       optional: true
   when: always
@@ -395,6 +482,15 @@ asv_benchmarks:
   # only offers this job manually.
   interruptible: false
   resource_group: benchmark-results
+  # A healthy run takes ~45 min, plus up to an hour if a slow benchmark hits
+  # its 30-minute setup_cache timeout on both commits. A stalled run is
+  # retried once instead of holding the runner for the 3-hour project default.
+  timeout: 2h
+  retry:
+    max: 1
+    when:
+      - stuck_or_timeout_failure
+      - runner_system_failure
   variables:
     # Full clone: the previous default-branch commit may be unreachable in the
     # default shallow clone, but we need it as the regression baseline.
@@ -450,14 +546,10 @@ asv_benchmarks:
       echo "$status" > .asv/asv-benchmarks-status
     - git push "$ASV_RESULTS_REMOTE" benchmark-results
     - exit "$(cat .asv/asv-benchmarks-status)"
-  artifacts:
-    when: on_failure
-    paths:
-      - .asv/results/
   rules:
     - if: $NIGHTLY_BENCHMARKS == "1" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: always
-    - if: $WEEKLY_LINKCHECK == "1"
+    - if: $WEEKLY_LINKCHECK == "1" || $NIGHTLY_E2E == "1"
       when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: manual
@@ -528,6 +620,8 @@ asv_regression:
         - asv.conf.json
         - pyproject.toml
         - Dockerfile
+        - ci/dallinger-dev-requirements.txt
+        - ci/install-psynet-deps.sh
         - .gitlab-ci.yml
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes: *asv_regression_changes
@@ -561,7 +655,7 @@ benchmark_load_sweep:
       - public/sweep-*.json
       - public/sweep-report.md
   rules:
-    - if: $NIGHTLY_BENCHMARKS == "1" || $WEEKLY_LINKCHECK == "1"
+    - if: $NIGHTLY_BENCHMARKS == "1" || $WEEKLY_LINKCHECK == "1" || $NIGHTLY_E2E == "1"
       when: never
     - when: manual
       allow_failure: true
@@ -569,7 +663,7 @@ benchmark_load_sweep:
 # Shared setup for docs CI. Replaces the global Docker before_script
 # and opts out of Docker-in-Docker, Postgres, and Redis.
 .docs_ci:
-  image: python:3.13
+  image: python:3.14
   stage: test
   <<: *default_rules
   services: []
@@ -585,6 +679,7 @@ benchmark_load_sweep:
 docs:
   extends: .docs_ci
   rules:
+    - *skip_nightly_mr
     - *stacked_mr_manual
     - !reference [.default_rules, rules]
   script:
@@ -623,7 +718,7 @@ docs_linkcheck_strict:
 # wrapper that supplies the image, cache, artifacts, and rules.
 # ``services: []`` opts out of Docker-in-Docker, Postgres, and Redis.
 pages:
-  image: python:3.13
+  image: python:3.14
   stage: deploy
   variables:
     # Single absolute URL so every versioned subdir loads the same JSON.
@@ -664,7 +759,7 @@ pages:
     - if: $NIGHTLY_BENCHMARKS == "1" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: always
       interruptible: false
-    - if: $WEEKLY_LINKCHECK == "1"
+    - if: $WEEKLY_LINKCHECK == "1" || $NIGHTLY_E2E == "1"
       when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: always

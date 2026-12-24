@@ -1,11 +1,10 @@
+import copy
 import datetime
 import random
-import sys
-import warnings
 from dataclasses import dataclass
 from functools import partial
 from math import isnan
-from typing import Any, List, Literal, Optional, Union
+from typing import Any, Callable, List, Literal, Optional, Sequence, Union
 
 import dallinger.experiment
 import dallinger.models
@@ -17,6 +16,7 @@ from markupsafe import Markup
 from sqlalchemy import (
     Boolean,
     Column,
+    DateTime,
     Float,
     ForeignKey,
     Index,
@@ -32,7 +32,6 @@ from sqlalchemy import (
     select,
     text,
 )
-from sqlalchemy.exc import NoResultFound
 from sqlalchemy.ext.associationproxy import association_proxy
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import deferred, relationship
@@ -42,6 +41,12 @@ from sqlalchemy.orm.collections import attribute_mapped_collection
 from psynet import field
 
 from ..asset import Asset, AssetNetwork, AssetNode, AssetTrial
+from ..async_job import (
+    WorkerAsyncJob,
+    _deprecated_async_processes,
+    check_cpu_heavy,
+    check_priority,
+)
 from ..data import SQLBase, SQLMixin, SQLMixinDallinger, register_table
 from ..db import forbid_commits
 from ..error import (  # noqa  # Importing the error module is important to ensure sqlalchemy is happy
@@ -50,13 +55,26 @@ from ..error import (  # noqa  # Importing the error module is important to ensu
 from ..field import PythonDict, PythonObject, VarStore
 from ..page import InfoPage, UnsuccessfulEndPage, WaitPage, wait_while
 from ..participant import Participant
-from ..process import WorkerAsyncProcess
-from ..sync import GroupBarrier, SyncGroup
+from ..sync import (
+    _TRIAL_MAKER_RELEASE_CANDIDATE_OPTIONS,
+    INTERRUPTED_BY_RELEASE,
+    GroupBarrier,
+    LateAction,
+    ParticipantLinkSyncGroup,
+    SyncGroup,
+    SyncGroupRound,
+    _execute_advisory_xact_lock,
+    _group_max_wait_time,
+    _reject_release_candidate_options,
+    _validate_group_timeouts,
+    check_late_removal_policies,
+)
 from ..timeline import (
     CodeBlock,
     DatabaseCheck,
     Module,
     ModuleState,
+    Page,
     PageMaker,
     ParticipantFailRoutine,
     PreDeployRoutine,
@@ -66,7 +84,9 @@ from ..timeline import (
     join,
     switch,
     while_loop,
+    with_fixed_progress,
 )
+from ..timeline_hold import _reject_countdown
 from ..utils import (
     NoArgumentProvided,
     call_function,
@@ -75,7 +95,7 @@ from ..utils import (
     get_logger,
     is_method_overridden,
     log_time_taken,
-    psynet_source_prefixes,
+    warn_from_caller,
 )
 
 logger = get_logger()
@@ -89,14 +109,39 @@ def _warn_ignored_fail_trials_on_premature_exit(trial_maker_id):
         "Premature exit no longer fails completed trials; incomplete "
         "trials are always failed when the participant exits or fails."
     )
-    if sys.version_info >= (3, 12):
-        warnings.warn(
-            message,
-            DeprecationWarning,
-            skip_file_prefixes=psynet_source_prefixes(),
+    warn_from_caller(message, DeprecationWarning)
+
+
+def _check_no_sync_group_options(trial_maker_id, **options):
+    """Raise if a ``sync_group_*`` option differs from its default without ``sync_group_type``.
+
+    Each option is passed as ``name=(value, default)``.
+    """
+    passed = [name for name, (value, default) in options.items() if value != default]
+    if passed:
+        raise ValueError(
+            f"Trial maker {trial_maker_id!r} has sync_group_type=None, so it "
+            f"can't use {', '.join(passed)}: pass the sync_group_type of the "
+            "groups whose members take the trials together, or remove "
+            f"{'it' if len(passed) == 1 else 'them'}."
         )
+
+
+def _check_hook_cpu_heavy(cls, base, hook, run_attribute=None):
+    """Raise ``TypeError`` if ``cls`` defines the async ``hook`` without ``<hook>_cpu_heavy``.
+
+    ``base`` is the class that defines the empty hook, and ``run_attribute``
+    an optional class attribute that turns the hook off when ``False``.
+    """
+    if run_attribute and getattr(cls, run_attribute) is False:
         return
-    warnings.warn(message, DeprecationWarning, stacklevel=2)
+    if getattr(cls, hook) is getattr(base, hook):
+        return
+    check_cpu_heavy(
+        getattr(cls, f"{hook}_cpu_heavy"),
+        f"{base.__name__} class {cls.__name__}, which defines {hook},",
+        name=f"{hook}_cpu_heavy",
+    )
 
 
 def with_trial_maker_namespace(trial_maker_id: str, x: Optional[str] = None):
@@ -124,6 +169,14 @@ class AssetParentMixin:
             asset.deposit()
 
         self.assets[local_key] = asset
+
+
+class _AfterTrialPageMaker(PageMaker):
+    """Runs :meth:`TrialMaker.show_after_trial`, whose pages must each give a ``time_estimate``."""
+
+    def impute_time_estimates(self, elts):
+        # The page maker's own estimate is 0, which would silently pay nothing.
+        pass
 
 
 @register_table
@@ -214,7 +267,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
 
     finalized : bool
         Whether the trial has been finalized. This is a stronger condition than ``complete``;
-        in particular, a trial is only marked as finalized once its async processes
+        in particular, a trial is only marked as finalized once its async jobs
         have completed (if it has any).
         One day we might extend this to include arbitrary conditions,
         for example waiting for another user to evaluate that trial, or similar.
@@ -223,13 +276,16 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         The response returned by the participant. This is serialised
         to JSON, so it shouldn't be too big.
         The user should not typically change this directly.
+        While the trial's pages are being answered, it holds the answer so far,
+        as it would be in ``participant.answer``, so that for example a
+        :class:`~psynet.sync.GroupBarrier` inside :meth:`show_trial` can read it
+        in ``on_release``: with :attr:`accumulate_answers`, a dict that starts
+        empty, and otherwise ``None`` until the first page is answered. When
+        the trial ends, it is set to the result of :meth:`format_answer`.
 
     parent_trial_id : int
         If the trial is a repeat trial, this attribute corresponds to the ID
         of the trial from which that repeat trial was cloned.
-
-    earliest_async_process_start_time : Optional[datetime]
-        Time at which the earliest pending async process was called.
 
     propagate_failure : bool
         Whether failure of a trial should be propagated to other
@@ -253,10 +309,30 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
 
     wait_for_feedback : bool
         By default, feedback waits until the trial is finalized or failed, so that
-        :meth:`~psynet.trial.main.Trial.show_feedback` sees the results of asynchronous
-        processes and :meth:`~psynet.trial.main.Trial.on_finalized`. Set this class attribute
+        :meth:`~psynet.trial.main.Trial.show_feedback` sees the results of async
+        jobs and :meth:`~psynet.trial.main.Trial.on_finalized`. Set this class attribute
         to ``False`` to give feedback straight away; ``show_feedback`` may then see a trial
-        whose asynchronous processes are still running and whose ``score`` is not yet set.
+        whose async jobs are still running and whose ``score`` is not yet set.
+
+    async_post_trial_priority : str or None
+        Priority of the :meth:`~psynet.trial.main.Trial.async_post_trial` job,
+        ``"high"`` or ``"low"``; see :class:`~psynet.async_job.WorkerAsyncJob`.
+        If ``None`` (default), it is ``"high"`` when a participant may wait for
+        the result, i.e. when the trial maker checks performance, when it is a
+        within-participant chain trial maker (``chain_type="within"``), whose
+        next trial waits for this one to be finalized, or when the trial
+        overrides :meth:`~psynet.trial.main.Trial.show_feedback` or
+        :meth:`~psynet.trial.main.Trial.gives_feedback` with
+        ``wait_for_feedback`` set; it is ``"low"`` otherwise.
+
+    async_post_trial_cpu_heavy : bool or None
+        Whether :meth:`~psynet.trial.main.Trial.async_post_trial` computes for
+        long, as an audio analysis does, so that it runs in a CPU worker; see
+        the ``cpu_heavy`` parameter of :class:`~psynet.async_job.WorkerAsyncJob`.
+        A trial class that defines ``async_post_trial`` must set it to
+        ``True`` or ``False``, or creating its trial maker fails. Recording
+        trials such as :class:`~psynet.trial.audio.AudioRecordTrial` set it
+        to ``True``.
 
     accumulate_answers : bool
         Set this class attribute to ``True`` if the trial contains multiple pages and you want
@@ -264,6 +340,38 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         keyed by page label. The dict fills up as each page is submitted, so later pages
         can read earlier answers. Otherwise, the default behaviour is to only store the
         answer from the final page.
+
+    sync_group_type : str or None
+        Set this class attribute to a group type to make :meth:`cue` play the
+        trial with the participant's group of that type: the trials that the
+        group's members cue in one round share one
+        :class:`~psynet.sync.SyncGroupRound` (:attr:`group_round`), and each
+        trial records the group, the participant's role and the
+        round. Only used by :meth:`cue`; trial
+        makers take ``sync_group_type`` as an argument instead, and make one
+        round each time they prepare the group's trials.
+
+    sync_group_optional : bool
+        With :attr:`sync_group_type`, set this class attribute to ``True`` to
+        let :meth:`cue` give a participant who is in no such group, for
+        example because they left it, an ungrouped trial on the module's
+        default node. ``False`` (default) raises an error instead, which
+        usually means the cue needs a :func:`~psynet.timeline.conditional`
+        on ``participant.in_sync_group(...)``.
+
+    live_game_class : type or None
+        Set this class attribute to the :class:`~psynet.live_game.LiveGame`
+        subclass that :meth:`show_trial` plays with a
+        :class:`~psynet.live_game.PlayLiveGame`, so that PsyNet checks the
+        two together when the experiment loads, rather than when it first
+        builds the trial's pages: a game that pays through its
+        ``performance_reward`` in a trial class that also defines
+        :meth:`compute_performance_reward`, which would pay each player
+        twice, raises an error, as does a game that can't be played, such
+        as one without a ``name``. A trial whose ``show_trial`` then plays
+        another game raises an error too, when the trial's pages are
+        built. ``None`` (default) leaves these
+        checks to when the pages are built.
 
     time_credit_before_trial: float
         Reports the amount of time credit that the participant had before they started the trial (in seconds).
@@ -287,16 +395,49 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         If ``True`` (default), PsyNet will check at the end of the trial whether the participant received
         the expected amount of time credit. If the received amount is inconsistent with the amount
         specified by ``time_estimate``, then a warning message will be delivered,
-        suggesting a revised value for ``time_estimate``.
+        suggesting a revised value for ``time_estimate``. Trials played in a
+        group (with ``sync_group_id``) are not checked, because by default their
+        barriers credit the time actually spent waiting for the others.
 
     response_id : int
-        ID of the associated :class:`~psynet.timeline.Response` object.
-        Equals ``None`` if no such object has been created yet.
+        ID of :attr:`response`.
 
     response :
-        The associated :class:`~psynet.timeline.Response` object,
-        which records in detail the response received from the participant's web browser.
-        Equals ``None`` if no such object has been created yet.
+        The :class:`~psynet.timeline.Response` from the last accepted page of
+        :meth:`~psynet.trial.main.Trial.show_trial` (normally the one that
+        completed the trial), which records in detail what the participant's
+        web browser sent. With several pages (for example with
+        ``accumulate_answers``), find every response of the trial, including
+        rejected submissions, through :attr:`psynet.timeline.Response.trial_id`.
+        Equals ``None`` until the participant submits a trial page.
+
+    time_taken : float
+        Time in seconds that the participant spent on the pages of
+        :meth:`~psynet.trial.main.Trial.show_trial`, summed over its pages.
+        Each page counts from when it loaded to when its answer was accepted,
+        so a submission rejected by validation adds nothing of its own, and a
+        page that submits itself (for example when a recording or countdown
+        ends) counts up to that submission. Feedback pages are not included.
+        A trial failed by :attr:`~psynet.trial.main.TrialMaker.response_timeout_sec`
+        keeps the time of the pages answered so far, and of any the participant
+        answers afterwards. Pages submitted after the participant fails, such as
+        the unsuccessful-end page, are not included.
+        Bots report each page's ``time_estimate``. A page that reports no time,
+        such as ``UnityPage``, adds nothing, so a trial whose pages are all of
+        that kind keeps ``None``.
+        Equals ``None`` until the participant submits a trial page.
+
+    time_limit_reached : bool or None
+        Whether the ``time_limit`` of the trial's latest timed page ran out
+        before it was answered, as in
+        :attr:`psynet.timeline.Response.time_limit_reached`. It is set when a
+        page of :meth:`~psynet.trial.main.Trial.show_trial` with a
+        ``time_limit`` is accepted, and kept through later untimed pages,
+        barrier waits and feedback; timed pages shown while the participant
+        waits at a barrier don't set it either. So for example a
+        :class:`~psynet.sync.GroupBarrier`'s ``on_release`` can read it after
+        a waiting page. Equals ``None`` until a timed page of the trial is
+        answered.
     """
 
     __tablename__ = "trial"
@@ -322,7 +463,77 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         nullable=True,
         doc=(
             "Zero-based creation position among all trials from this trial maker "
-            "for the participant."
+            "for the participant, or, for trials made by :meth:`Trial.cue`, among "
+            "the participant's trials in the same module."
+        ),
+    )
+    # No foreign key, so that creating a trial doesn't wait for a barrier
+    # check that holds the group's row.
+    sync_group_id = Column(
+        Integer,
+        index=True,
+        doc=(
+            "The group of the trial maker's (or, for cued trials, the trial "
+            "class's) ``sync_group_type`` that the participant was in when the "
+            "trial was created, kept after the group ends."
+        ),
+    )
+    sync_group_role = Column(
+        String,
+        doc="The participant's role in ``sync_group_id``, if a Regrouper gave one.",
+    )
+    sync_group_round = Column(
+        Integer,
+        doc=(
+            "Which round of ``sync_group_id`` this trial belongs to, counted "
+            "from 0. A member who joined the group late shares the group's "
+            "numbers. In a trial maker, a leader told to wait gives the group "
+            "no trials, so the followers wait too and no number is used up. "
+            "It equals the ``number`` of :attr:`group_round`."
+        ),
+    )
+    sync_group_round_id = Column(
+        Integer,
+        ForeignKey("sync_group_round.id"),
+        index=True,
+        doc="ID of :attr:`group_round`.",
+    )
+    group_round = relationship(
+        "SyncGroupRound",
+        back_populates="trials",
+        doc=(
+            "The :class:`~psynet.sync.SyncGroupRound` this trial was played in, "
+            "shared with the trials of the other members in the round, "
+            "or ``None`` for ungrouped trials. Its ``var`` holds the "
+            "group's results for the round, and ``group_round.trials`` the "
+            "partners' trials."
+        ),
+    )
+    sync_group_outcome = Column(
+        String,
+        doc=(
+            "How the group's round ended for this player, for a trial in a "
+            "group's round (:attr:`group_round`), one of "
+            ":data:`~psynet.sync.SyncGroupOutcome`. It is written during "
+            "the trial's pages, that is, before :attr:`complete` is set: "
+            '``"stayed"`` once a :class:`~psynet.sync.GroupBarrier` in those '
+            "pages, such as in :meth:`show_trial`, releases the group with the "
+            "player in it, after which it doesn't change. Before that, why the "
+            "player left the group, one of the reasons of "
+            ":meth:`~psynet.sync.SyncGroup.remove_participant`, such as "
+            '``"late"``, ``"waited_too_long"``, ``"left_experiment"`` or '
+            '``"group_dissolved"`` or ``"removed_by_experimenter"``. '
+            "Leaving after a release, for example by being late at a later "
+            "barrier, shows in "
+            ":meth:`~psynet.participant.Participant.sync_group_removal_reason` "
+            "and in the ``left`` of the next barrier's ``on_release`` "
+            "instead. Barriers and departures after the "
+            "trial's pages, such as in :meth:`show_feedback` or between "
+            "rounds, write nothing. The exception is a trial maker's round "
+            "that no barrier in the trial's pages released: when the trial "
+            'maker prepares the group\'s next trials, ``"stayed"`` is written '
+            "on the complete trials of the members still in the group. "
+            "``None`` while nothing has happened yet, and for ungrouped trials."
         ),
     )
     definition = Column(PythonObject)
@@ -331,7 +542,13 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         Boolean,
         doc=(
             "Whether the trial has been completed (i.e. received a response from the "
-            "participant). The user should not typically change this directly."
+            "participant). It is set once all of :meth:`show_trial`'s pages have "
+            "ended, before :meth:`show_feedback`, and also when a barrier's "
+            "release ends the trial's page in ``waiting_logic`` before it is "
+            "answered, in which case the trial is failed with "
+            '``failed_reason="interrupted_by_release"``, not finalized, and '
+            "gets no :meth:`show_feedback`. "
+            "The user should not typically change this directly."
         ),
     )
 
@@ -346,6 +563,12 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     repeat_trial_index = Column(Integer)
     n_repeat_trials = Column(Integer)
     time_taken = Column(Float)
+    time_limit_reached = Column(Boolean)
+    # When the participant reached the trial, or None if they never did; the
+    # response timeout of trials prepared in advance counts from here.
+    presented_at = Column(DateTime)
+    # Pages shown in advance are compared by layout key, rendered once per trial.
+    layout_key = Column(String)
     _initial_assets = deferred(Column(PythonDict))
 
     time_credit_before_trial = Column(Float)
@@ -424,9 +647,12 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     parent_trial = relationship(
         "psynet.trial.main.Trial", foreign_keys=[parent_trial_id], uselist=False
     )
-    response = relationship("psynet.timeline.Response")
+    response = relationship(
+        "psynet.timeline.Response", foreign_keys=[response_id], post_update=True
+    )
 
-    async_processes = relationship("AsyncProcess")
+    async_jobs = relationship("AsyncJob")
+    async_processes = _deprecated_async_processes
 
     asset_links = relationship(
         "AssetTrial",
@@ -445,6 +671,16 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
 
     wait_for_feedback = True  # determines whether feedback waits for the trial to be finalized or failed
     accumulate_answers = False
+    sync_group_type = None
+    sync_group_optional = False
+    live_game_class = None
+
+    def __init_subclass__(cls, **kwargs):
+        if cls.live_game_class is not None:
+            from ..live_game.play import _check_trial_class
+
+            _check_trial_class(cls)
+        super().__init_subclass__(**kwargs)
 
     # Back-compat alias: older code referred to the creating node as ``origin``.
     @property
@@ -454,6 +690,28 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     @property
     def var(self):
         return VarStore(self)
+
+    @property
+    def _page_key(self):
+        """What the page UUID of the trial's page says it is."""
+        return f"trial{self.id}"
+
+    @property
+    def live_game(self):
+        """The live game played in this trial, by the
+        :class:`~psynet.live_game.PlayLiveGame` that its ``show_trial``
+        returned, as the participant's
+        :class:`~psynet.live_game.LiveGameRecord`, with their ``answer``.
+        Its ``status`` is
+        :attr:`LiveGameStatus.NOT_STARTED <psynet.live_game.LiveGameStatus.NOT_STARTED>`
+        if the group started no game in the trial's round, and it's ``None``
+        for a trial that wasn't played in a group's round.
+        """
+        from ..live_game.record import LiveGameRecord
+
+        if self.group_round is None:
+            return None
+        return LiveGameRecord(self.group_round.live_game_id, self.participant)
 
     @classmethod
     def get_for_participant(cls, participant_id: int, trial_maker_id: int = None):
@@ -482,6 +740,11 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             super().fail(reason=reason)
 
     @property
+    def _recording_failed(self):
+        """Identify unavailable media separately from author-defined trial failures."""
+        return self.failed and (self.failed_reason or "").startswith("recording_")
+
+    @property
     def ready_for_feedback(self):
         """
         Whether the trial is ready to give feedback to the participant.
@@ -492,7 +755,11 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         """
         msg = f"Participant {self.participant.id}: Checking if the trial is ready for feedback... "
 
-        if not self.complete:
+        if self._recording_failed:
+            msg += "no, because a required recording failed."
+            outcome = False
+
+        elif not self.complete:
             msg += "no, because the trial is not complete."
             outcome = False
 
@@ -512,7 +779,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             msg += "no, because the trial is not finalized yet."
             outcome = False
 
-        logger.info(msg)
+        logger.debug(msg)
         return outcome
 
     def __init__(
@@ -535,6 +802,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
 
         self.complete = False
         self.finalized = False
+        self.participant = participant
         self.participant_id = participant.id
         self.propagate_failure = propagate_failure
         self.is_repeat_trial = is_repeat_trial
@@ -542,6 +810,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         self.repeat_trial_index = repeat_trial_index
         self.n_repeat_trials = n_repeat_trials
         self.score = None
+        self.answer = {} if self.accumulate_answers else None
         self.response_id = None
         self.time_taken = None
         self.trial_maker_id = node.trial_maker_id
@@ -625,24 +894,39 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     @property
     def sync_group(self) -> Optional[SyncGroup]:
         """
-        The :class:`~psynet.sync.SyncGroup` that this trial's participant belongs
-        to for this trial maker, or ``None`` if the trial maker is not
-        synchronised (i.e. its ``sync_group_type`` is ``None``).
+        The :class:`~psynet.sync.SyncGroup` that the trial was played in
+        (``sync_group_id``), or ``None`` if the trial is not synchronised or the
+        participant was in no group of that type when the trial was created.
+        The group is returned even if the participant has left it since.
         """
-        sync_group_type = self.trial_maker.sync_group_type
-        if sync_group_type is None:
+        if self.sync_group_id is None:
             return None
-        return self.participant.active_sync_groups.get(sync_group_type)
+        return db.session.get(SyncGroup, self.sync_group_id)
 
     def _allocate_performance_reward(self):
         reward = self.compute_performance_reward(score=self.score)
         assert isinstance(reward, (float, int))
         self._log_performance_reward(reward)
-        self.performance_reward = reward
+        # A live game played in the trial, which needs a group round, may have
+        # recorded its rewards since this trial was loaded, so add to the
+        # stored value, under the row lock that the game's record job also
+        # takes.
+        if self.sync_group_round_id is not None and inspect(self).persistent:
+            db.session.refresh(
+                self, attribute_names=["performance_reward"], with_for_update=True
+            )
+        self._record_performance_reward(reward)
         self.participant.inc_performance_reward(reward)
 
+    def _record_performance_reward(self, amount):
+        """Add ``amount`` to the trial's ``performance_reward``, without paying
+        it. It adds rather than sets, because a live game played in the trial
+        records its rewards on the trial as well, before or after the trial's
+        own."""
+        self.performance_reward = (self.performance_reward or 0) + amount
+
     def _log_performance_reward(self, reward):
-        logger.info(
+        logger.debug(
             "Allocating a performance reward of $%.2f to participant %i for trial %i.",
             reward,
             self.participant.id,
@@ -652,7 +936,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     def score_answer(self, answer, definition):
         """
         Scores the participant's answer. At the point that this method is called,
-        any pending asynchronous processes should already have been completed.
+        any pending async jobs should already have been completed.
 
         Parameters
         ----------
@@ -752,6 +1036,12 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         or alternatively a list of such objects,
         that solicits an answer from the participant.
 
+        A trial maker that prepares its trials in advance also calls this
+        method for upcoming trials, before the participant reaches them, to
+        show them without waiting for the server. It must then depend only on
+        the trial and its node, not on other trials' answers or scores, and
+        must not change anything.
+
         Parameters
         ----------
 
@@ -800,6 +1090,36 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         # )
 
     run_async_post_trial = None
+    async_post_trial_priority = None
+    async_post_trial_cpu_heavy = None
+
+    @classmethod
+    def _check_async_post_trial_cpu_heavy(cls):
+        """Raise ``TypeError`` if this class runs its own ``async_post_trial`` without :attr:`async_post_trial_cpu_heavy`."""
+        _check_hook_cpu_heavy(cls, Trial, "async_post_trial", "run_async_post_trial")
+
+    @classmethod
+    def _get_async_post_trial_priority(cls, trial_maker):
+        """Return the priority of this trial class's ``async_post_trial`` job.
+
+        See :attr:`async_post_trial_priority` for the rules.
+        """
+        if cls.async_post_trial_priority is not None:
+            check_priority(cls.async_post_trial_priority)
+            return cls.async_post_trial_priority
+        if trial_maker is not None and (
+            trial_maker.check_performance_at_end
+            or trial_maker.check_performance_every_trial
+            # The participant's next trial waits for this trial to finalize.
+            or getattr(trial_maker, "chain_type", None) == "within"
+        ):
+            return "high"
+        if cls.wait_for_feedback and (
+            cls.show_feedback is not Trial.show_feedback
+            or cls.gives_feedback is not Trial.gives_feedback
+        ):
+            return "high"
+        return "low"
 
     def async_post_trial(self):
         """
@@ -816,6 +1136,9 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         return raw_answer
 
     def call_async_post_trial(self):
+        if self._recording_failed:
+            logger.info("Skipping analysis for failed trial %s.", self.id)
+            return
         try:
             self.async_post_trial()
         except Exception:
@@ -824,21 +1147,15 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             # before the method was called. However, we do need to record that the method failed,
             # so we set the async_post_trial_failed flag to True.
             # Also fail the trial here so it cannot sit complete-but-unfinalizable if the
-            # surrounding process failure cascade is skipped (finalize requires async success).
+            # surrounding async job failure cascade is skipped (finalize requires async success).
             db.session.rollback()
             self.async_post_trial_failed = True
             self.fail(reason="async_post_trial_failed")
             db.session.commit()
             raise
         # The worker re-checks finalization after committing (see
-        # psynet.process._in_async_process).
+        # psynet.async_job._in_async_job).
         self.async_post_trial_complete = True
-
-    def fail_async_processes(self, reason):
-        for process in list(self.async_processes):
-            if not process.failed:
-                process.fail(reason)
-        self.fail(reason="fail_async_processes")
 
     def new_repeat_trial(self, experiment, repeat_trial_index, n_repeat_trials):
         repeat_trial = self.__class__(
@@ -945,7 +1262,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         stays locked if it was free), and trials without a participant are
         never returned. The participant lock is ``FOR NO KEY UPDATE``: it
         still excludes requests, but lets other transactions insert rows
-        that reference the participant (async processes, assets), which
+        that reference the participant (async jobs, assets), which
         would otherwise wait on it while holding the trial.
 
         Locks IDs first, then loads full polymorphic ``Trial`` objects by
@@ -1050,7 +1367,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     def _wake_participant(self, *, reason):
         """Wake the participant's held page after the background finalizes or fails this trial.
 
-        The asset-deposit and async-process wakes are sent before that
+        The asset-deposit and async-job wakes are sent before that
         happens, so without this wake a page held for the trial (for example
         waiting for feedback) waits for its next poll.
         """
@@ -1061,6 +1378,9 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
 
     def check_if_can_run_async_post_trial(self):
         msg = f"Checking if we should run async_post_trial for trial {self.id}... "
+        if self._recording_failed:
+            logger.debug("%sno, because the trial failed.", msg)
+            return
         if self.async_post_trial_requested:
             logger.debug("%sno need, async_post_trial has already been requested.", msg)
             return
@@ -1073,22 +1393,36 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             logger.debug("%sno need, as no async_post_trial method is defined.", msg)
             return
 
-        if self.asset_deposit_pending:
+        if self._analysis_deposit_pending:
             logger.debug("%sawaiting an asset deposit, so we have to wait.", msg)
+            return
+
+        # A recording worker may have deposited the last asset and queued
+        # async_post_trial since this trial was loaded. Re-read the flag under
+        # the trial's row lock, which the worker holds until it commits, so
+        # the job is queued only once.
+        db.session.refresh(
+            self, attribute_names=["async_post_trial_requested"], with_for_update=True
+        )
+        if self.async_post_trial_requested:
+            logger.debug("%sno need, async_post_trial was requested meanwhile.", msg)
             return
 
         logger.debug("%sconditions satisfied, queueing async_post_trial.", msg)
         self.queue_async_post_trial()
 
     def queue_async_post_trial(self):
+        self._check_async_post_trial_cpu_heavy()
         self.async_post_trial_requested = True
-        WorkerAsyncProcess(
+        WorkerAsyncJob(
             self.call_async_post_trial,
             label="post_trial",
             timeout=self.trial_maker.async_timeout_sec,
             trial=self,
             unique=True,
-        )
+            priority=self._get_async_post_trial_priority(self.trial_maker),
+            cpu_heavy=self.async_post_trial_cpu_heavy,
+        ).enqueue()
 
     def on_finalized(self):
         self.score = self.score_answer(answer=self.answer, definition=self.definition)
@@ -1097,23 +1431,79 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     @classmethod
     def cue(
         cls,
-        definition,
+        definition=None,
         assets=None,
         on_trial_created=None,
         creation_context=None,
+        *,
+        round=None,
     ):
         """
         Use this method to add a trial directly into a timeline,
         without needing to create a corresponding trial maker.
 
+        If the trial class sets :attr:`sync_group_type`, the trial is played with
+        the participant's group of that type: the trials that the group's
+        members cue in one module and round share one
+        :class:`~psynet.sync.SyncGroupRound` (:attr:`group_round`), whose
+        ``var`` holds the group's results for the round. Grouped trials use
+        the module's default node, like ungrouped ones. ``cue`` numbers
+        each group's rounds from 0 by itself: a cue joins the group's newest
+        round while it is open, that is until a barrier of that round
+        releases the group, and otherwise starts the next. Newcomers take
+        part from an admission point (see :ref:`sync-admission-points`), so
+        put one before the round, such as a
+        ``GroupBarrier(admission_point=True)`` at the start of each round; a
+        pending member who reaches a cue raises an error. Each trial records
+        ``sync_group_id``, ``sync_group_role`` and ``sync_group_round``; see
+        :ref:`rounds-cued-trials` for the rules. In short:
+
+        - Put a :class:`~psynet.sync.GroupBarrier` in :meth:`show_trial`, so
+          that members stay in step and the round closes; a grouped trial
+          whose ``show_trial`` has none raises an error.
+        - The barriers' ``on_release`` can read each member's answer so far
+          from ``trial.answer``, and whether their timed page ran out of
+          time from :attr:`time_limit_reached`. With several answer pages
+          before a barrier, set :attr:`accumulate_answers` to get them all.
+        - In a loop of rounds played by a fixed group, pass the loop value as
+          ``round``, so that a definition can come from the loop. Otherwise a
+          grouped cue's definition must not depend on the player's own
+          position in a loop; pass a function taking ``round`` or ``group``.
+        - Each cued trial's ``position`` counts the participant's earlier
+          trials in the current module from 0, grouped or not; it is
+          ``None`` outside a module.
+        - A participant who is in no group of that type raises an error,
+          unless the trial class sets :attr:`sync_group_optional`, when they
+          get an ungrouped trial on the module's default node. Otherwise put
+          the cue in a :func:`~psynet.timeline.conditional` on
+          ``participant.in_sync_group(...)``.
+          Once started, the trial runs to its end even if they leave the
+          group, so :meth:`show_feedback` can explain every outcome.
+        - :attr:`sync_group_outcome` records how the round ended for the
+          player: ``"stayed"`` once a barrier in the trial's pages releases
+          the group with them in it, after which it doesn't change; before
+          that, why they left the group.
+          A partner's is on their trial in
+          ``self.group_round.trials``.
+
         Parameters
         ----------
 
         definition :
-            This can be a ``dict`` object, which will then be saved to the trial's ``definition`` slot.
-            Alternatively, it can be a ``Node`` object, in which case the ``Node`` object
-            will be saved to ``trial.node``, and ``node.definition`` will be saved
-            to ``trial.definition``.
+            This can be a ``dict`` object of plain JSON-like values, which will
+            then be saved to the trial's ``definition`` slot.
+            Alternatively, it can be a :class:`~psynet.trial.chain.ChainNode`,
+            which will be saved to ``trial.node``, and whose ``definition`` will
+            be saved to ``trial.definition``.
+            It can also be a function returning the ``dict``, taking any of
+            ``group``, ``round``, ``participant`` and ``experiment``. With
+            :attr:`sync_group_type`, the round's first cue sets the round's
+            definition, which every trial in the round gets: a function is only
+            called then, with ``participant`` set to that first member, and a
+            later cue with a different ``dict`` raises a ``ValueError``.
+            Otherwise a function is called for each trial, with ``group=None``.
+            Defaults to ``{}``, for a trial whose pages need no content from
+            it, for example ``PickTrial.cue(round=i)``.
 
         assets :
             Optional dictionary of assets to add to the trial (in addition to any provided by
@@ -1131,37 +1521,126 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             Optional request-local value passed to ``on_trial_created``. This is
             useful for recording adaptive-selection provenance without adding it
             to the participant-facing trial definition.
+
+        round :
+            The group's round to put this trial in, a non-negative integer,
+            instead of the automatic one. Pass the loop value when a fixed
+            group plays a loop of rounds, or the same value to the cues of
+            two trial classes played one after the other in one round. A
+            round closes when a :class:`~psynet.sync.GroupBarrier` releases
+            the group there, so ``show_trial`` must contain one; building a
+            grouped trial's pages without one raises an error. Cueing a
+            closed round in which the participant has no trial raises an
+            error: members admitted at an admission point before the round
+            are always in it. Rounds are ordered by
+            when the group first plays them, not by number. A module whose
+            cues pass ``round`` runs once per participant, so give each run
+            of it its own module id: its cues raise an error if the
+            participant has run the module before. Cueing a round again
+            after a later one, or a trial class again in the same round,
+            also raises an error. Only
+            for a trial class that sets :attr:`sync_group_type`, and not with a
+            regrouper, whose groups mix players at different loop positions.
+            For a participant without a group (with
+            :attr:`sync_group_optional`), ``round`` doesn't select a
+            round: they get an ungrouped trial. See
+            :ref:`a fixed group's loop <rounds-fixed-group-loop>`.
+
+        Examples
+        --------
+
+        ::
+
+            class PickTrial(Trial):
+                sync_group_type = "room"
+                time_estimate = 15
+
+                def show_trial(self, experiment, participant):
+                    return join(
+                        ModularPage(
+                            "pick",
+                            "Pick a number.",
+                            PushButtonControl([1, 2, 3, 4, 5]),
+                            time_estimate=5,
+                        ),
+                        GroupBarrier(
+                            id_="round_finished",
+                            group_type="room",
+                            on_release=self.score_room,
+                        ),
+                    )
+
+                @classmethod
+                def score_room(cls, trials, group_round):
+                    group_round.var.picks = [t.answer for t in trials]
+
+            # A fixed room plays rounds 0, 1 and 2; PickTrial would need
+            # sync_group_optional = True for a player who leaves it to play
+            # the remaining rounds alone. The Module gives the rounds a
+            # module_id, for example to find them by with group.rounds().
+            join(
+                SimpleGrouper("room", initial_group_size=4),
+                Module(
+                    "game",
+                    for_loop(
+                        iterate_over=range(3),
+                        logic=lambda i: PickTrial.cue(
+                            {"numbers": [1, 2, 3, 4, 5], "round": i}, round=i
+                        ),
+                        time_estimate_per_iteration=20,
+                    ),
+                ),
+            )
         """
         from psynet.trial.chain import ChainNode
 
+        if definition is None:
+            definition = {}
         if creation_context is not None and on_trial_created is None:
             raise ValueError("creation_context requires an on_trial_created callback.")
+        if cls.sync_group_type is None and round is not None:
+            raise ValueError(
+                f"{cls.__name__}.cue() takes round= only if "
+                f"{cls.__name__}.sync_group_type is set."
+            )
+        if round is not None and (
+            isinstance(round, bool) or not isinstance(round, int) or round < 0
+        ):
+            raise ValueError(
+                f"{cls.__name__}.cue() takes round= as a non-negative integer, "
+                f"got {round!r}."
+            )
+        cls._check_async_post_trial_cpu_heavy()
 
         if isinstance(definition, ChainNode):
-            use_default_node = False
-            node = definition
-            cls.check_node_is_valid(node)
-            definition = node.definition
-        elif isinstance(definition, dict):
-            use_default_node = True
-            node = None
-        else:
+            type(definition)._check_async_on_deploy_cpu_heavy()
+            if cls.sync_group_type is not None:
+                raise TypeError(
+                    f"{cls.__name__} has a sync_group_type, so cue() puts the "
+                    "trial on the module's default node in the group's round; "
+                    "pass a dict or a function instead of a node."
+                )
+            cls.check_node_is_valid(definition)
+        elif not (isinstance(definition, dict) or callable(definition)):
             raise TypeError(f"Invalid definition type: {type(definition)}")
 
         def _register_trial(experiment, participant):
-            nonlocal node
-
-            if use_default_node:
-                node = cls.get_default_parent_node(participant, experiment)
-
+            node, group_round, trial_definition = cls._cued_trial_node(
+                definition, round, participant, experiment
+            )
             trial = cls(
                 experiment,
                 node,
                 participant,
                 propagate_failure=False,
                 is_repeat_trial=False,
-                definition=definition,
+                definition=trial_definition,
+                position=_cued_trial_position(participant),
             )
+            if group_round is not None:
+                _record_sync_group(
+                    trial, participant, group_round.sync_group, group_round
+                )
             db.session.add(trial)
             participant.current_trial = trial
 
@@ -1180,23 +1659,96 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
                     creation_context=creation_context,
                 )
 
-        return join(
-            CodeBlock(_register_trial),
-            cls.trial_logic(),
+        return join(CodeBlock(_register_trial), cls.trial_logic())
+
+    @classmethod
+    def _cued_trial_node(cls, definition, round_number, participant, experiment):
+        """Return the node, group round (or ``None``) and definition for a trial made by :meth:`cue`."""
+        from psynet.trial.chain import ChainNode
+
+        if isinstance(definition, ChainNode):
+            return definition, None, definition.definition
+
+        group = None
+        if cls.sync_group_type is not None:
+            group = participant.active_sync_groups.get(cls.sync_group_type)
+            if group is None and not cls.sync_group_optional:
+                raise RuntimeError(
+                    f"Participant {participant.id} cued {cls.__name__}, whose "
+                    f"sync_group_type is '{cls.sync_group_type}', but is in no "
+                    "such group, for example because they left it. Put the cue "
+                    "in a conditional on participant.in_sync_group("
+                    f"'{cls.sync_group_type}'), or set "
+                    f"{cls.__name__}.sync_group_optional = True to let them "
+                    "play it ungrouped."
+                )
+            if group is not None and group._is_pending(participant):
+                raise RuntimeError(
+                    f"Participant {participant.id} reached a cue of {cls.__name__} "
+                    "before an admission point: they are a pending member of "
+                    f"'{cls.sync_group_type}' group {group.id}, which hasn't "
+                    "admitted them yet. Put a GroupBarrier(admission_point=True) "
+                    "before the cue."
+                )
+
+        def make_definition(round_number):
+            if not callable(definition):
+                return definition
+            return call_function_with_context(
+                definition,
+                group=group,
+                round=round_number,
+                participant=participant,
+                experiment=experiment,
+            )
+
+        node = cls.get_default_parent_node(participant, experiment)
+        if group is None:
+            return node, None, make_definition(round_number)
+        group_round = _cued_round(
+            group, round_number, participant, make_definition, cls
         )
+        if not callable(definition) and definition != group_round.definition:
+            raise ValueError(
+                f"{cls.__name__}.cue() got the definition {definition!r}, but "
+                f"round {group_round.number} of '{cls.sync_group_type}' group "
+                f"{group.id} already has the definition {group_round.definition!r}. "
+                "All trials in a group's round share the definition of its first "
+                "cue, whatever their class or role. A definition taken from the "
+                "player's own position in a loop differs for late joiners and in "
+                "rooms mixing players from different rounds; in a fixed group's "
+                "loop, also pass the loop value as round=. Otherwise pass the "
+                "same dict, or a function taking round or group, which is only "
+                "called for the round's first cue. Put role-specific content in "
+                "the definition keyed by role, or derive it from sync_group_role."
+            )
+        return node, group_round, group_round.definition
 
     @classmethod
     def get_default_parent_node(cls, participant, experiment):
+        """Return the module's shared node for ungrouped cued trials, creating it if needed."""
         module_id = participant.module_id
-        try:
-            return TrialNode.query.filter_by(
-                module_id=module_id,
-            ).one()
-        except NoResultFound:
+
+        def find():
+            return (
+                GenericTrialNode.query.filter_by(
+                    module_id=module_id,
+                    type=GenericTrialNode.__mapper__.polymorphic_identity,
+                )
+                .order_by(GenericTrialNode.id)
+                .first()
+            )
+
+        node = find()
+        if node is None:
+            # The first trials of a module can be cued in parallel requests.
+            _lock_until_commit(f"generic_trial_node:{module_id}")
+            node = find()
+        if node is None:
             node = GenericTrialNode(module_id, experiment)
             db.session.add(node)
             node.check_on_deploy()
-            return node
+        return node
 
     @classmethod
     def check_node_is_valid(cls, source):
@@ -1213,6 +1765,29 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     @classmethod
     def trial_logic(cls, trial_maker=None):
         time_estimate = cls._get_trial_time_estimate(trial_maker)
+        after_trial = None
+        if trial_maker is not None:
+
+            def show_after_trial(experiment, participant):
+                trial = participant.current_trial
+                if (
+                    participant.failed
+                    or trial.failed
+                    or trial_maker._left_sync_group(participant)
+                ):
+                    return None
+                return call_function_with_context(
+                    trial_maker.show_after_trial,
+                    experiment=experiment,
+                    participant=participant,
+                    trial=trial,
+                )
+
+            after_trial = _AfterTrialPageMaker(
+                show_after_trial, time_estimate=0, label="show_after_trial"
+            )
+            after_trial._after_trial = True
+            after_trial._between_trials = True
 
         return join(
             CodeBlock(cls._log_time_credit_before_trial),
@@ -1228,6 +1803,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             cls._construct_feedback_logic(trial_maker),
             CodeBlock(cls._log_time_credit_after_trial),
             CodeBlock(cls._log_progress_after_trial),
+            after_trial,
         )
 
     @classmethod
@@ -1243,12 +1819,47 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             )
 
     def _show_trial(self, experiment, participant):
-        return call_function_with_context(
+        logic = call_function_with_context(
             self.show_trial,
             experiment=experiment,
             participant=participant,
             trial_maker=self.trial_maker,
         )
+        # Resolves collections such as a PlayLiveGame, so their barriers count.
+        logic = join(logic)
+        barriers = list(_group_barriers(logic))
+        if (
+            self.group_round is not None
+            and self.group_round.trial_maker_id is None
+            and not barriers
+        ):
+            raise ValueError(
+                f"{type(self).__name__} is played in groups (sync_group_type="
+                f"{self.sync_group_type!r}), so show_trial needs a GroupBarrier "
+                "to close each round."
+            )
+        check_late_removal_policies(barriers, participant)
+        for barrier in barriers:
+            # Such as a PlayLiveGame's, which checks that its game and the
+            # trial don't both pay for the game.
+            check_trial = getattr(barrier, "_check_trial", None)
+            if check_trial is not None:
+                check_trial(self)
+        if self.presented_at is None:
+            self.presented_at = datetime.datetime.now()
+        if (
+            len(logic) == 1
+            and isinstance(logic[0], Page)
+            and self.trial_maker is not None
+        ):
+            page = logic[0]
+            if self.id is None:
+                db.session.flush([self])
+            page._page_key = self._page_key
+            page.upcoming_pages, page.upcoming_media = self.trial_maker._upcoming(
+                self, page, experiment, participant
+            )
+        return logic
 
     @classmethod
     def _log_time_credit_before_trial(cls, participant):
@@ -1267,7 +1878,11 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         trial.time_credit_from_trial = (
             trial.time_credit_after_trial - trial.time_credit_before_trial
         )
-        if trial.check_time_credit_received:
+        if (
+            trial.check_time_credit_received
+            and trial.sync_group_id is None
+            and not trial.failed
+        ):
             original_estimate = cls._get_trial_time_estimate(
                 trial_maker=trial.trial_maker
             )
@@ -1289,7 +1904,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     @classmethod
     def _finalize_trial(cls, trial_maker=None):
         def f(participant, experiment):
-            logger.info("Calling _finalize_trial.")
+            logger.debug("Calling _finalize_trial.")
 
             trial = participant.current_trial
             if participant.failed:
@@ -1302,6 +1917,10 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
                     "(for example participant.fail() while this page was open).",
                     getattr(trial, "id", None),
                 )
+                return
+            if trial.failed_reason == INTERRUPTED_BY_RELEASE:
+                # A barrier's release ended the trial's page before it was answered.
+                trial.complete = True
                 return
 
             answer = participant.answer
@@ -1325,41 +1944,67 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
 
     @classmethod
     def _construct_feedback_logic(cls, trial_maker):
-        if trial_maker:
-            label = trial_maker.with_namespace("feedback")
-        else:
-            label = f"{cls.__name__}__feedback"
+        from ..media_upload import _recording_wait_timeout
+
+        feedback_pages = PageMaker(
+            lambda experiment, participant: participant.current_trial.show_feedback(
+                experiment=experiment, participant=participant
+            ),
+            time_estimate=0,
+        )
+        # Feedback pages' time limits don't count as running out of time.
+        feedback_pages._after_trial = True
 
         return conditional(
-            label=label,
             condition=lambda experiment, participant: (
-                participant.current_trial.gives_feedback(experiment, participant)
+                not participant.current_trial._recording_failed
+                and participant.current_trial.failed_reason != INTERRUPTED_BY_RELEASE
+                and participant.current_trial.gives_feedback(experiment, participant)
             ),
             logic_if_true=join(
                 wait_while(
                     lambda participant: (
-                        not participant.current_trial.ready_for_feedback
+                        not participant.current_trial._recording_failed
+                        and not participant.current_trial.ready_for_feedback
                     ),
                     expected_wait=0,
+                    max_wait_time=lambda participant: _recording_wait_timeout(
+                        participant.id, trial_id=participant.current_trial.id
+                    ),
                     log_message="Waiting for feedback to be ready.",
                     check_interval=1.0,
                 ),
-                PageMaker(
-                    lambda experiment, participant: (
-                        participant.current_trial.show_feedback(
-                            experiment=experiment, participant=participant
-                        )
+                conditional(
+                    condition=lambda participant: (
+                        not participant.current_trial._recording_failed
                     ),
-                    time_estimate=0,
+                    logic_if_true=feedback_pages,
+                    fix_time_credit=False,
                 ),
             ),
             fix_time_credit=False,
-            log_chosen_branch=False,
+        )
+
+    @property
+    def _analysis_deposit_pending(self):
+        """Whether an asset that analysis depends on is still being deposited.
+
+        Background clips never feed analysis, so only finalization waits for
+        required ones (see ``asset_deposit_pending``).
+        """
+        return any(
+            not asset.deposited
+            and asset.required_for_trial is not False
+            and getattr(asset, "recording_role", None) != "background"
+            for asset in self.assets.values()
         )
 
     @hybrid_property
     def asset_deposit_pending(self):
-        return any(not asset.deposited for asset in self.assets.values())
+        return any(
+            not asset.deposited and asset.required_for_trial is not False
+            for asset in self.assets.values()
+        )
 
     @asset_deposit_pending.expression
     def asset_deposit_pending(cls):
@@ -1368,6 +2013,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             .where(
                 Asset.trial_id == Trial.id,
                 ~Asset.deposited,
+                Asset.required_for_trial,
             )
             .exists()
         )
@@ -1383,6 +2029,84 @@ Index(
         "complete IS true AND finalized IS false AND failed IS false"
     ),
 )
+
+# Lets balanced selection count each candidate node's viable trials with an
+# index-only scan instead of one heap page per trial. Count queries must use
+# count(*) and the same IS false predicates for Postgres to use it.
+Index(
+    "ix_trial_viable_node_id",
+    Trial.node_id,
+    postgresql_where=text("is_repeat_trial IS false AND failed IS false"),
+)
+
+
+def _initialized_in(participant, trial_maker_id) -> bool:
+    """Return whether the participant's latest run of the trial maker has initialized them."""
+    try:
+        state = participant.module_states[trial_maker_id][-1]
+    except (KeyError, IndexError):
+        return False
+    return state.trial_maker_initialized
+
+
+def _current_group_run(group, trial_maker_id):
+    """Return ``group``'s current run of the trial maker, or ``None`` before its first.
+
+    A run is a dict in ``group.trial_maker_runs``: the group's choices for
+    that run (``participant_group``, and for chain trial makers
+    ``block_order`` and ``block_position``), set by the first member
+    initialized, and the ``members`` who started it.
+    """
+    runs = (group.trial_maker_runs or {}).get(trial_maker_id, [])
+    return runs[-1] if runs else None
+
+
+def _edit_group_runs(group, trial_maker_id, edit):
+    """Apply ``edit`` to the list of ``group``'s runs of the trial maker and store it.
+
+    Members' requests write the runs concurrently, so this first rereads
+    them holding the group's row lock until the transaction ends;
+    otherwise one request could overwrite another's change. Unlike the group
+    locks that skip locked rows, this waits for the lock, so call it only
+    after taking any participant locks (participants first, then the group)
+    to avoid deadlocks.
+    """
+    db.session.flush()
+    db.session.refresh(group, ["trial_maker_runs"], with_for_update={"key_share": True})
+    # A copy, so the edit doesn't change the loaded value it is compared with.
+    all_runs = copy.deepcopy(dict(group.trial_maker_runs or {}))
+    runs = all_runs.get(trial_maker_id, [])
+    edit(runs)
+    all_runs[trial_maker_id] = runs
+    group.trial_maker_runs = all_runs
+
+
+class _PrepareTrialBarrier(GroupBarrier):
+    """The admission point at which a synchronized trial maker prepares its group's next trials.
+
+    Its release initializes the members it releases who haven't started the
+    group's current run, starting a new run if none of them has, and then
+    prepares their trials (see :meth:`TrialMaker._try_to_prepare_trial_group`).
+    ``sync_group_newcomer_max_wait`` is checked when the experiment loads.
+    """
+
+    _requires_newcomer_max_wait = False
+    _newcomer_max_wait_option = "sync_group_newcomer_max_wait"
+
+    def __init__(self, trial_maker: "TrialMaker"):
+        super().__init__(
+            id_=trial_maker.with_namespace("prepare_trial"),
+            on_release=trial_maker._try_to_prepare_trial_group,
+            fix_time_credit=False,  # we're already within a while loop with fixed time credit
+            admission_point=True,
+            newcomer_max_wait=trial_maker.sync_group_newcomer_max_wait,
+            **trial_maker._sync_group_barrier_kwargs(),
+        )
+        self.trial_maker_id = trial_maker.id
+
+    @property
+    def _admission_point_owner(self) -> str:
+        return f"Trial maker '{self.trial_maker_id}'"
 
 
 class TrialMakerState(ModuleState):
@@ -1420,6 +2144,8 @@ class TrialMaker(Module):
     * :meth:`~psynet.trial.main.TrialMaker.init_participant`
       (optional), a function that is run when the participant begins
       this sequence of trials, intended to initialize the participant's state.
+      With ``sync_group_type``, it runs when the trial preparation first
+      releases the participant with their group, just before their first trial.
       Make sure you call ``super().init_participant`` when overriding this.
 
     * :meth:`~psynet.trial.main.TrialMaker.finalize_trial`
@@ -1486,7 +2212,8 @@ class TrialMaker(Module):
 
     check_performance_every_trial
         If ``True``, the participant's performance
-        is evaluated after each trial.
+        is evaluated after each trial, or after the trials chosen by
+        :meth:`~psynet.trial.main.TrialMaker.should_check_performance_after`.
 
     fail_trials_on_premature_exit
         Deprecated. Premature exit no longer fails completed trials.
@@ -1543,8 +2270,9 @@ class TrialMaker(Module):
         How often to check for timeouts, in seconds (default = 30).
         Users are invited to override this.
 
-    response_timeout_sec : float
-        How long until a trial's response times out, in seconds (default = 60)
+    response_timeout_sec : float or None
+        How long until a trial's response times out, in seconds (default = 300),
+        or ``None`` for no limit
         (i.e. how long PsyNet will wait for the participant's response to a trial).
         This is a lower bound on the actual timeout
         time, which depends on when the timeout daemon next runs,
@@ -1552,7 +2280,9 @@ class TrialMaker(Module):
         Users are invited to override this.
 
     async_timeout_sec : float
-        How long until an async process times out, in seconds (default = 300).
+        How long an async job may run before it times out, in seconds
+        (default = 300), counted from when the job starts running, not
+        from when it is queued.
         This is a lower bound on the actual timeout
         time, which depends on when the timeout daemon next runs,
         which in turn depends on :attr:`~psynet.trial.main.TrialMaker.check_timeout_interval_sec`.
@@ -1560,6 +2290,14 @@ class TrialMaker(Module):
 
     introduction
         An optional event or list of elts to execute prior to beginning the trial loop.
+
+    time_estimate_after_trials : float
+        The total time, in seconds, that each participant is expected to spend
+        on the pages from :meth:`~psynet.trial.main.TrialMaker.show_after_trial`,
+        such as breaks (default = 0). It is added once to the experiment's
+        duration estimate, and the progress bar moves on by it when the
+        trial loop ends. The time credit a participant earns still comes
+        from the pages' own ``time_estimate``.
 
     give_end_feedback_passed : bool
         If ``True``, then participants who pass the final performance check
@@ -1572,7 +2310,7 @@ class TrialMaker(Module):
 
     end_performance_check_waits : bool
         If ``True`` (default), then the final performance check waits until all trials no
-        longer have any pending asynchronous processes, and until trials that are ready
+        longer have any pending async jobs, and until trials that are ready
         to finalize have been finalized (so their scores are set).
 
     sync_group_type
@@ -1580,33 +2318,54 @@ class TrialMaker(Module):
         When this is set, then the ordinary node allocation logic will only apply to the 'leader'
         of each SyncGroup. The other members of this SyncGroup will follow that leader around,
         so that in every given trial the SyncGroup works on the same node together.
+        The other ``sync_group_*`` options raise an error without it.
 
     sync_group_max_wait_time
-        The maximum time that the participant will be allowed to wait for the SyncGroup to be ready.
-        If this time is exceeded, the participant is either failed or kicked (see ``sync_group_max_wait_action``).
-        Defaults to 45.0 seconds.
+        Acts on members waiting for their group at the trial maker's own barriers: the longest
+        each may wait, in seconds, counted from their arrival, before
+        ``sync_group_max_wait_action`` is applied to them. Defaults to 45 seconds, or to no limit
+        with ``sync_group_late_after``, which then moves slow members on; passing a number or a
+        function together with ``sync_group_late_after`` raises an error, for the reason given
+        under ``max_wait_time`` in :class:`~psynet.sync.GroupBarrier`. ``None`` means no limit.
 
     sync_group_max_wait_action
-        When ``sync_group_max_wait_time`` is exceeded: ``"fail"`` fails the participant and sends them to the end
-        of the experiment; ``"kick"`` removes them from the group and lets them continue. Defaults to ``"fail"``.
+        What happens to a member who waits longer than ``sync_group_max_wait_time``: ``"fail"``
+        (default) fails them and sends them to the end of the experiment; ``"leave_group"`` removes them
+        from the group, and they get no more trials from this trial maker, or skip the rest of it if
+        they haven't finished a trial (see :ref:`sync-leaving-a-group`).
 
-    sync_group_timeout_between_barriers_time
-        Optional timeout in seconds (since the group's last barrier pass) after which a participant
-        is considered too slow. When ``None`` (default), no between-barrier timeout is applied.
+    sync_group_late_after
+        Acts on members who haven't reached the trial maker's barrier yet: the longest each may
+        take to reach it, in seconds, counted from the group's previous barrier pass or from when
+        the group admitted them, whichever is later, before ``sync_group_late_action`` is applied
+        to them. ``None`` (default) never treats anyone as late. See ``late_after`` in
+        :class:`~psynet.sync.GroupBarrier`.
 
-    sync_group_timeout_between_barriers_action
-        When ``sync_group_timeout_between_barriers_time`` is set: ``"kick"`` removes the participant from the group so
-        the rest can proceed, or ``"fail"`` fails the participant. Defaults to ``"fail"``.
+    sync_group_late_action
+        What happens to a member who is later than ``sync_group_late_after``, which requires it:
+        ``"fail"`` fails them; ``"leave_group"`` removes them from the group, so the rest can go on
+        without them (see :ref:`sync-leaving-a-group`). See ``late_action`` in
+        :class:`~psynet.sync.GroupBarrier`.
 
-    sync_group_wait_content
-        Message shown by the trial maker's own sync-group waits (initialization and
-        trial preparation). If omitted, participants see "Waiting for other
-        participants…". Author-defined :class:`~psynet.sync.Grouper` and
-        :class:`~psynet.sync.GroupBarrier` waits still use their own ``content``;
-        pass the same string on those constructs if they should match.
+    sync_group_also_leave
+        With ``sync_group_late_action="leave_group"``, the other group types a late member also
+        leaves, for example ``["cohort"]``. See ``also_leave`` in :class:`~psynet.sync.GroupBarrier`.
+
+    sync_group_waiting_message
+        Message on the waiting indicator at the trial maker's own sync-group wait
+        (trial preparation). If omitted, participants see "Waiting for other
+        participants…". :class:`~psynet.sync.Grouper` and :class:`~psynet.sync.GroupBarrier`
+        elements use their own ``waiting_message``; pass the same text to them if the messages
+        should match.
     """
 
     state_class = TrialMakerState
+
+    def __new__(cls, *args, **kwargs):
+        _reject_release_candidate_options(
+            cls.__name__, kwargs, _TRIAL_MAKER_RELEASE_CANDIDATE_OPTIONS
+        )
+        return super().__new__(cls)
 
     def __init__(
         self,
@@ -1624,11 +2383,13 @@ class TrialMaker(Module):
         assets: List,
         fail_trials_on_premature_exit: bool = False,
         sync_group_type: Optional[str] = None,
-        sync_group_max_wait_time: float = 45.0,
-        sync_group_max_wait_action: Literal["fail", "kick"] = "fail",
-        sync_group_timeout_between_barriers_time: Optional[float] = None,
-        sync_group_timeout_between_barriers_action: Literal["kick", "fail"] = "fail",
-        sync_group_wait_content=None,
+        sync_group_max_wait_time: Optional[Union[float, Callable]] = NoArgumentProvided,
+        sync_group_max_wait_action: Literal["fail", "leave_group"] = "fail",
+        sync_group_late_after: Optional[float] = None,
+        sync_group_late_action: Optional[LateAction] = None,
+        sync_group_also_leave: Optional[Sequence[str]] = None,
+        sync_group_waiting_message=None,
+        sync_group_newcomer_max_wait: Optional[float] = None,
         n_participants_completion: Literal["experiment", "trial_maker"] = "experiment",
     ):
         if recruit_mode not in self.recruit_criteria:
@@ -1660,6 +2421,8 @@ class TrialMaker(Module):
                 f"Please rename compute_bonus to compute_performance_reward in trial maker '{id_}'."
             )
 
+        if trial_class is not None:
+            trial_class._check_async_post_trial_cpu_heavy()
         self.trial_class = trial_class
         self.id = id_
         self.expected_trials_per_participant = expected_trials_per_participant
@@ -1689,16 +2452,66 @@ class TrialMaker(Module):
             )
         self.n_participants_completion = n_participants_completion
         self.n_repeat_trials = n_repeat_trials
+        if sync_group_type is None:
+            # Released in 13.3, where it was silently ignored, so only warn.
+            if sync_group_max_wait_time is not NoArgumentProvided:
+                warn_from_caller(
+                    f"Trial maker '{id_}': sync_group_max_wait_time has no effect "
+                    "without sync_group_type, so it is ignored.",
+                    UserWarning,
+                )
+            _check_no_sync_group_options(
+                id_,
+                sync_group_max_wait_action=(sync_group_max_wait_action, "fail"),
+                sync_group_late_after=(sync_group_late_after, None),
+                sync_group_late_action=(sync_group_late_action, None),
+                sync_group_also_leave=(sync_group_also_leave, None),
+                sync_group_waiting_message=(sync_group_waiting_message, None),
+                sync_group_newcomer_max_wait=(sync_group_newcomer_max_wait, None),
+            )
+        if (
+            sync_group_newcomer_max_wait is not None
+            and sync_group_newcomer_max_wait <= 0
+        ):
+            raise ValueError(
+                "sync_group_newcomer_max_wait must be positive, got "
+                f"{sync_group_newcomer_max_wait}."
+            )
+        _validate_group_timeouts(
+            sync_group_max_wait_action,
+            sync_group_late_after,
+            sync_group_late_action,
+            sync_group_also_leave,
+            sync_group_type,
+            prefix="sync_group_",
+        )
+        if sync_group_type is not None:
+            _reject_countdown(
+                sync_group_waiting_message,
+                f"Trial maker '{id_}'",
+                argument="sync_group_waiting_message",
+            )
+        class_group_type = getattr(trial_class, "sync_group_type", None)
+        if class_group_type is not None and class_group_type != sync_group_type:
+            raise ValueError(
+                f"Trial maker '{id_}' has sync_group_type={sync_group_type!r}, but "
+                f"its trial class {trial_class.__name__} sets sync_group_type="
+                f"{class_group_type!r}, which only Trial.cue uses. Pass the group "
+                "type to the trial maker and leave it off the trial class."
+            )
         self.sync_group_type = sync_group_type
-        self.sync_group_max_wait_time = sync_group_max_wait_time
+        self.sync_group_max_wait_time = _group_max_wait_time(
+            sync_group_max_wait_time,
+            sync_group_late_after,
+            default=45,
+            prefix="sync_group_",
+        )
         self.sync_group_max_wait_action = sync_group_max_wait_action
-        self.sync_group_timeout_between_barriers_time = (
-            sync_group_timeout_between_barriers_time
-        )
-        self.sync_group_timeout_between_barriers_action = (
-            sync_group_timeout_between_barriers_action
-        )
-        self.sync_group_wait_content = sync_group_wait_content
+        self.sync_group_late_after = sync_group_late_after
+        self.sync_group_late_action = sync_group_late_action
+        self.sync_group_also_leave = sync_group_also_leave
+        self.sync_group_waiting_message = sync_group_waiting_message
+        self.sync_group_newcomer_max_wait = sync_group_newcomer_max_wait
 
         elts = self.compile_elts()
 
@@ -1712,6 +2525,8 @@ class TrialMaker(Module):
 
     time_estimate_per_trial = None
 
+    time_estimate_after_trials = 0
+
     introduction = None
 
     def _sync_group_barrier_kwargs(self):
@@ -1720,9 +2535,10 @@ class TrialMaker(Module):
             group_type=self.sync_group_type,
             max_wait_time=self.sync_group_max_wait_time,
             max_wait_action=self.sync_group_max_wait_action,
-            timeout_between_barriers_time=self.sync_group_timeout_between_barriers_time,
-            timeout_between_barriers_action=self.sync_group_timeout_between_barriers_action,
-            content=self.sync_group_wait_content,
+            late_after=self.sync_group_late_after,
+            late_action=self.sync_group_late_action,
+            also_leave=self.sync_group_also_leave,
+            waiting_message=self.sync_group_waiting_message,
         )
 
     def compile_elts(self):
@@ -1730,14 +2546,39 @@ class TrialMaker(Module):
             RegisterTrialMaker(self),
             self._setup_core,
             self._setup_extra,
-            self.introduction,
-            self._trial_loop(),
-            self._wrapup_core,
-            (
-                self._check_performance_logic(type="end")
-                if self.check_performance_at_end
-                else None
+            conditional(
+                lambda participant: not self._left_before_any_trial(participant),
+                join(self.introduction, self._trial_loop()),
             ),
+            conditional(
+                lambda participant: not self._left_before_any_trial(participant),
+                join(
+                    self._wrapup_core,
+                    (
+                        self._check_performance_logic(type="end")
+                        if self.check_performance_at_end
+                        else None
+                    ),
+                ),
+            ),
+        )
+
+    def _left_before_any_trial(self, participant):
+        """Return whether the participant left the trial maker's group before finishing a trial here.
+
+        They skip the rest of the trial maker, including a performance check
+        that would judge them on no trials.
+        """
+        return (
+            self._left_sync_group(participant)
+            and not participant.module_state.n_completed_trials
+        )
+
+    def _left_sync_group(self, participant):
+        """Return whether the trial maker is synchronized and the participant is out of its group."""
+        return (
+            self.sync_group_type is not None
+            and self.sync_group_type not in participant.active_sync_groups
         )
 
     def custom(self, *args, assets=None, nodes=None):
@@ -1768,51 +2609,30 @@ class TrialMaker(Module):
         )
 
     def _init_participant(self):
-        return conditional(
-            "init_participant",
-            # If the participant is in a sync group and the leader has not been initialized,
-            # then we put a GroupBarrier to ensure that the leader can be initialized first.
-            # Otherwise we go ahead and initialize the participant.
-            self._requires_sync_group_initialization_barrier,
-            logic_if_true=GroupBarrier(
-                self.with_namespace("init_participant"),
-                on_release=self._init_participants_in_sync_group,
-                **self._sync_group_barrier_kwargs(),
-            ),
-            logic_if_false=CodeBlock(self.init_participant),
-            time_estimate=0.0 if self.sync_group_type is None else 3.0,
-        )
-
-    def _requires_sync_group_initialization_barrier(self, participant):
-        """Return whether the participant should wait for sync-group initialization."""
-        if self.sync_group_type is None:
-            return False
-        if self.sync_group_type not in participant.active_sync_groups:
-            participant_id = getattr(participant, "id", "<unknown>")
-            raise RuntimeError(
-                f"Trial maker '{self.id}' expected participant {participant_id} "
-                f"to have an active sync group of type '{self.sync_group_type}' "
-                "during initialization."
-            )
-        return not self._leader_is_initialized(participant)
-
-    def _leader_is_initialized(self, participant):
-        group = participant.active_sync_groups[self.sync_group_type]
-        leader = group.leader
-        return self._is_initialized(leader)
+        # A synchronized trial maker initializes its members when its
+        # trial preparation first releases them; see _init_released_members.
+        if self.sync_group_type is not None:
+            return None
+        return CodeBlock(self.init_participant)
 
     def _is_initialized(self, participant):
-        try:
-            state = participant.module_states[self.id][-1]
-        except (KeyError, IndexError):
-            return False
-        return state.trial_maker_initialized
+        return _initialized_in(participant, self.id)
 
-    def _init_participants_in_sync_group(self, group: SyncGroup, experiment):
-        self.init_participant(experiment, group.leader)
-        for participant in group.active_participants:
-            if participant != group.leader and not self._is_initialized(participant):
-                self.init_participant(experiment, participant)
+    def _init_released_members(self, group: SyncGroup, participants, experiment):
+        """Initialize the released members who haven't started the group's current run, leader first.
+
+        If none of the released members has started it, they start the
+        group's next run together. The first member initialized makes the
+        run's choices and the others copy them (see
+        :meth:`init_participant_group`).
+        """
+        new = [p for p in participants if not self._is_initialized(p)]
+        if not new:
+            return
+        if len(new) == len(participants):
+            _edit_group_runs(group, self.id, lambda runs: runs.append({"members": []}))
+        for participant in sorted(new, key=lambda p: p != group.leader):
+            self.init_participant(experiment, participant)
 
     @property
     def _setup_extra(self):
@@ -1947,7 +2767,6 @@ class TrialMaker(Module):
 
     def check_timeout(self):
         self.check_old_trials()
-        WorkerAsyncProcess.check_timeouts()
 
     def selected_recruit_criterion(self, experiment):
         if self.recruit_mode not in self.recruit_criteria:
@@ -1958,11 +2777,11 @@ class TrialMaker(Module):
         return call_function(function, self=self, experiment=experiment)
 
     def null_criterion(self, experiment):
-        logger.info("Recruitment is disabled for this module.")
+        logger.debug("Recruitment is disabled for this module.")
         return False
 
     def n_participants_criterion(self, experiment):
-        logger.info(
+        logger.debug(
             "Target number of participants = %i, completion counted at %s, number of completed participants = %i, number of working participants = %i.",
             self.target_n_participants,
             self.n_participants_completion,
@@ -1989,6 +2808,21 @@ class TrialMaker(Module):
         "n_trials": n_trials_criterion,
     }
 
+    def _n_participants_needed(self) -> Optional[int]:
+        """Return how many more participants this trial maker needs, if certain.
+
+        Participants who are still working don't count. Returns ``None`` when
+        somebody is needed but it isn't certain how many: with a trial target,
+        or when participants count only once they finish this trial maker, a
+        new participant may contribute less than expected.
+        """
+        if self.recruit_mode == "n_trials":
+            return None if self.n_trials_still_required > 0 else 0
+        needed = max(0, self.target_n_participants - self.n_complete_participants)
+        if needed > 0 and self.n_participants_completion != "experiment":
+            return None
+        return needed
+
     give_end_feedback_passed = False
 
     def get_end_feedback_passed_page(self, score):
@@ -2012,8 +2846,8 @@ class TrialMaker(Module):
         score_to_display = "NA" if score is None else f"{(100 * score):.0f}"
 
         return InfoPage(
-            Markup(
-                f"Your performance score was <strong>{score_to_display}&#37;</strong>."
+            Markup("Your performance score was <strong>{}&#37;</strong>.").format(
+                score_to_display
             ),
             time_estimate=5,
         )
@@ -2111,22 +2945,56 @@ class TrialMaker(Module):
         ]
 
     def check_old_trials(self):
+        if self.response_timeout_sec is None:
+            return
         time_threshold = datetime.datetime.now() - datetime.timedelta(
             seconds=self.response_timeout_sec
         )
-        trials_to_fail = (
-            self.trial_class.query.filter_by(complete=False, failed=False)
-            .filter(self.trial_class.creation_time < time_threshold)
-            .order_by(self.trial_class.id)
+        # Trials prepared in advance wait unseen until their turn.
+        started = (
+            self.trial_class.presented_at
+            if self.prepare_trials_in_advance
+            else self.trial_class.creation_time
+        )
+        open_trials = self.trial_class.query.filter_by(
+            complete=False, failed=False
+        ).filter(
+            # Custom prepare_trial code can create trials without a trial maker.
+            or_(
+                self.trial_class.trial_maker_id == self.id,
+                self.trial_class.trial_maker_id.is_(None),
+            )
+        )
+
+        def lock(query):
             # A locked trial belongs to an in-flight request that may complete
             # it; the next check retries it if not.
-            .with_for_update(of=self.trial_class, skip_locked=True)
-            .populate_existing()
-            .all()
+            return (
+                query.order_by(self.trial_class.id)
+                .with_for_update(of=self.trial_class, skip_locked=True)
+                .populate_existing()
+                .all()
+            )
+
+        timed_out = lock(open_trials.filter(started < time_threshold))
+        not_presented = []
+        if self.prepare_trials_in_advance and timed_out:
+            # These participants have stopped, and their trials waiting their
+            # turn would otherwise keep counting towards their nodes.
+            participant_ids = {trial.participant_id for trial in timed_out}
+            not_presented = lock(
+                open_trials.filter(
+                    self.trial_class.presented_at.is_(None),
+                    self.trial_class.participant_id.in_(participant_ids),
+                )
+            )
+        logger.info(
+            "Found %i old trial(s) to fail.", len(timed_out) + len(not_presented)
         )
-        logger.info("Found %i old trial(s) to fail.", len(trials_to_fail))
-        for trial in trials_to_fail:
+        for trial in timed_out:
             trial.fail(reason="response_timeout")
+        for trial in not_presented:
+            trial.fail(reason="not_presented")
 
     def init_participant(self, experiment, participant):
         """
@@ -2148,24 +3016,70 @@ class TrialMaker(Module):
         participant.select_module(self.id)
         participant.module_state.n_completed_trials = 0
         participant.module_state.in_repeat_phase = False
+        self._join_group_run(participant)
         self.init_participant_group(experiment, participant)
         participant.module_state.trial_maker_initialized = True
 
-    def init_participant_group(self, experiment, participant):
-        if participant.module_state.participant_group:
+    def _join_group_run(self, participant):
+        """Record the participant as a member of their group's current run.
+
+        This rereads the group's runs under its row lock, which is held until
+        the transaction ends, so the run whose choices they then copy or make
+        is the one they joined, even if the group's release was starting a
+        new run meanwhile.
+        """
+        group = self._active_sync_group(participant)
+        if group is None:
             return
 
-        sync_group = (
-            participant.active_sync_groups[self.sync_group_type]
-            if self.sync_group_type
-            else None
-        )
-        is_follower = sync_group and participant != sync_group.leader
-        if is_follower:
+        def join(runs):
+            if runs:
+                runs[-1]["members"].append(participant.id)
+
+        _edit_group_runs(group, self.id, join)
+
+    def _active_sync_group(self, participant):
+        """Return the participant's active group of ``sync_group_type``, if any."""
+        if self.sync_group_type is None:
+            return None
+        return participant.active_sync_groups.get(self.sync_group_type)
+
+    def _group_run(self, participant):
+        """Return the participant's group and its current run of this trial maker.
+
+        The run is ``None`` if the participant has no group or their group
+        hasn't started a run.
+        """
+        group = self._active_sync_group(participant)
+        run = None if group is None else _current_group_run(group, self.id)
+        return group, run
+
+    def _update_group_run(self, group, **values):
+        """Store ``values`` in ``group``'s current run of this trial maker."""
+        _edit_group_runs(group, self.id, lambda runs: runs[-1].update(values))
+
+    def init_participant_group(self, experiment, participant):
+        """Set the participant's group for this trial maker.
+
+        In a synchronized trial maker, members copy it from their group's
+        current run, so newcomers and a promoted leader keep the group's;
+        otherwise, or for the run's first member, ``choose_participant_group``
+        chooses it. A group already set on the participant is kept, and
+        recorded as the run's if the run has none yet.
+        """
+        group, run = self._group_run(participant)
+        preset = participant.module_state.participant_group
+        if preset:
+            if run is not None and "participant_group" not in run:
+                self._update_group_run(group, participant_group=preset)
+            return
+
+        if run is not None and "participant_group" in run:
             logger.info(
-                f"participant = {participant.id}, sync_group id = {sync_group.id}"
+                f"participant = {participant.id} copies the participant group "
+                f"of sync_group id = {group.id}"
             )
-            participant_group = sync_group.leader.module_state.participant_group
+            participant_group = run["participant_group"]
         else:
             if self.choose_participant_group is None:
                 participant_group = "default"
@@ -2173,6 +3087,8 @@ class TrialMaker(Module):
                 participant_group = self.choose_participant_group(
                     participant=participant,
                 )
+            if run is not None:
+                self._update_group_run(group, participant_group=participant_group)
         participant.module_state.participant_group = participant_group
 
     def on_complete(self, experiment, participant):
@@ -2191,6 +3107,59 @@ class TrialMaker(Module):
             An instantiation of :class:`psynet.participant.Participant`,
             corresponding to the current participant.
         """
+
+    def show_after_trial(self, experiment, participant, trial):
+        """
+        Return pages to show after ``trial``, such as a break, or ``None``.
+
+        The pages run once the trial is finalized and its feedback shown, and
+        before the next trial is prepared, so they don't affect either trial;
+        recordings made on them belong to the participant. They are skipped
+        after a failed trial. PsyNet can't tell yet whether another trial
+        follows, so check ``trial.position`` to avoid a break after the last
+        trial. Give each page a ``time_estimate``, and set
+        :attr:`time_estimate_after_trials` to the total time the pages are
+        expected to take, so that the duration estimate includes them. Like
+        :meth:`~psynet.trial.main.Trial.show_trial`, the method may take any
+        subset of its parameters.
+
+        Parameters
+        ----------
+
+        experiment
+            An instantiation of :class:`psynet.experiment.Experiment`,
+            corresponding to the current experiment.
+
+        participant
+            An instantiation of :class:`psynet.participant.Participant`,
+            corresponding to the current participant.
+
+        trial
+            The :class:`~psynet.trial.main.Trial` that just finished, or one
+            that hasn't been answered yet (see below).
+
+        Returns
+        -------
+
+        Timeline logic, such as a page or a list of pages, or ``None``.
+        A trial maker that prepares its trials in advance also calls this
+        method for the current and upcoming trials before they are answered,
+        to find where the next trials stop being predictable. It must then
+        not change anything, nor rely on ``trial.answer`` or ``trial.score``,
+        which are still ``None``.
+        """
+        return None
+
+    prepare_trials_in_advance = False
+
+    def _upcoming(self, trial, page, experiment, participant):
+        """Return what is known about the pages of the trials after ``trial``.
+
+        Returns the pages of the trials that the browser can show in advance
+        and the URLs of the next trials' files by media type; each is ``None``
+        if unknown.
+        """
+        return None, None
 
     def finalize_trial(self, answer, trial, experiment, participant):
         """
@@ -2218,6 +3187,54 @@ class TrialMaker(Module):
             corresponding to the current participant.
         """
         participant.module_state.n_completed_trials += 1
+
+    def should_check_performance_after(self, experiment, participant, trial):
+        """
+        Whether to check the participant's performance after ``trial``.
+
+        Only used with ``check_performance_every_trial=True``. Override it to
+        check less often, for example only at the end of each block. With
+        ``prepare_trials_in_advance=True``, the browser can then show the
+        next trial before the server has the answers to the trials that
+        aren't checked. The browser asks before ``trial`` is answered, so
+        decide from what is fixed when the trial is created, such as its
+        ``position``, ``block`` or ``definition``, not from answers or the
+        participant's progress, and don't change anything. Like
+        :meth:`show_after_trial`, the method may take any subset of its
+        parameters.
+
+        Parameters
+        ----------
+
+        experiment
+            An instantiation of :class:`psynet.experiment.Experiment`,
+            corresponding to the current experiment.
+
+        participant
+            An instantiation of :class:`psynet.participant.Participant`,
+            corresponding to the current participant.
+
+        trial
+            The trial that the participant has just finished, or, with
+            ``prepare_trials_in_advance=True``, one that hasn't been answered
+            yet.
+
+        Returns
+        -------
+
+        bool
+            ``True`` by default.
+        """
+        return True
+
+    def _checks_performance_after(self, experiment, participant, trial):
+        """Whether the participant's performance is checked after ``trial``."""
+        return self.check_performance_every_trial and call_function_with_context(
+            self.should_check_performance_after,
+            experiment=experiment,
+            participant=participant,
+            trial=trial,
+        )
 
     def performance_check(self, experiment, participant, participant_trials):
         """
@@ -2298,7 +3315,11 @@ class TrialMaker(Module):
         assert type in ["trial", "end"]
 
         def eval_checks(experiment, participant):
-            participant_trials = self.get_participant_trials(participant)
+            if type == "trial" and not self._checks_performance_after(
+                experiment, participant, participant.current_trial
+            ):
+                return True
+            participant_trials = self._trials_to_check(participant)
             results = self.performance_check(
                 experiment=experiment,
                 participant=participant,
@@ -2316,23 +3337,25 @@ class TrialMaker(Module):
             return results["passed"]
 
         logic = switch(
-            "performance_check",
             function=eval_checks,
             branches={
                 True: [] if type == "trial" else self._get_end_feedback_passed_logic(),
                 False: self.check_fail_logic(),
             },
             fix_time_credit=False,
-            log_chosen_branch=False,
         )
 
         if type == "end" and self.end_performance_check_waits:
+            from ..media_upload import _recording_wait_timeout
 
             def any_trials_awaiting_processing(participant):
                 return (
                     db.session.query(func.count(Trial.id))
                     .filter(
                         Trial.participant_id == participant.id,
+                        # A trial failed by a missing recording keeps its
+                        # pending flags, which would never clear.
+                        ~Trial.failed,
                         Trial.async_post_trial_pending
                         | Trial.asset_deposit_pending
                         # Scores are set on finalization, which can lag behind
@@ -2346,6 +3369,9 @@ class TrialMaker(Module):
                 wait_while(
                     lambda participant: any_trials_awaiting_processing(participant),
                     expected_wait=5,
+                    max_wait_time=lambda participant: _recording_wait_timeout(
+                        participant.id
+                    ),
                     log_message="Waiting for remaining trials that are awaiting further processing.",
                 ),
                 logic,
@@ -2361,6 +3387,10 @@ class TrialMaker(Module):
             .all()
         )
         return [record[0] for record in records]
+
+    def _trials_to_check(self, participant):
+        """The participant's trials that :meth:`performance_check` receives."""
+        return self.get_participant_trials(participant)
 
     def get_participant_trials(self, participant):
         """
@@ -2396,7 +3426,7 @@ class TrialMaker(Module):
             return self._prepare_trial_uncommitted(experiment, participant, leader)
 
     def _prepare_trial_uncommitted(self, experiment, participant, leader):
-        # In synchronous trial makers, we only make sure that the participant is still in the sync group (and not e.g. kicked out) before delivering the next trial.
+        # In synchronous trial makers, we only make sure that the participant is still in the sync group (and was not, e.g., removed from it) before delivering the next trial.
         if (
             self.sync_group_type is not None
             and self.sync_group_type not in participant.active_sync_groups
@@ -2421,6 +3451,17 @@ class TrialMaker(Module):
                 experiment=experiment, participant=participant
             )
 
+        if (
+            trial is not None
+            and self.sync_group_type is not None
+            and trial.sync_group_id is None
+        ):
+            group = participant.active_sync_groups[self.sync_group_type]
+            _record_sync_group(trial, participant, group)
+            if trial.trial_maker_id is None:
+                # A custom prepare_trial may put the trial on a node of no
+                # trial maker; the group's round numbers need the trial maker.
+                trial.trial_maker_id = self.id
         return trial, trial_status
 
     def _prepare_repeat_trial(self, experiment, participant):
@@ -2465,14 +3506,13 @@ class TrialMaker(Module):
             CodeBlock(lambda participant: participant.select_module(self.id)),
             self._wait_for_trial(),
             conditional(
-                "is_trial_available",
-                condition=lambda participant: participant.trial_status != "exit",
+                # A release can end the wait for a trial while the status is "wait".
+                condition=lambda participant: participant.trial_status == "available",
                 logic_if_true=self.trial_class.trial_logic(trial_maker=self),
                 logic_if_false=CodeBlock(
-                    lambda: logger.info("No trial found, skipping")
+                    lambda: logger.debug("No trial found, skipping")
                 ),
                 fix_time_credit=False,
-                log_chosen_branch=False,
             ),
         )
 
@@ -2480,7 +3520,6 @@ class TrialMaker(Module):
         return join(
             self._wait_for_trial(),
             while_loop(
-                self.with_namespace("trial_loop"),
                 condition=lambda participant: participant.trial_status != "exit",
                 logic=join(
                     self.trial_class.trial_logic(trial_maker=self),
@@ -2493,67 +3532,131 @@ class TrialMaker(Module):
                 ),
                 expected_repetitions=self.expected_trials_per_participant,
                 fix_time_credit=False,
+                label=self.with_namespace("trial_loop"),
             ),
+            # The show_after_trial pages don't move the progress bar, as
+            # PsyNet can't tell how often they appear.
+            with_fixed_progress([], self.time_estimate_after_trials),
         )
 
     def _wait_for_trial(self):
+        from ..media_upload import _has_outstanding_recordings
+
         def try_to_prepare_trial():
             if not self.sync_group_type:
                 return CodeBlock(self._try_to_prepare_trial_solo)
-            return conditional(
-                "prepare_trial",
-                lambda participant: (
-                    self.sync_group_type in participant.active_sync_groups
-                ),
-                join(
-                    GroupBarrier(
-                        id_=self.with_namespace("prepare_trial"),
-                        on_release=self._try_to_prepare_trial_group,
-                        fix_time_credit=False,  # we're already within a while loop with fixed time credit
-                        **self._sync_group_barrier_kwargs(),
-                    )
-                ),
-                CodeBlock(self._try_to_prepare_trial_solo),
+            return join(
+                _PrepareTrialBarrier(self),
+                # For members who left the group, including those released
+                # by a max-wait time-out, which skips on_release.
+                CodeBlock(self._exit_if_left_group),
             )
 
         return join(
             try_to_prepare_trial(),
             while_loop(
-                "Waiting for trial",
                 lambda participant: participant.trial_status == "wait",
                 logic=join(
-                    try_to_prepare_trial(),
-                    # This remains an explicit page-based wait because each
-                    # iteration must rerun the preparation timeline logic.
+                    # Keep an explicit page wait so each iteration reruns
+                    # the preparation timeline logic.
                     WaitPage(wait_time=2.0),
+                    # Refresh availability before the loop checks its timeout
+                    # when the participant returns from this wait page.
+                    try_to_prepare_trial(),
                 ),
                 expected_repetitions=0,
                 max_loop_time=self.max_time_waiting_for_trial,
+                # The next trial may depend on the participant's last answer.
+                extend_while=lambda participant: _has_outstanding_recordings(
+                    participant.id
+                ),
                 fix_time_credit=False,
+                label="Waiting for trial",
             ),
         )
+
+    def _exit_if_left_group(self, experiment, participant):
+        """End the trial loop for a participant who is no longer in the group."""
+        if self._left_sync_group(participant):
+            participant.current_trial = None
+            participant.trial_status = "exit"
 
     def _try_to_prepare_trial_solo(self, experiment, participant):
         trial, trial_status = self._prepare_trial(experiment, participant)
         participant.current_trial = trial
         participant.trial_status = trial_status
 
-    def _try_to_prepare_trial_group(self, group: SyncGroup):
+    def _try_to_prepare_trial_group(self, group: SyncGroup, participants):
+        """Initialize the released members who are new to the group's run, then prepare the group's trials."""
         from ..experiment import get_experiment
 
         experiment = get_experiment()
+        self._init_released_members(group, participants, experiment)
+        self._close_group_rounds(group)
 
-        leader = group.leader
-
+        leader, followers = group.leader, group.active_followers
         leader.current_trial, leader.trial_status = self._prepare_trial(
-            experiment=experiment, participant=group.leader
+            experiment=experiment, participant=leader
         )
-        for follower in group.active_followers:
+        for follower in followers:
             follower.current_trial, follower.trial_status = self._prepare_trial(
-                experiment=experiment,
-                participant=follower,
-                leader=group.leader,
+                experiment=experiment, participant=follower, leader=leader
             )
+        self._start_group_round(group, [leader, *followers])
+
+    def _close_group_rounds(self, group: SyncGroup):
+        """Close the group's rounds of this trial maker that no barrier in the trial closed.
+
+        Members still in the group whose trial in the round is complete
+        stayed to the end of it.
+        """
+        member_ids = {p.id for p in group.active_participants}
+        open_rounds = SyncGroupRound.query.filter_by(
+            sync_group_id=group.id,
+            trial_maker_id=self.id,
+            closed_at=None,
+            dissolved_at=None,
+        )
+        for group_round in open_rounds:
+            group_round._close(
+                [
+                    t
+                    for t in group_round.trials
+                    if t.participant_id in member_ids
+                    and t.complete
+                    and t.sync_group_outcome is None
+                ]
+            )
+
+    def _start_group_round(self, group: SyncGroup, members):
+        """Put the trials just prepared for ``group`` in its next round of this trial maker.
+
+        Rounds are numbered from 0 per group and trial maker, continuing
+        across runs of the trial maker, for example in a loop around it.
+        """
+        trials = [
+            member.current_trial
+            for member in members
+            if member.current_trial is not None
+            and member.current_trial.group_round is None
+        ]
+        if not trials:
+            return
+        latest = (
+            db.session.query(func.max(SyncGroupRound.number))
+            .filter_by(sync_group_id=group.id, trial_maker_id=self.id)
+            .scalar()
+        )
+        group_round = SyncGroupRound(
+            sync_group_id=group.id,
+            module_id=self.id,
+            trial_maker_id=self.id,
+            number=0 if latest is None else latest + 1,
+        )
+        db.session.add(group_round)
+        for trial in trials:
+            trial.group_round = group_round
+            trial.sync_group_round = group_round.number
 
     max_time_waiting_for_trial = 60
 
@@ -2617,9 +3720,9 @@ class NetworkTrialMaker(TrialMaker):
     or to postprocess trials submitted to a given node.
     There is some sophisticated logic to make sure that a
     participant is not assigned to a :class:`~dallinger.models.Node` object
-    if that object is still waiting for an asynchronous process,
+    if that object is still waiting for an async job,
     and likewise a trial won't contribute to a growing network if
-    it is still pending the outcome of an asynchronous process.
+    it is still pending the outcome of an async job.
 
     Experiment authors should use the public hooks on concrete classes such as
     :class:`~psynet.trial.static.StaticTrialMaker` and
@@ -2647,7 +3750,8 @@ class NetworkTrialMaker(TrialMaker):
 
     check_performance_every_trial
         If ``True``, the participant's performance
-        is evaluated after each trial.
+        is evaluated after each trial, or after the trials chosen by
+        :meth:`~psynet.trial.main.TrialMaker.should_check_performance_after`.
 
     fail_trials_on_premature_exit
         See :class:`~psynet.trial.main.TrialMaker`.
@@ -2692,37 +3796,55 @@ class NetworkTrialMaker(TrialMaker):
 
     wait_for_networks
         If ``True``, then the participant will be made to wait if there are
-        still more networks to participate in, but these networks are pending asynchronous processes.
+        still more networks to participate in, but these networks are pending async jobs.
 
     sync_group_type
         Optional SyncGroup type to use for synchronizing participant allocation to nodes.
         When this is set, then the ordinary node allocation logic will only apply to the 'leader'
         of each SyncGroup. The other members of this SyncGroup will follow that leader around,
         so that in every given trial the SyncGroup works on the same node together.
+        The other ``sync_group_*`` options raise an error without it.
 
     sync_group_max_wait_time
-        The maximum time that the participant will be allowed to wait for the SyncGroup to be ready.
-        If this time is exceeded, the participant is either failed or kicked (see ``sync_group_max_wait_action``).
-        Defaults to 45.0 seconds.
+        Acts on members waiting for their group at the trial maker's own barriers: the longest
+        each may wait, in seconds, counted from their arrival, before
+        ``sync_group_max_wait_action`` is applied to them. Defaults to 45 seconds, or to no limit
+        with ``sync_group_late_after``, which then moves slow members on; passing a number or a
+        function together with ``sync_group_late_after`` raises an error, for the reason given
+        under ``max_wait_time`` in :class:`~psynet.sync.GroupBarrier`. ``None`` means no limit.
 
     sync_group_max_wait_action
-        When ``sync_group_max_wait_time`` is exceeded: ``"fail"`` fails the participant and sends them to the end
-        of the experiment; ``"kick"`` removes them from the group and lets them continue. Defaults to ``"fail"``.
+        What happens to a member who waits longer than ``sync_group_max_wait_time``: ``"fail"``
+        (default) fails them and sends them to the end of the experiment; ``"leave_group"`` removes them
+        from the group, and they get no more trials from this trial maker, or skip the rest of it if
+        they haven't finished a trial (see :ref:`sync-leaving-a-group`).
 
-    sync_group_timeout_between_barriers_time
-        Optional timeout in seconds (since the group's last barrier pass) after which a participant
-        is considered too slow. When ``None`` (default), no between-barrier timeout is applied.
+    sync_group_late_after
+        Acts on members who haven't reached the trial maker's barrier yet: the longest each may
+        take to reach it, in seconds, counted from the group's previous barrier pass or from when
+        the group admitted them, whichever is later, before ``sync_group_late_action`` is applied
+        to them. ``None`` (default) never treats anyone as late. See ``late_after`` in
+        :class:`~psynet.sync.GroupBarrier`.
 
-    sync_group_timeout_between_barriers_action
-        When ``sync_group_timeout_between_barriers_time`` is set: ``"kick"`` removes the participant from the group so
-        the rest can proceed, or ``"fail"`` fails the participant. Defaults to ``"fail"``.
+    sync_group_late_action
+        What happens to a member who is later than ``sync_group_late_after``, which requires it:
+        ``"fail"`` fails them; ``"leave_group"`` removes them from the group, so the rest can go on
+        without them (see :ref:`sync-leaving-a-group`). See ``late_action`` in
+        :class:`~psynet.sync.GroupBarrier`.
 
-    sync_group_wait_content
-        Message shown by the trial maker's own sync-group waits (initialization and
-        trial preparation). If omitted, participants see "Waiting for other
-        participants…". Author-defined :class:`~psynet.sync.Grouper` and
-        :class:`~psynet.sync.GroupBarrier` waits still use their own ``content``;
-        pass the same string on those constructs if they should match.
+    sync_group_also_leave
+        With ``sync_group_late_action="leave_group"``, the other group types a late member also
+        leaves, for example ``["cohort"]``. See ``also_leave`` in :class:`~psynet.sync.GroupBarrier`.
+
+    sync_group_waiting_message
+        Message on the waiting indicator at the trial maker's own sync-group wait
+        (trial preparation). If omitted, participants see "Waiting for other
+        participants…". :class:`~psynet.sync.Grouper` and :class:`~psynet.sync.GroupBarrier`
+        elements use their own ``waiting_message``; pass the same text to them if the messages
+        should match.
+
+    sync_group_newcomer_max_wait
+        See :class:`~psynet.trial.main.TrialMaker`.
 
     Attributes
     ----------
@@ -2731,8 +3853,9 @@ class NetworkTrialMaker(TrialMaker):
         How often to check for trials that have timed out, in seconds (default = 30).
         Users are invited to override this.
 
-    response_timeout_sec : float
-        How long until a trial's response times out, in seconds (default = 60)
+    response_timeout_sec : float or None
+        How long until a trial's response times out, in seconds (default = 300),
+        or ``None`` for no limit
         (i.e. how long PsyNet will wait for the participant's response to a trial).
         This is a lower bound on the actual timeout
         time, which depends on when the timeout daemon next runs,
@@ -2740,7 +3863,9 @@ class NetworkTrialMaker(TrialMaker):
         Users are invited to override this.
 
     async_timeout_sec : float
-        How long until an async process times out, in seconds (default = 300).
+        How long an async job may run before it times out, in seconds
+        (default = 300), counted from when the job starts running, not
+        from when it is queued.
         This is a lower bound on the actual timeout
         time, which depends on when the timeout daemon next runs,
         which in turn depends on :attr:`~psynet.trial.main.TrialMaker.check_timeout_interval_sec`.
@@ -2758,7 +3883,7 @@ class NetworkTrialMaker(TrialMaker):
 
     end_performance_check_waits : bool
         If ``True`` (default), then the final performance check waits until all trials no
-        longer have any pending asynchronous processes, and until trials that are ready
+        longer have any pending async jobs, and until trials that are ready
         to finalize have been finalized (so their scores are set).
 
     performance_threshold : float (default = -1.0)
@@ -2789,11 +3914,13 @@ class NetworkTrialMaker(TrialMaker):
         fail_trials_on_premature_exit: bool = False,
         assets=None,
         sync_group_type: Optional[str] = None,
-        sync_group_max_wait_time: float = 45.0,
-        sync_group_max_wait_action: Literal["fail", "kick"] = "fail",
-        sync_group_timeout_between_barriers_time: Optional[float] = None,
-        sync_group_timeout_between_barriers_action: Literal["kick", "fail"] = "fail",
-        sync_group_wait_content=None,
+        sync_group_max_wait_time: Optional[Union[float, Callable]] = NoArgumentProvided,
+        sync_group_max_wait_action: Literal["fail", "leave_group"] = "fail",
+        sync_group_late_after: Optional[float] = None,
+        sync_group_late_action: Optional[LateAction] = None,
+        sync_group_also_leave: Optional[Sequence[str]] = None,
+        sync_group_waiting_message=None,
+        sync_group_newcomer_max_wait: Optional[float] = None,
         n_participants_completion: Literal["experiment", "trial_maker"] = "experiment",
     ):
         performance_check_is_enabled = (
@@ -2834,11 +3961,15 @@ class NetworkTrialMaker(TrialMaker):
             sync_group_type=sync_group_type,
             sync_group_max_wait_time=sync_group_max_wait_time,
             sync_group_max_wait_action=sync_group_max_wait_action,
-            sync_group_timeout_between_barriers_time=sync_group_timeout_between_barriers_time,
-            sync_group_timeout_between_barriers_action=sync_group_timeout_between_barriers_action,
-            sync_group_wait_content=sync_group_wait_content,
+            sync_group_late_after=sync_group_late_after,
+            sync_group_late_action=sync_group_late_action,
+            sync_group_also_leave=sync_group_also_leave,
+            sync_group_waiting_message=sync_group_waiting_message,
+            sync_group_newcomer_max_wait=sync_group_newcomer_max_wait,
             n_participants_completion=n_participants_completion,
         )
+        if network_class is not None:
+            network_class._check_async_post_grow_network_cpu_heavy()
         self.network_class = network_class
         self.wait_for_networks = wait_for_networks
 
@@ -2902,14 +4033,7 @@ class NetworkTrialMaker(TrialMaker):
                     f"{method_name} is deprecated: {self.__class__.__name__} still "
                     f"overrides it. {instruction}"
                 )
-                if sys.version_info >= (3, 12):
-                    warnings.warn(
-                        message,
-                        DeprecationWarning,
-                        skip_file_prefixes=psynet_source_prefixes(),
-                    )
-                else:
-                    warnings.warn(message, DeprecationWarning, stacklevel=2)
+                warn_from_caller(message, DeprecationWarning)
 
     def _selection_hook_overrides(self):
         """Return obsolete or wrong-paradigm hooks and their replacements."""
@@ -2921,7 +4045,7 @@ class NetworkTrialMaker(TrialMaker):
 
     @log_time_taken
     def prepare_trial(self, experiment, participant: Participant):
-        logger.info("Preparing trial for participant %i.", participant.id)
+        logger.debug("Preparing trial for participant %i.", participant.id)
 
         full_node_ids = set()
         while True:
@@ -2931,7 +4055,7 @@ class NetworkTrialMaker(TrialMaker):
                     raise ValueError(
                         "_select_trial_node must return Selection, 'wait', or 'exit'"
                     )
-                logger.info("Outcome of trial selection: %s", selection)
+                logger.debug("Outcome of trial selection: %s", selection)
                 return None, selection
             if not isinstance(selection, Selection):
                 raise TypeError(
@@ -2946,13 +4070,13 @@ class NetworkTrialMaker(TrialMaker):
                     "nodes without remaining trial capacity."
                 )
             full_node_ids.add(selection.value.id)
-            logger.info(
+            logger.debug(
                 "Node %i filled up during selection; selecting again.",
                 selection.value.id,
             )
 
         node = selection.value
-        logger.info(
+        logger.debug(
             "Selected node %i from network %i to give to participant %i.",
             node.id,
             node.network_id,
@@ -3171,12 +4295,16 @@ class NetworkTrialMaker(TrialMaker):
             self.queue_async_post_grow_network(network)
 
     def queue_async_post_grow_network(self, network):
-        WorkerAsyncProcess(
+        network._check_async_post_grow_network_cpu_heavy()
+        WorkerAsyncJob(
             network.call_async_post_grow_network,
             label="post_grow_network",
             timeout=self.async_timeout_sec,
             network=network,
-        )
+            # Participants may wait for the network's next node.
+            priority="high",
+            cpu_heavy=network.async_post_grow_network_cpu_heavy,
+        ).enqueue()
 
     @property
     def network_query(self):
@@ -3360,6 +4488,13 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
     run_async_post_grow_network : bool
         Set this to ``True`` if you want the :meth:`~psynet.trial.main.TrialNetwork.async_post_grow_network`
         method to run after the network is grown.
+
+    async_post_grow_network_cpu_heavy : bool or None
+        Whether :meth:`~psynet.trial.main.TrialNetwork.async_post_grow_network`
+        computes for long; see the ``cpu_heavy`` parameter of
+        :class:`~psynet.async_job.WorkerAsyncJob`. A network class that
+        defines ``async_post_grow_network`` must set it to ``True`` or
+        ``False``, or creating its trial maker fails.
     """
 
     def __repr__(self):
@@ -3441,7 +4576,8 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
             "The .trials attribute has been removed, please use .all_trials, .alive_trials, or .failed_trials instead."
         )
 
-    async_processes = relationship("AsyncProcess")
+    async_jobs = relationship("AsyncJob")
+    async_processes = _deprecated_async_processes
 
     asset_links = relationship(
         "AssetNetwork",
@@ -3516,6 +4652,17 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
         self.async_post_grow_network_failed = False
 
     run_async_post_grow_network = None
+    async_post_grow_network_cpu_heavy = None
+
+    @classmethod
+    def _check_async_post_grow_network_cpu_heavy(cls):
+        """Raise ``TypeError`` if this class defines ``async_post_grow_network`` without :attr:`async_post_grow_network_cpu_heavy`."""
+        _check_hook_cpu_heavy(
+            cls,
+            TrialNetwork,
+            "async_post_grow_network",
+            "run_async_post_grow_network",
+        )
 
     def async_post_grow_network(self):
         """
@@ -3538,6 +4685,7 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
     module_id = Column(String, index=True)
     module_state_id = Column(Integer, ForeignKey("module_state.id"), index=True)
     is_global = Column(Integer, ForeignKey("experiment.id"), index=True)
+    definition = Column(PythonObject, default=lambda: {})
 
     on_deploy_complete = Column(Boolean, default=False, index=True)
 
@@ -3565,7 +4713,8 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
         )
 
     module_state = relationship("ModuleState")
-    async_processes = relationship("AsyncProcess")
+    async_jobs = relationship("AsyncJob")
+    async_processes = _deprecated_async_processes
 
     asset_links = relationship(
         "AssetNode",
@@ -3681,12 +4830,16 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
         self.on_deploy_complete = True
 
     def queue_async_on_deploy(self):
-        WorkerAsyncProcess(
+        self._check_async_on_deploy_cpu_heavy()
+        WorkerAsyncJob(
             function=self.call_async_on_deploy,
             node=self,
             timeout=self.trial_maker.async_timeout_sec,
             unique=True,
-        )
+            # Participants may wait for this node to be deployed.
+            priority="high",
+            cpu_heavy=self.async_on_deploy_cpu_heavy,
+        ).enqueue()
         self.async_on_deploy_requested = True
 
     def call_async_on_deploy(self):
@@ -3697,6 +4850,18 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
             db.session.commit()
             raise
         self.async_on_deploy_complete = True
+
+    #: Whether :meth:`async_on_deploy` computes for long, such as when it
+    #: synthesizes media; see the ``cpu_heavy`` parameter of
+    #: :class:`~psynet.async_job.WorkerAsyncJob`. A node class that defines
+    #: ``async_on_deploy`` must set it to ``True`` or ``False``, or creating
+    #: its trial maker fails.
+    async_on_deploy_cpu_heavy = None
+
+    @classmethod
+    def _check_async_on_deploy_cpu_heavy(cls):
+        """Raise ``TypeError`` if this class defines ``async_on_deploy`` without :attr:`async_on_deploy_cpu_heavy`."""
+        _check_hook_cpu_heavy(cls, TrialNode, "async_on_deploy")
 
     def async_on_deploy(self):
         """
@@ -3739,7 +4904,54 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
         self.set_network(network)
 
 
+def _lock_until_commit(key):
+    """Wait for, then hold until the transaction ends, a PostgreSQL advisory lock on ``key``."""
+    _execute_advisory_xact_lock(db.session, key, wait=True)
+
+
+def _record_sync_group(trial, participant, group, group_round=None):
+    """Save ``group``, the participant's role in it and, if given, the group's round on ``trial``."""
+    trial.sync_group_id = group.id
+    if group_round is not None:
+        trial.group_round = group_round
+        trial.sync_group_round = group_round.number
+    link = ParticipantLinkSyncGroup.query.filter_by(
+        participant_id=participant.id, sync_group_id=group.id, active=True
+    ).one_or_none()
+    trial.sync_group_role = None if link is None else link.role
+
+
+def _group_barriers(logic):
+    """Yield the :class:`~psynet.sync.GroupBarrier` objects in timeline logic, possibly in nested lists.
+
+    Barriers already resolved into timeline elements, for example by ``join``
+    or ``conditional``, are found through the elements' ``barrier`` link.
+    Barriers built later, inside a nested ``PageMaker``, are not visible.
+    """
+    if isinstance(logic, (list, tuple)):
+        for item in logic:
+            yield from _group_barriers(item)
+        return
+    if not isinstance(logic, GroupBarrier):
+        links = getattr(logic, "links", None) or {}
+        logic = links.get("barrier")
+    if isinstance(logic, GroupBarrier):
+        yield logic
+
+
+def _cued_trial_position(participant):
+    """Return how many trials ``participant`` already has in their current module."""
+    module_state = participant.module_state
+    if module_state is None:
+        return None
+    return Trial.query.filter(
+        Trial.participant_id == participant.id, Trial.module_state == module_state
+    ).count()
+
+
 class GenericTrialNetwork(TrialNetwork):
+    """The network holding a module's nodes for trials made by :meth:`Trial.cue`."""
+
     trials_per_node = None
 
     def __init__(self, module_id, experiment):
@@ -3752,8 +4964,30 @@ class GenericTrialNetwork(TrialNetwork):
     def grow(self, experiment):
         pass
 
+    @classmethod
+    def for_module(cls, module_id, experiment):
+        """Return the module's network, creating it if needed."""
+
+        def find():
+            return (
+                cls.query.filter_by(module_id=module_id, trial_maker_id=None)
+                .order_by(cls.id)
+                .first()
+            )
+
+        network = find()
+        if network is None:
+            _lock_until_commit(f"generic_trial_network:{module_id}")
+            network = find()
+        if network is None:
+            network = cls(module_id, experiment)
+            db.session.add(network)
+        return network
+
 
 class GenericTrialNode(TrialNode):
+    """A node for trials made by :meth:`Trial.cue`, which have no trial maker."""
+
     def __init__(self, module_id, experiment):
         super().__init__(
             network=self.get_default_network(module_id, experiment),
@@ -3761,6 +4995,108 @@ class GenericTrialNode(TrialNode):
         )
 
     def get_default_network(self, module_id, experiment):
-        network = GenericTrialNetwork(module_id, experiment)
-        db.session.add(network)
-        return network
+        """Return the module's network for cued trials, creating it if needed."""
+        return GenericTrialNetwork.for_module(module_id, experiment)
+
+
+def _cued_round(group, round_number, participant, make_definition, trial_class):
+    """Return the :class:`~psynet.sync.SyncGroupRound` that ``participant``'s cued trial joins, creating it if needed.
+
+    Without ``round_number``, this is the group's newest round in the module
+    while it is open and the participant has no trial in it. A round is
+    open until a :class:`~psynet.sync.GroupBarrier` in the round's trials
+    (in ``show_trial``) releases the group, which sets its ``closed_at``;
+    :meth:`Trial._show_trial` requires such a barrier. Otherwise the group
+    moves on to a new round, counted from 0, which the others then join.
+    With ``round_number``, it is the group's round with that number (see
+    :func:`_check_named_round` for the errors). Naming a round when the
+    participant has run this module before raises a ``RuntimeError``,
+    because the group's rounds for the module would be reused.
+    ``trial_class`` is the class of the cued trial. A new round's definition
+    is ``make_definition(round_number)``, called only by the request that
+    creates the round.
+
+    The group's members cue their trials in parallel requests; the round's
+    unique index makes them share one round (see
+    :meth:`~psynet.sync.SyncGroupRound._find_or_create`). Releases need no
+    lock either: a barrier waits for every admitted member, so none of them
+    can still be about to cue the round it closes.
+    """
+    module_id = participant.module_id
+    rounds = SyncGroupRound.query.filter_by(
+        module_id=module_id, sync_group_id=group.id, trial_maker_id=None
+    )
+    if round_number is None:
+        newest = (
+            rounds.order_by(SyncGroupRound.number.desc()).populate_existing().first()
+        )
+        if newest is None:
+            round_number = 0
+        elif newest.closed_at is None and not _has_trial_in(newest, participant):
+            return newest
+        else:
+            round_number = newest.number + 1
+    elif len(participant.module_states.get(module_id, [])) > 1:
+        raise RuntimeError(
+            f"Participant {participant.id} cued round {round_number} of "
+            f"'{group.group_type}' group {group.id} in module "
+            f"'{module_id}' again: the participant has run this module "
+            "before. A module whose cues pass round= can run only once "
+            "per participant; give each run of it its own module id."
+        )
+    group_round, created = SyncGroupRound._find_or_create(
+        group.id, module_id, round_number
+    )
+    if created:
+        group_round.definition = make_definition(round_number)
+    else:
+        _check_named_round(group_round, group, participant, trial_class)
+    return group_round
+
+
+def _has_trial_in(group_round, participant, trial_class=None):
+    """Return whether ``participant`` has a trial (of ``trial_class``, if given) in ``group_round``."""
+    query = (trial_class or Trial).query.filter_by(
+        sync_group_round_id=group_round.id, participant_id=participant.id
+    )
+    return query.first() is not None
+
+
+def _check_named_round(group_round, group, participant, trial_class):
+    """Check that ``participant`` may cue ``group_round``, an existing round of ``group``.
+
+    Raises a ``RuntimeError`` if they already have a trial of
+    ``trial_class`` in it, or one in a round of the group in the module that
+    started after it, or if a barrier closed the round before they had any
+    trial in it.
+    """
+    later = Trial.query.join(
+        SyncGroupRound, Trial.sync_group_round_id == SyncGroupRound.id
+    ).filter(
+        Trial.participant_id == participant.id,
+        SyncGroupRound.module_id == group_round.module_id,
+        SyncGroupRound.sync_group_id == group.id,
+        SyncGroupRound.trial_maker_id.is_(None),
+        SyncGroupRound.id > group_round.id,
+    )
+    if later.first() is not None or _has_trial_in(
+        group_round, participant, trial_class
+    ):
+        raise RuntimeError(
+            f"Participant {participant.id} cued {trial_class.__name__} for "
+            f"round {group_round.number} of '{group.group_type}' group "
+            f"{group.id} again in module '{group_round.module_id}', after it or a "
+            "later round. A round takes one trial of each class, and "
+            "can't be cued after a round played after it."
+        )
+    if group_round.closed_at is not None and not _has_trial_in(
+        group_round, participant
+    ):
+        raise RuntimeError(
+            f"Participant {participant.id} cued round {group_round.number} "
+            f"of '{group.group_type}' group {group.id} in module "
+            f"'{group_round.module_id}', which the group already finished without "
+            "them. Newcomers should join at an admission point before the "
+            "round, such as GroupBarrier(admission_point=True) with a "
+            "grouper using use_admission_points=True."
+        )

@@ -19,38 +19,63 @@ Skills elsewhere under `.cursor/skills/` belong to the experiment.
 
 Follow the `install` page (see "Documentation" below). In short: use a
 virtual environment at `.venv/` (ask the user before creating one with
-`uv venv --python 3.13`, which downloads Python if it is missing), then run
+`uv venv --python 3.14`, which downloads Python if it is missing), then run
 `uv pip install psynet` and `psynet setup`, which installs the experiment
 dependencies. Start PostgreSQL and Redis with `psynet services ensure`.
 Without Docker (for example on some cloud agents), install both natively and
-create a `dallinger` PostgreSQL user and database with password `dallinger`.
+create a `dallinger` PostgreSQL user (with permission to create databases,
+which `psynet test local` needs) and database with password `dallinger`.
 
 In Cursor, disable sandboxing when running PsyNet commands by setting
 `required_permissions: ["all"]`.
 
 ## Running experiments locally
 
-By default, local experiments share port 5000, the PostgreSQL database, Redis
-and Dallinger's development folder, and starting one stops the other's worker
-processes. Before `psynet debug local` or `psynet test local`, check that
-nothing is listening on port 5000 (`lsof -nP -iTCP:5000 -sTCP:LISTEN`). If
+`psynet test local` runs in its own database, Redis and port, so it
+can run while another experiment is being served or tested. It refuses to run
+in a directory that `psynet debug` is serving, and `psynet debug local`
+refuses a directory that tests are using, because both create and remove
+generated files there; test from a copy (such as a git worktree) instead.
+`psynet debug local` sessions, however, share port 5000, the PostgreSQL database, Redis and
+Dallinger's development folder, so only one can run at a time; a second
+refuses to start while another uses the same port or database. Before
+`psynet debug local`, check that nothing is listening on
+port 5000 (`lsof -nP -iTCP:5000 -sTCP:LISTEN`). If
 another experiment is running, don't stop it yourself: either ask the user to
-stop it, or run yours alongside it with its own database, Redis server and
-port, as described in "Run several experiments at once" in
-`code/project/running_and_debugging`.
-`psynet deploy` also clears the local database and Redis, so don't run it
-while a local experiment is running.
+stop it, or run yours alongside it with
+`psynet debug local --isolated --no-browsers`, which uses a free port and a
+temporary database and Redis that are removed when it stops (see "Run
+several experiments at once" in `code/project/running_and_debugging`).
+Remote launches (`psynet deploy ssh`, `psynet debug ssh` and
+`psynet performance-test ssh`)
+prepare in a scratch database and Redis of their own, so they leave a running
+experiment alone, but they don't run at the same time as a local server or
+test session in the same directory. `psynet test local` and
+`psynet performance-test local` get their own database, Redis server and port,
+so they leave a running experiment alone, unless it serves the same directory,
+where they refuse to run. Several `psynet test local` runs can go at once,
+even from different agents: runs in the same directory wait for each other
+automatically, so don't add a lock of your own or wait for other tests.
+
+In `experiment.py`, put the constants first, then a `get_timeline()`
+function that returns the `Timeline`, then the helpers it uses, and the
+`Experiment` class last with `timeline = get_timeline()`, so that readers see
+the structure before the details (see `code/writing_a_timeline`).
 
 From `experiment.py`, import sibling modules with `from . import my_module`.
 Validate code with `psynet test local`, not `python experiment.py`. For
 running, debugging and inspecting the database, read
-`code/project/running_and_debugging`. After `psynet debug local`, the log
-prints an ad page URL such as
-`http://127.0.0.1:5000/ad?generate_tokens=true&recruiter=hotair`; offer to
-walk through the experiment in the browser. When you start the server from a
-non-interactive background shell, keep stdin open
-(`tail -f /dev/null | psynet debug local`); otherwise it can stop without a
-log line.
+`code/project/running_and_debugging`. Start the server with
+`psynet debug local --no-browsers`, including when you add `--isolated` or
+`--docker`, and tell subagents to do the same; otherwise each server opens
+browser windows on the user's screen. The log prints an ad page URL such as
+`http://127.0.0.1:5000/ad?generate_tokens=true&recruiter=hotair`; offer it to
+the user to walk through the experiment, and look at pages yourself with
+headless Playwright (see `playwright-testing/SKILL.md`); a
+`POST /load-participant 403` in the console when a participant enters is
+expected. From a non-interactive background shell, keep stdin open
+(`tail -f /dev/null | psynet debug local --no-browsers`); otherwise the server
+can stop without a log line.
 
 The `demos/index` page describes each PsyNet demo. `psynet docs demos` prints
 the folder holding their code for the installed version (without media).

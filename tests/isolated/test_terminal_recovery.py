@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlencode
 
 import pytest
 from dallinger import db
@@ -76,6 +77,8 @@ def test_fatal_response_prepares_recovery_in_the_same_request(db_session):
 
     event = MagicMock()
     event.is_timeline_hold = False
+    event._time_limit_seconds_to_wait.return_value = None
+    event.check_ready_for_response.return_value = None
     event.process_response.side_effect = ValueError("boom")
     experiment = get_experiment()
 
@@ -84,11 +87,12 @@ def test_fatal_response_prepares_recovery_in_the_same_request(db_session):
             experiment,
             "_participant_request_query",
             return_value=SimpleNamespace(
+                session=SimpleNamespace(execute=lambda statement: None),
                 with_for_update=lambda **kwargs: SimpleNamespace(
                     populate_existing=lambda: SimpleNamespace(
                         get=lambda _id: participant
                     )
-                )
+                ),
             ),
         ),
         patch.object(experiment.timeline, "get_current_elt", return_value=event),
@@ -223,11 +227,12 @@ def test_skipped_recovery_rejects_a_later_timeline_response(db_session):
             experiment,
             "_participant_request_query",
             return_value=SimpleNamespace(
+                session=SimpleNamespace(execute=lambda statement: None),
                 with_for_update=lambda **kwargs: SimpleNamespace(
                     populate_existing=lambda: SimpleNamespace(
                         get=lambda _id: participant
                     )
-                )
+                ),
             ),
         ),
         patch.object(experiment.timeline, "get_current_elt", return_value=event),
@@ -552,7 +557,10 @@ def test_complete_timeline_visit_backstops_worker_complete(db_session):
         response = Experiment._route_timeline(experiment, participant, mode=None)
 
     assert response.status_code in (301, 302)
-    assert f"/recruiter-exit?participant_id={participant_id}" in response.location
+    assert response.location.endswith(
+        "/recruiter-exit?"
+        + urlencode({"participant_id": participant_id, "unique_id": unique_id})
+    )
 
     db.session.commit()
     db.session.remove()
@@ -584,7 +592,10 @@ def test_complete_timeline_visit_survives_worker_complete_closing_the_session(
         response = Experiment._route_timeline(experiment, participant, mode=None)
 
     assert response.status_code in (301, 302)
-    assert f"/recruiter-exit?participant_id={participant_id}" in response.location
+    assert response.location.endswith(
+        "/recruiter-exit?"
+        + urlencode({"participant_id": participant_id, "unique_id": unique_id})
+    )
 
 
 def test_ensure_worker_complete_is_idempotent(db_session):

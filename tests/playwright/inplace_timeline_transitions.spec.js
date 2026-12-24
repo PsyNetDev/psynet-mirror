@@ -363,8 +363,14 @@ test("in-place timeline transitions manage stylesheets that target shell element
 
 test("in-place media cleanup ignores late audio loads from previous pages", { tag: "@inplace-only" }, async ({
   page,
-  context
+  context,
+  browserName
 }) => {
+  test.skip(
+    browserName === "firefox",
+    "Found with Dallinger#10095: on Firefox, the late audio load the " +
+      "test starts after cleanup never settles, so the test hangs."
+  );
   const absDir = path.resolve(
     "tests/playwright/experiments/deferred_page_scripts"
   );
@@ -517,13 +523,13 @@ test("in-place timeline transitions ignore duplicate nextPage while response is 
       .poll(
         () =>
           experimentPage.evaluate(() => ({
-            nextPagePending: window.psynet.nextPagePending,
+            submitting: window.psynet.pageState.submitting,
             pageReady: window.psynet.pageReady
           })),
         { timeout: 10000 }
       )
       .toEqual({
-        nextPagePending: true,
+        submitting: true,
         pageReady: true
       });
 
@@ -574,7 +580,7 @@ test("in-place timeline transition failures show refresh prompt and keep control
       .poll(
         () =>
           experimentPage.evaluate(() => ({
-            nextPagePending: window.psynet.nextPagePending,
+            submitting: window.psynet.pageState.submitting,
             transitionBusy: document.body.classList.contains(
               "timeline-transition-pending"
             ),
@@ -585,7 +591,7 @@ test("in-place timeline transition failures show refresh prompt and keep control
         { timeout: 10000 }
       )
       .toEqual({
-        nextPagePending: false,
+        submitting: false,
         transitionBusy: false,
         nextDisabled: true
       });

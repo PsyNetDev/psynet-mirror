@@ -12,7 +12,7 @@
     </button>
     <script>
         psynet.trial.onEvent("trialConstruct", function() {
-            let button = document.getElementById("{{ params.id }}");
+            let button = document.getElementById({{ params.id | tojson }});
             if (!button) {
                 return;
             }
@@ -27,32 +27,19 @@
     <script>
         let nextButtonState = (psynet.page.control.nextButton = {
             disable: function() {
-            $("#next-button").attr("disabled", true)
-            $("#next-button-spinner").show()
-            $("#next-button-text").hide();
+                $("#next-button").attr("disabled", true);
             },
 
             enable: function() {
-            $("#next-button").attr("disabled", false)
-            $("#next-button-spinner").hide()
-            $("#next-button-text").show();
+                $("#next-button").attr("disabled", false);
             }
         });
 
         nextButtonState.handleClick = function() {
             psynet.captureSubmissionControlState();
-            let width = $("#next-button").width();
-            let height = $("#next-button").height();
-            $("#next-button").width(width); // Locks the button width to the current width
-            $("#next-button").height(height);
-
+            psynet.showSubmissionSpinner(document.getElementById("next-button"));
             nextButtonState.disable();
-
-            function onRejection() {
-                nextButtonState.enable();
-            }
-
-            psynet.submitResponse(onRejection);
+            psynet.submitResponse();
         };
 
         psynet.trial.onEvent("trialConstruct", function() {
@@ -60,16 +47,47 @@
             if (!button) {
                 return;
             }
-            psynet.addPageEventListener(button, "click", function() {
+            psynet.addPageEventListener(button, "click", function(event) {
+                if (psynet.isCarryoverDoubleClick(event)) {
+                    return;
+                }
                 nextButtonState.handleClick();
             });
         });
     </script>
 
     <button type="button" id="next-button" class="btn btn-primary btn-lg submit" disabled="true">
-        <span id="next-button-spinner" class="spinner-border spinner-border-sm" role="status" aria-hidden="true" style="display: none"></span>
-        <span id="next-button-text">{{ gettext("Next") }}</span>
+        {{ gettext("Next") }}
     </button>
+{% endmacro %}
+
+{% macro back_button(disabled=False) %}
+    {% if disabled %}
+        <button type="button" id="back-button" class="btn btn-outline-secondary btn-lg psynet-back-button" disabled>
+            {{ gettext("Back") }}
+        </button>
+    {% else %}
+        <script>
+            psynet.trial.onEvent("trialConstruct", function() {
+                let button = document.getElementById("back-button");
+                if (!button) {
+                    return;
+                }
+                psynet.addPageEventListener(button, "click", function(event) {
+                    if (psynet.isCarryoverDoubleClick(event) || !psynet.canGoBack()) {
+                        return;
+                    }
+                    psynet.captureSubmissionControlState();
+                    psynet.showSubmissionSpinner(button);
+                    psynet.goBack();
+                });
+            });
+        </script>
+
+        <button type="button" id="back-button" class="btn btn-outline-secondary btn-lg submit psynet-back-button">
+            {{ gettext("Back") }}
+        </button>
+    {% endif %}
 {% endmacro %}
 
 {% macro reset_button(params) %}
@@ -129,9 +147,7 @@
             style="{{ params.style }}"
             disabled="true"
     >
-        {% autoescape off %}
         {{ params.label }}
-        {% endautoescape %}
     </button>
 {% endmacro %}
 
@@ -167,6 +183,7 @@
                 );
             {% else %}
                 psynet.captureSubmissionControlState();
+                psynet.showSubmissionSpinner(button);
                 psynet.response.disable();
                 psynet.submit.disable();
                 psynet.nextPage(id);
@@ -185,7 +202,12 @@
 
         psynet.trial.onEvent("trialConstruct", function() {
             document.querySelectorAll(".push-button").forEach(function(button) {
-                psynet.addPageEventListener(button, "click", function() {
+                psynet.addPageEventListener(button, "click", function(event) {
+                    {% if params.timed != true %}
+                    if (psynet.isCarryoverDoubleClick(event)) {
+                        return;
+                    }
+                    {% endif %}
                     pushButtonState.handleClick(button, button.id);
                 });
             });
@@ -196,7 +218,7 @@
 {% macro keyboard_push_buttons(params) %}
     {{ push_buttons(params) }}
     <script>
-        const keyCodeIdx = JSON.parse(`{{ params.keys | tojson }}`);
+        const keyCodeIdx = {{ params.keys | tojson }};
         psynet.trial.onEvent("trialConstruct", function() {
             psynet.addPageEventListener(document, "keydown", function(event) {
                 let keyCode = event.code;
@@ -238,7 +260,7 @@
 
     <script>
         psynet.setRetrieveResponseHandler(function() {
-            let elements = document.getElementsByName('{{ params.name }}')
+            let elements = document.getElementsByName({{ params.name | tojson }})
             checkedValues = Array.from(elements).map(function(element, i) {
                 if (element.checked) {return element.id}
             }).filter(function (element) {
@@ -284,7 +306,7 @@
         {% endif %}
 
         psynet.setRetrieveResponseHandler(function() {
-            let element = document.querySelector('input[name="{{ params.name }}"]:checked')
+            let element = document.querySelector('input[name="' + CSS.escape({{ params.name | tojson }}) + '"]:checked')
             var rawAnswer = (element != null) ? element.id : null;
 
             {% if params.show_free_text_option %}
@@ -321,7 +343,7 @@
 
     <script>
         psynet.setRetrieveResponseHandler(function() {
-            let element = document.getElementById("{{ params.name }}");
+            let element = document.getElementById({{ params.name | tojson }});
             return {
                 rawAnswer: (element != null) ? element.value : null
             }
@@ -343,11 +365,9 @@
     {{ slider(params) }}
 
     <script>
-        {% autoescape off %}
-        var mediaLocations = {{ params.js_vars.media_locations }};
-        var autoplay = {{ params.js_vars.autoplay | lower }};
-        var disableWhilePlaying = {{ params.js_vars.disable_while_playing | lower }};
-        {% endautoescape %}
+        var mediaLocations = {{ params.js_vars.media_locations | tojson }};
+        var autoplay = {{ params.js_vars.autoplay | tojson }};
+        var disableWhilePlaying = {{ params.js_vars.disable_while_playing | tojson }};
 
         // Overwrites corresponding method in slider-page.html
         slider.updateLog = function() {
@@ -425,9 +445,7 @@
     {{ media_slider(params) }}
 
     <script>
-        {% autoescape off %}
         var disableDuration = {{ params.js_vars.disable_duration | float }};
-        {% endautoescape %}
 
         psynet.page.control.slider = psynet.page.control.slider || {};
 
@@ -472,9 +490,7 @@
     {{ media_slider(params) }}
 
     <script>
-        {% autoescape off %}
         var disableDuration = {{ params.js_vars.disable_duration | float }};
-        {% endautoescape %}
 
         psynet.page.control.slider = psynet.page.control.slider || {};
 
@@ -518,9 +534,7 @@
     {{ media_slider(params) }}
 
     <script>
-        {% autoescape off %}
         var disableDuration = {{ params.js_vars.disable_duration | float }};
-        {% endautoescape %}
 
         psynet.page.control.slider = psynet.page.control.slider || {};
 
@@ -538,7 +552,12 @@
             video.player.style.display = 'block'
             video.player.pause();
             video.player.currentTime = 0;
-            video.player.play();
+            video.player.play().catch(function (error) {
+                // Moving the slider again pauses this video before play() resolves.
+                if (error.name !== "AbortError") {
+                    throw error;
+                }
+            });
             if (disableDuration == 0) {
                 psynet.trial.setTimer(enableSlider, video.player.duration * 1000)
             } else {
@@ -759,17 +778,15 @@
     <p class="vspace"></p>
 
     <script>
-        {% autoescape off %}
         // ---- Slider configuration -------------------------------------------
-        var snapValues = {% if params.js_vars.snap_values is none %}null{% else %}{{ params.js_vars.snap_values }}{% endif %};
-        var minimalInteractions = {% if params.js_vars.minimal_interactions is none %}null{% else %}{{ params.js_vars.minimal_interactions }}{% endif %};
-        var continuousUpdates = {% if params.js_vars.continuous_updates is not defined or params.js_vars.continuous_updates is none %}null{% else %}{{ params.js_vars.continuous_updates | lower }}{% endif %};
+        var snapValues = {{ params.js_vars.snap_values | tojson }};
+        var minimalInteractions = {{ params.js_vars.minimal_interactions | tojson }};
+        var continuousUpdates = {{ params.js_vars.continuous_updates | default(none) | tojson }};
         var disableWhilePlaying = typeof disableWhilePlaying === "undefined" ? false : disableWhilePlaying;
-        var sliderId = '{{ params.slider_id }}';
+        var sliderId = {{ params.slider_id | tojson }};
         var randomWrap = {{ params.random_wrap | lower }}; // Decide whether to add to js_vars
         var minVal = {{ params.min_value }}; // Decide whether to add to js_vars
         var maxVal = {{ params.max_value }}; // Decide whether to add to js_vars
-        {% endautoescape %}
 
         psynet.page.control.slider = psynet.page.control.slider || {};
 
@@ -1050,7 +1067,7 @@
                 aria-valuemin="0"
                 aria-valuemax="100"
                 aria-valuenow="0"
-                aria-label="{{ pgettext('audio_meter', 'Microphone level') }}"
+                aria-label="{{ pgettext('audio_meter', 'Microphone level') | forceescape }}"
             >
                 <div class="audio-meter__fill"></div>
             </div>
@@ -1065,7 +1082,7 @@
 
     <script>
         {% include "macros/control/audio_meter.js" %}
-        psynet.page.control.audioMeter.init('{{ params.to_json() }}');
+        psynet.page.control.audioMeter.init({{ params.to_json() | tojson }});
 
     </script>
 {% endmacro %}
@@ -1077,21 +1094,21 @@
         }
     </style>
 
-    <ul class="nav nav-tabs">
-        <li class="nav-item">
-            <a href="#audio-meter-sliders" class="nav-link" data-toggle="tab">{{ pgettext("audio_meter_calibrate", "Sliders") }}</a>
+    <ul class="nav nav-tabs" id="audio-meter-calibrate-tabs" role="tablist">
+        <li class="nav-item" role="presentation">
+            <a href="#audio-meter-sliders" class="nav-link active" data-bs-toggle="tab" role="tab" aria-controls="audio-meter-sliders" aria-selected="true">{{ pgettext("audio_meter_calibrate", "Sliders") }}</a>
         </li>
-        <li class="nav-item">
-            <a href="#audio-meter-documentation" class="nav-link" data-toggle="tab">{{ pgettext("audio_meter_calibrate", "Documentation") }}</a>
+        <li class="nav-item" role="presentation">
+            <a href="#audio-meter-documentation" class="nav-link" data-bs-toggle="tab" role="tab" aria-controls="audio-meter-documentation" aria-selected="false">{{ pgettext("audio_meter_calibrate", "Documentation") }}</a>
         </li>
     </ul>
 
     <div class="tab-content">
-        <div id="audio-meter-sliders" class="tab-pane active">
+        <div id="audio-meter-sliders" class="tab-pane active" role="tabpanel">
             {{ multi_slider(params.sliders) }}
         </div>
 
-        <div id="audio-meter-documentation" class="tab-pane">
+        <div id="audio-meter-documentation" class="tab-pane" role="tabpanel">
             <p>
                 {{ pgettext("audio_meter_calibrate", "The <strong>decay</strong> parameters determine the amount of smoothing that happens to the signal, and have units of seconds.") }}
                 {{ pgettext("audio_meter_calibrate", "A high decay parameter means that the signal takes a long time to decay (i.e. high smoothing).") }}
@@ -1290,7 +1307,7 @@
         });
 
         let supportedPrompts = ["audio", "video"];
-        if (!supportedPrompts.includes(psynet.var.modular_page_components.prompt)) {
+        if (!supportedPrompts.includes(psynet.pageConfig.modular_page_components.prompt)) {
             $("#btn-record-play-prompt").hide();
             $("#btn-record-play-all").hide();
         }
@@ -1368,6 +1385,7 @@
 
         psynet.trial.onEvent("trialStop", () => recorder.stop());
 
+        psynet.media.requireAudio();
         psynet.trial.onEvent("trialConstruct", () => new Promise((resolve) => {
             let channelCount = {{ params.num_channels }};
             navigator.mediaDevices.getUserMedia({
@@ -1430,11 +1448,28 @@
     </div>
 
     <script>
-        {% include "macros/control/RecordRTC.js" %}
-        {% include "macros/control/adapter.js" %}
-
         let videoPreviewPlayer = document.getElementById('video-control');
         let screenVideo = document.getElementById('screen-recording');
+
+        // The legacy path uploads the recording with the answer, and the server
+        // rejects an empty one. Block the page instead of letting the participant
+        // submit it: reloading runs this page again, so they can record again
+        // once the camera or screen is available. The asynchronous path reports
+        // the recording as unavailable and fails the trial instead.
+        let legacyCaptureFailed = false;
+        psynet.page.control.reportLegacyCaptureFailure = async function (blob) {
+            if (legacyCaptureFailed || psynet.pageState.asynchronousUploadSources || blob?.size > 0) return;
+            legacyCaptureFailed = true;
+            await psynet.handleTimelineTransitionFailure(
+                new Error("The recording could not be captured."),
+                psynet.pageConfig.recordingLabels?.capture_failed ||
+                    "Your recording could not be captured. Please make sure your browser can access your camera or screen, then reload the page."
+            );
+        };
+        // recordEnd also triggers submitEnable; keep Next disabled.
+        psynet.trial.onEvent("submitEnable", function () {
+            if (legacyCaptureFailed) psynet.submit.disable();
+        });
 
         let recordingSource = "{{ params.recording_source | lower }}";
         let recordingCamera = recordingSource == "camera" || recordingSource == "both";
@@ -1453,27 +1488,26 @@
             }
             else { audioSettings = false; }
 
-            psynet.trial.onEvent("trialConstruct", () => new Promise((resolve) => {
-                navigator.mediaDevices.getUserMedia({
-                    audio: audioSettings,
-                    video: true,
-                }).then((stream) => {
-                    psynet.log.debug("Initialising video recorder.");
-                    cameraStream = stream;
-                    resolve();
-                }).catch((error) => {
-                    throw new Error('Cannot start video recording:', error.name + ":", error.message);
-                });
-            }));
+            psynet.trial.onEvent("trialConstruct", async () => {
+                try {
+                    const capture = await psynet.getRecordingCapture();
+                    cameraStream = await capture.devices.acquireAnswer("camera", audioSettings, psynet.pageConfig.recordingLabels);
+                } catch (error) {
+                    psynet.log.warn(`Camera recording unavailable: ${error.message}`);
+                }
+            });
 
             psynet.trial.onEvent("trialConstruct", async function() {
                 await loadCameraPreview();
             })
 
-            psynet.trial.onEvent("trialPrepare", () => {
+            psynet.trial.onEvent("trialPrepare", async () => {
                 if (!recorderState.replayMode) {
-                    videoRecorder = new RecordRTCPromisesHandler(cameraStream, {
-                        mimeType: "video/webm",
+                    const capture = await psynet.getRecordingCapture();
+                    // Only asynchronous uploads are size-limited; legacy uploads never were.
+                    videoRecorder = new capture.RecordingClip(cameraStream, {
+                        maxBytes: psynet.pageState.asynchronousUploadSources
+                            ? psynet.pageConfig.asynchronousUploadMaxBytes : Infinity,
                     });
                     videoRecorder.stream = cameraStream;
                 }
@@ -1524,7 +1558,8 @@
                 }
                 videoPreviewPlayer.src = null;
                 videoPreviewPlayer.srcObject = null;
-                setSrcObject(cameraStream, videoPreviewPlayer);
+                if (!cameraStream) return;
+                videoPreviewPlayer.srcObject = cameraStream;
                 videoPreviewPlayer.muted = true;
                 await videoPreviewPlayer.play();
                 videoDisplayMode = "preview";
@@ -1543,6 +1578,7 @@
                     await videoRecorder.stopRecording();
                     psynet.media.data["videoBlob"] = await videoRecorder.getBlob();
                     await videoRecorder.reset();
+                    await psynet.page.control.reportLegacyCaptureFailure(psynet.media.data["videoBlob"]);
                 }
             });
 
@@ -1558,7 +1594,7 @@
             });
 
             psynet.addPageCleanupCallback(function() {
-                psynet.media.stopStream(cameraStream);
+                videoRecorder?.reset();
                 cameraStream = null;
                 if (recordedVideoObjectUrl !== null) {
                     psynet.media.revokeObjectUrl(recordedVideoObjectUrl);
@@ -1574,21 +1610,29 @@
         let screenStream = null;
 
         if (recordingScreen) {
-            psynet.trial.onEvent("trialConstruct", () => new Promise((resolve) => {
-                navigator.mediaDevices.getDisplayMedia({
-                    video: true
-                }).then((stream => {
-                    screenStream = stream;
-                    resolve(true);
-                })).catch((error) => {
-                    throw new Error("Unable to capture your screen. " + error.name + ":" + error.message);
-                });
-            }));
+            psynet.trial.onEvent("trialConstruct", async () => {
+                try {
+                    const capture = await psynet.getRecordingCapture();
+                    const labels = psynet.pageConfig.recordingLabels;
+                    // The legacy path cannot submit without the recording.
+                    screenStream = await capture.devices.acquireAnswer(
+                        "screen",
+                        false,
+                        psynet.pageState.asynchronousUploadSources
+                            ? labels
+                            : {...labels, answer: labels.answer_required, skip: null}
+                    );
+                } catch (error) {
+                    psynet.log.warn(`Screen recording unavailable: ${error.message}`);
+                }
+            });
 
-            psynet.trial.onEvent("trialPrepare", () => {
+            psynet.trial.onEvent("trialPrepare", async () => {
                 if (!recorderState.replayMode) {
-                    screenRecorder = new RecordRTCPromisesHandler(screenStream, {
-                        mimeType: 'video/webm'
+                    const capture = await psynet.getRecordingCapture();
+                    screenRecorder = new capture.RecordingClip(screenStream, {
+                        maxBytes: psynet.pageState.asynchronousUploadSources
+                            ? psynet.pageConfig.asynchronousUploadMaxBytes : Infinity,
                     });
                     screenRecorder.stream = screenStream;
                 }
@@ -1605,10 +1649,12 @@
                     await screenRecorder.stopRecording();
                     psynet.media.data["screenBlob"] = await screenRecorder.getBlob();
                     await screenRecorder.reset();
+                    await psynet.page.control.reportLegacyCaptureFailure(psynet.media.data["screenBlob"]);
                 }
             });
 
             psynet.trial.onEvent("trialStop", async function() {
+                if (screenRecorder === null) return;
                 let state = await screenRecorder.getState();
                 if (state != "inactive") {
                     await screenRecorder.stopRecording();
@@ -1617,7 +1663,7 @@
             });
 
             psynet.addPageCleanupCallback(function() {
-                psynet.media.stopStream(screenStream);
+                screenRecorder?.reset();
                 screenStream = null;
             });
 
@@ -1738,9 +1784,7 @@
     </style>
 
     <div id="slider-video-container">
-        <video id="slider-video" class="loader" width="{{ params.width }}" height="{{ params.height }}" style="visibility: hidden">
-            <source src="" type="video/{{ params.file_type }}"
-        </video>
+        <video id="slider-video" class="loader" preload="auto" playsinline width="{{ params.width }}" height="{{ params.height }}" style="visibility: hidden"></video>
     </div>
 
     <div id="slider-container">
@@ -1758,6 +1802,7 @@
     <script>
         let sliderVideoAnimationFrame = null;
         let sliderVideoActive = true;
+        let lastSliderVideoTime = null;
 
         function stopSliderVideoAnimation() {
             sliderVideoActive = false;
@@ -1777,8 +1822,14 @@
                 return;
             }
 
-            let slider_value = slider.value;
-            video.currentTime = slider_value * video.duration;
+            if (Number.isFinite(video.duration)) {
+                let targetTime = slider.value * video.duration;
+                // Reassigning currentTime every frame can prevent the seek from finishing.
+                if (targetTime !== lastSliderVideoTime) {
+                    video.currentTime = targetTime;
+                    lastSliderVideoTime = targetTime;
+                }
+            }
             sliderVideoAnimationFrame = window.requestAnimationFrame(updateVideoFromSlider);
         };
 
@@ -1834,6 +1885,11 @@
 
         let psynetSurveyCompletionStarted = false;
         psynet.setStageResponseHandler(() => {
+            if (psynet.timeLimitSubmitting) {
+                // Keeps a partly filled survey, unvalidated, as the timed-out answer.
+                psynet.response.staged.rawAnswer = JSON.stringify(survey.data);
+                return;
+            }
             // This will actually do more than stage the response,
             // it'll trigger the full submission.
             psynetSurveyCompletionStarted = false;
@@ -1848,6 +1904,13 @@
             }
         })
 
+        {% else %}
+        // Multi-page surveys submit themselves; this only keeps the answer on a time-out.
+        psynet.setStageResponseHandler(() => {
+            if (psynet.timeLimitSubmitting) {
+                psynet.response.staged.rawAnswer = JSON.stringify(survey.data);
+            }
+        });
         {% endif %}
 
         function handleSurveyCompletion(sender, options) {
@@ -1943,9 +2006,7 @@
                 class="{{ item.class }}"
                 data-allowed="{{ item.allowed | tojson }}"
         >
-            {% autoescape off %}
             {{ item.label }}
-            {% endautoescape %}
         </button>
         {% endfor %}
     </div>
@@ -1955,7 +2016,7 @@
             if (allowed) {
                 psynet.nextPage(id);
             } else {
-                terminateParticipant("{{ params.label }}_" + id)
+                psynet.terminateParticipant({{ params.label | tojson }} + "_" + id)
             }
         };
 

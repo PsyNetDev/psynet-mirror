@@ -125,7 +125,15 @@ differ between processes.
 Available config variables
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Config variables originate from either *PsyNet* |psynet-icon| or *Dallinger* |dlgr-icon|, the latter being the software PsyNet is built upon. What follows is an exhaustive list of all known config variables grouped into specific sections and sorted alphabetically. Sensitive variables are marked with |sensitive-icon|.
+Config variables originate from either *PsyNet* |psynet-icon| or *Dallinger* |dlgr-icon|, the latter being the software PsyNet is built upon. What follows is a list of the config variables that apply to PsyNet experiments, grouped into sections. Sensitive variables are marked with |sensitive-icon|.
+
+Dallinger also registers variables that PsyNet experiments don't use. Some
+are for Amazon Mechanical Turk, which PsyNet doesn't support (``ad_group``,
+``approve_requirement``, ``assign_qualifications``, ``group_name``,
+``keywords``, ``lifetime``, ``mturk_qualification_blocklist``,
+``mturk_qualification_requirements`` and ``us_only``). Others have no effect
+(``organization_name``, ``prolific_maximum_allowed_minutes`` and
+``lock_table_when_creating_participant``).
 
 
 General
@@ -135,8 +143,8 @@ General
     The port to be used to access the web application. Normally there should not be the need to change this from the default. Default ``5000``.
 
 ``check_dallinger_version`` *bool* |psynet-icon|
-    Set this to ``False`` if you want to bypass the check for the version of Dallinger that is recommended for the current PsyNet release. This allows for flexibility, e.g. when deploying `Dallinger` development branches.
-    Default: ``True``.
+    Set this to ``True`` to check, when you launch an experiment, that the installed Dallinger is the version recommended for the current PsyNet release.
+    Default: ``False``.
 
 ``check_participant_opened_devtools`` *bool* |psynet-icon|
     If ``True``, whenever a participant opens the developer tools in the web browser,
@@ -160,8 +168,12 @@ General
 
 ``dallinger_develop_directory`` *str* |dlgr-icon|
     The directory on your computer to be used to hold files and symlinks
-    when running ``dallinger develop``. Defaults to ``~/dallinger_develop``
-    (a folder named ``dallinger_develop`` inside your home directory).
+    when running ``psynet debug local``. PsyNet experiments default to
+    ``/tmp/psynet_develop/dallinger_develop``, and each ``--isolated`` server
+    uses ``dallinger_develop`` inside a new private folder
+    ``/tmp/psynet_develop_<port>_<random>``. Keep it inside a folder
+    that holds nothing else, because the auto-reloader watches every Python
+    file under its parent folder.
 
 ``dashboard_password`` *str* |dlgr-icon| |sensitive-icon|
     An optional password for accessing the Dallinger Dashboard interface. If not
@@ -197,22 +209,15 @@ General
         This feature may be revised in the future.
 
 ``legacy_js_var_globals`` *str* |psynet-icon|
-    Controls deprecated access to page ``js_vars`` through matching ``window``
+    Controls deprecated access to the page's ``page_config`` through matching ``window``
     properties. ``warn`` preserves access and reports each key once in the
     browser console, ``error`` raises an informative ``ReferenceError``, and
     ``off`` installs no compatibility properties. Accessors are never
     installed for names that already exist on ``window`` (for example
     ``name``, ``status``, ``event``, ``history``); those page values remain
-    available on ``psynet.var``, and page construction warns for common
-    collisions. New code should read ``psynet.var`` directly. Default:
+    available on ``psynet.pageConfig``, and page construction warns for common
+    collisions. New code should read ``psynet.pageConfig`` directly. Default:
     ``warn``.
-
-``lock_table_when_creating_participant`` *bool* |dlgr-icon|
-    Prevents possible deadlocks on the `Participant` table.
-    Historically we have locked the participant table when creating participants
-    to avoid database inconsistency problems. However some experimenters have experienced
-    some deadlocking problems associated with this locking, so we have made
-    it an opt-out behavior. Default: ``True``.
 
 ``logfile`` *str* |dlgr-icon|
     Where to write logs.
@@ -221,7 +226,8 @@ General
     A number between 0 and 4 that controls the verbosity of logs and maps to
     one of ``debug`` (0), ``info`` (1), ``warning`` (2), ``error`` (3), or
     ``critical`` (4). Note that ``psynet debug`` ignores this setting and
-    always runs at 0 (``debug``). Default: ``0``.
+    always runs at 0 (``debug``). Default: ``1`` (PsyNet overrides
+    Dallinger's default of ``0``).
 
 ``loglevel_worker`` *int* |dlgr-icon|
     A number between 0 and 4 that controls the verbosity of worker logs and maps to
@@ -244,12 +250,17 @@ General
     started, PsyNet skips the shutdown snapshot. See :doc:`/deploy/local`.
 
 ``protected_routes`` *str* |dlgr-icon|
-    An optional JSON array of Flask route rule names which should be made inaccessible.
+    An optional JSON array of Flask route rule names which should be made inaccessible
+    to anyone not logged in to the dashboard. PsyNet always protects Dallinger's
+    routes that return database content, such as ``/participant/<participant_id>``
+    and ``/network/<network_id>``; this setting adds routes to that list.
     Example::
 
-        protected_routes = ["/participant/<participant_id>", "/network/<network_id>", "/node/<int:node_id>/neighbors"]
+        protected_routes = ["/my_experiment_data"]
 
     Accessing routes included in this list will raise a ``PermissionError`` and no data will be returned.
+    This setting can't remove a route from PsyNet's list; to do that, override
+    ``Experiment.protected_routes`` in your experiment class.
 
 ``show_early_exit_button`` *bool* |psynet-icon|
     If ``True``, participants may request to leave early. The timeline footer
@@ -450,8 +461,22 @@ Recruitment
 General
 ~~~~~~~
 
+``allow_repeat_worker_ids`` *bool* |dlgr-icon|
+    If ``True``, a recruitment-platform worker ID that has already taken
+    part can start the experiment again as a new participant. Default:
+    ``False``.
+
 ``auto_recruit`` *bool* |dlgr-icon|
     A boolean on whether recruitment should be automatic.
+
+``debug_recruiter`` *str* |dlgr-icon|
+    The recruiter that ``psynet debug local`` uses, by nickname or class
+    name, when that command runs with ``mode = debug``. A Prolific
+    ``recruiter`` is replaced by Dallinger's simulated ``devprolific``
+    recruiter, and a mock recruiter is used as configured. Any other
+    supported recruiter is replaced by this value. ``psynet debug ssh`` and
+    ``psynet debug heroku`` run with ``mode = sandbox`` and keep
+    ``recruiter``. Default: ``HotAirRecruiter``.
 
 ``description`` *str* |dlgr-icon|
     A description of the study used in deployment metadata. The default Lab
@@ -470,9 +495,13 @@ General
 
     .. note::
 
-        When running in debug mode, the HotAir recruiter (``hotair``) will
-        always be used. PsyNet's testing commands may use Dallinger's
-        BotRecruiter internally; this does not make ``recruiter = bots`` a
+        ``psynet debug local`` runs with ``mode = debug``. A Prolific
+        recruiter is replaced by the simulated ``devprolific`` recruiter,
+        a mock recruiter stays as configured, and any other supported
+        recruiter is replaced by ``debug_recruiter`` (by default the HotAir recruiter,
+        ``hotair``). ``psynet debug ssh`` and ``psynet debug heroku`` run
+        with ``mode = sandbox`` and keep the configured recruiter.
+        PsyNet's testing commands may use Dallinger's BotRecruiter internally; this does not make ``recruiter = bots`` a
         supported deployment configuration.
 
 ``recruiters`` *str* |dlgr-icon|
@@ -491,14 +520,83 @@ Allowed browsers and devices
     ``False``, they are asked to switch to a computer.
     Default: ``True``.
 
+``browser_capabilities`` *set* |psynet-icon| — *class attribute*
+    Declares the browser features your experiment requires. PsyNet inserts a
+    :class:`~psynet.prescreen.BrowserCapabilityCheck` at the very start of
+    your timeline, which screens out participants whose browsers lack a listed
+    capability. The check runs before any consent page, so for ``microphone``
+    and ``camera`` the browser asks for device access before the participant
+    has consented; place the check yourself (see below) if your consent
+    procedure needs to come first.
+
+    Valid tokens:
+
+    .. list-table::
+       :header-rows: 1
+       :widths: 25 75
+
+       * - Token
+         - What is tested
+       * - ``microphone``
+         - Microphone access via ``getUserMedia`` (triggers a permission prompt)
+       * - ``camera``
+         - Camera access via ``getUserMedia`` (triggers a permission prompt)
+       * - ``screen_capture``
+         - ``navigator.mediaDevices.getDisplayMedia`` is present
+       * - ``video_recording``
+         - ``MediaRecorder`` is available and can record WebM video, the only
+           format PsyNet records answers in
+       * - ``audio_playback``
+         - ``AudioContext`` is available
+
+    Example::
+
+        class Exp(psynet.experiment.Experiment):
+            browser_capabilities = {"microphone", "video_recording"}
+
+    To change the inserted module, override
+    :meth:`~psynet.experiment.Experiment.get_browser_capability_check`. To
+    place the check somewhere else, for example after the consent page, make
+    that method return ``None`` and add the check to your timeline yourself::
+
+        class Exp(psynet.experiment.Experiment):
+            browser_capabilities = {"microphone"}
+
+            @classmethod
+            def get_browser_capability_check(cls):
+                return None
+
+            timeline = Timeline(
+                MainConsent(),
+                BrowserCapabilityCheck(browser_capabilities),
+                ...
+            )
+
+    A subclass whose effective ``browser_capabilities`` or
+    ``get_browser_capability_check`` differs from its parent's, for example
+    through a second base class, must define its own ``timeline``.
+
+    PsyNet unconditionally enforces CSS ``:has()`` support (Chrome 105+,
+    Firefox 121+, Safari 15.4+); you do not need to add a token for that.
+
+    Default: ``frozenset()`` (no additional requirements beyond the CSS check).
+
 ``force_google_chrome`` *bool* |psynet-icon|
-    Forces the user to use the Google Chrome browser. If another browser is used, it will give detailed instructions on how to install Google Chrome.
-    Default: ``True``.
+    *Deprecated.* Forces the user to use a Chromium-based browser (Chrome,
+    Edge, Brave, or Opera). If an incompatible browser is used, the participant
+    sees instructions to install Google Chrome.
+    Default: ``False``.
 
-    .. note::
+    Setting this logs a deprecation warning at startup. For most
+    use cases ``browser_capabilities`` is the better alternative — it
+    screens for the specific browser features your experiment actually needs.
+    Leave ``force_google_chrome`` unset to admit all modern browsers (Chrome,
+    Edge, Firefox, Safari) that pass the CSS ``:has()`` check.
 
-        PsyNet only officially supports Google Chrome.
-
+    If you use Lucid recruitment with this setting enabled, note that the
+    Lucid qualification (QuestionID 1035) gates on the Chrome brand only, so
+    Edge, Brave, and Opera participants are excluded at the recruitment stage
+    even though PsyNet would admit them at the browser-check stage.
 
 ``leave_comments_on_every_page`` *bool* |psynet-icon|
     Adds a comment box for the experimenter, which is shown on the "Help" modal. This feature is particularly useful for lab or field experiments, where the experimenter can leave comments on every page of the experiment. This is an opt-in feature, and is not enabled by default.
@@ -511,15 +609,6 @@ Allowed browsers and devices
     Furthermore it does not enable addons which can interfere with the experiment. If the user is not using
     incognito mode, it will give detailed instructions on how to open the experiment in incognito mode.
     Default: ``False``.
-
-``min_browser_version`` *str* |psynet-icon|
-    The minimum version of Chrome a participant needs to take a study.
-    Default: ``105.0``.
-
-    Chrome 105 (August 2022) is the first release supporting CSS ``:has()``, which the
-    default participant theme uses to style selected response options. Lowering this
-    value is supported, but participants on older browsers will not see selected
-    options highlighted.
 
 Recruiters
 ~~~~~~~~~~
@@ -615,6 +704,18 @@ Prolific
     The version of the Prolific API you'd like to use
 
     The default (``v1``) is defined in *global_config_defaults.txt*.
+
+``prolific_completion_config`` *str* |dlgr-icon|
+    A JSON object of extra Prolific completion codes to register when the
+    study is created, keyed by code type, each with its Prolific
+    ``actions`` and ``actor``. The recruiter generates the code strings,
+    and PsyNet completes submissions with its own researcher-actor codes
+    (``DEFAULT_RESEARCHER``, and ``UNSUCCESSFUL`` when
+    ``prolific_pay_unsuccessful`` is on). While that option is ``True``,
+    leave Prolific's ``FIXED_SCREEN_OUT_PAYMENT`` action off these codes:
+    Prolific allows one such code per study, and PsyNet registers its own.
+    Like ``prolific_recruitment_config``, the value can be read from a
+    file with ``file:``. Default: ``{}``.
 
 ``prolific_estimated_completion_minutes`` *int* |dlgr-icon|
     Estimated duration in minutes of the experiment or survey.
@@ -795,18 +896,63 @@ General
 ``host`` *str* |dlgr-icon|
     IP address of the host.
 
+``performance_test_app`` *bool* |psynet-icon|
+    Marks an SSH app as one that ``psynet performance-test ssh`` may fill
+    with bots and reset. ``performance-test ssh`` sets
+    it on the apps it deploys; set it yourself in ``config.txt`` to deploy
+    a performance-test app from an export, for example from a pilot. See
+    :doc:`/test/scalability`.
+    Default: ``False``.
+
 ``port`` *int* |dlgr-icon|
     Port of the host.
 
 ``server_pem`` *str* |dlgr-icon|
     Path to the PEM file for SSH authentication when deploying to a server using Docker SSH.
     This file will be used to authenticate SSH connections to the server.
+    Ed25519, RSA, and ECDSA keys are accepted. A DSA key is not; see
+    :ref:`replacing-a-dsa-key`.
     Can be set in either your experiment's `config.txt` or in `~/.dallingerconfig`:
 
     .. code-block:: ini
 
         [Parameters]
         server_pem = /path/to/your/key.pem
+
+``cloudflare_account_id``, ``cloudflare_zone_id`` and ``cloudflare_dns_zone`` *str* |dlgr-icon|
+    The Cloudflare account, zone and domain (for example
+    ``science-of-music.org``) for SSH deployments with
+    ``--ingress cloudflare``. Set them in ``~/.dallingerconfig``; see
+    :ref:`ssh_server_cloudflare`.
+
+``cloudflare_api_token`` *str* |dlgr-icon| |sensitive-icon|
+    The Cloudflare API token for ``--ingress cloudflare``. It is read from
+    the ``CLOUDFLARE_API_TOKEN`` environment variable, then
+    ``~/.dallingerconfig``, then the macOS Keychain, and is never sent to
+    the server.
+
+``cloudflare_keychain_service`` *str* |dlgr-icon|
+    The macOS Keychain item that holds the Cloudflare API token. Default:
+    ``dallinger-cloudflare-api-token``.
+
+``docker_ssh_idle_hibernate`` *bool* |dlgr-icon|
+    If ``True``, an SSH deployment goes to sleep after
+    ``docker_ssh_idle_hibernate_minutes`` without participant activity.
+    It stays awake while participants are still working, while
+    ``auto_recruit`` is on, or while async jobs are pending; see
+    :doc:`/deploy/reference/ssh_server`. Default: ``False``.
+
+``docker_ssh_idle_hibernate_minutes`` *int* |dlgr-icon|
+    How long an SSH deployment waits without activity before it goes to
+    sleep, when ``docker_ssh_idle_hibernate`` is on. Default: ``60``.
+
+``docker_ssh_monitoring_kind`` *str* |dlgr-icon|
+    The monitoring kind recorded in an SSH deployment's manifest
+    (``~/dallinger/<app>/deployment.json`` on the server). Default: ``psynet``.
+
+``docker_ssh_monitoring_path`` *str* |dlgr-icon|
+    The availability path recorded in an SSH deployment's manifest; see
+    :doc:`/deploy/reference/deployment_monitor`. Default: ``/health``.
 
 EC2
 ~~~
@@ -824,41 +970,115 @@ Web server
     URI of the Postgres database.
 
 ``num_dynos_web`` *int* |dlgr-icon|
-    Number of web processes started by the legacy local process manager
-    (``psynet test local`` and ``psynet debug local --legacy``). SSH Docker
-    deployments run a single web service, so this does not scale the
-    remote web container.
+    Number of web dynos on Heroku, and of web processes started by the
+    legacy local process manager (``psynet test local`` and
+    ``psynet debug local --legacy``). SSH Docker deployments run a single
+    web service, so this does not scale the remote web container.
+    Default: ``1``.
+
+``worker_processes`` *int* |dlgr-icon|
+    Number of worker processes for async jobs and other background
+    jobs in Docker deployments: SSH deployments create ``worker_1`` …
+    ``worker_N``, and ``psynet debug local --docker`` runs this many worker
+    containers. Increase this for live experiments that run many
+    background jobs; see :ref:`performance_testing_async_workers`.
+    Heroku and the legacy local process manager use ``num_dynos_worker``
+    instead, and plain ``psynet debug local`` runs one worker.
+    Default: ``1``.
 
 ``num_dynos_worker`` *int* |dlgr-icon|
-    Number of worker processes. Used by the legacy local process manager
-    and by SSH Docker deployments, where it creates ``worker_1`` …
-    ``worker_N``. Increase this for live experiments that run many
-    background jobs.
+    Number of worker dynos on Heroku, and of worker processes started by
+    the legacy local process manager. Docker deployments use it, with a
+    warning, only if ``worker_processes`` is not set. Default: ``1``.
 
-``threads`` *str* |dlgr-icon|
-    The number of gunicorn web worker processes to start.
-    When given the default value of ``auto`` the number of worker processes will be calculated
-    using the formula ``round(multiprocessing.cpu_count() * worker_multiplier)) + 1`` by making use
-    of the ``worker_multiplier`` config variable. Default: ``auto``.
-    ``psynet debug local --legacy`` starts four workers rather than ``auto``.
-    Plain ``psynet debug local`` runs the Flask reloader as one web process
-    and ignores this setting.
+``worker_startup_timeout`` *int* |dlgr-icon|
+    Seconds a worker process may take to start. A worker that hasn't
+    started by then exits, and Docker or Heroku restarts it. ``0``
+    disables the limit. Default: ``120``.
 
-``worker_multiplier`` *float* |dlgr-icon|
-    Multiplier used to determine the number of gunicorn web worker processes
-    started per CPU. Reduce this if your server runs out of memory.
-    Default: ``1.5``.
+``worker_greenlets_per_process`` *int* |dlgr-icon|
+    Number of jobs each worker process runs at once. Jobs only overlap
+    while they wait on I/O, so a CPU-heavy job stalls the other jobs in its
+    process; such jobs run in CPU workers instead (see
+    ``cpu_processes_per_worker``). Default: ``20``.
+
+``cpu_processes_per_worker`` *int* |dlgr-icon|
+    Number of CPU workers that each worker process starts beside it. They
+    run the async jobs declared CPU-heavy, such as recording analyses, one at
+    a time (see :ref:`async_job_cpu_heavy`). With ``0``, those jobs run in
+    the worker processes with the others.
+    Default in PsyNet: ``1``.
+
+Dallinger still accepts ``worker_multiplier`` and ``docker_worker_cpu_shares``
+but deprecates them: set ``web_processes`` to a number instead of
+``worker_multiplier``, and ``docker_worker_cpu_shares`` has no effect.
+
+``web_processes`` *str* |dlgr-icon|
+    The number of gunicorn web processes to start. The default, ``auto``,
+    starts ``round(1.5 * multiprocessing.cpu_count()) + 1``. Replaces the
+    deprecated ``threads``. ``psynet debug local --legacy`` starts four
+    processes rather than ``auto``. Plain ``psynet debug local`` runs the
+    Flask reloader as one web process and ignores this setting.
+    Default: ``auto``.
 
 For help on choosing appropriate configuration variables, also see this Dallinger documentation page at https://dallinger.readthedocs.io/latest/configuration.html#choosing-configuration-values
+
+.. _configuration_heroku:
+
+Heroku
+~~~~~~
+
+These apply to ``psynet debug heroku`` and ``psynet deploy heroku``.
+
+``database_size`` *str* |dlgr-icon|
+    The Heroku Postgres plan, for example ``essential-0`` or
+    ``standard-0``. No default; a Heroku deployment requires it.
+
+``dyno_type`` *str* |dlgr-icon|
+    The Heroku dyno type for the app's processes, for example ``basic`` or
+    ``standard-2x``. No default; a Heroku deployment requires it.
+
+``dyno_type_web`` and ``dyno_type_worker`` *str* |dlgr-icon|
+    Dyno types for the web and worker processes, overriding ``dyno_type``.
+    ``psynet deploy heroku`` and ``psynet debug heroku`` use them with or
+    without ``--docker``.
+
+``heroku_python_version`` *str* |dlgr-icon|
+    The Python version Heroku's Python buildpack runs, written to the
+    app's ``runtime.txt``. ``psynet deploy heroku --docker`` and
+    ``psynet debug heroku --docker`` use the image's Python and ignore
+    this value.
+
+``heroku_region`` *str* |dlgr-icon|
+    The Heroku region to create the app in, for example ``eu``.
+
+``heroku_team`` *str* |dlgr-icon|
+    The Heroku team that owns the app. Without it, the app belongs to your
+    personal account.
+
+``redis_size`` *str* |dlgr-icon|
+    The Heroku Redis plan. Default: ``premium-0``.
+
+``sentry`` *bool* |dlgr-icon|
+    If ``True``, add the Sentry error-tracking add-on to the app. Default:
+    ``False``.
+
+The number of web dynos is set with ``num_dynos_web`` and the number of
+worker dynos with ``num_dynos_worker``.
 
 Docker
 ~~~~~~
 
 ``docker_image_base_name`` *str* |dlgr-icon|
     A string that will be used to name the docker image generated by this experiment.
-    Defaults to the experiment directory name (``bartlett1932``, ``chatroom`` etc).
+    Optional for ``psynet debug ssh``, ``psynet deploy ssh`` and ``psynet
+    performance-test ssh``, which build the image on the server without pushing
+    it. If unset, they name the image after the app (``--app``).
     To enable repeatability a generated docker image can be pushed to a registry.
     To this end the registry needs to be specified in the ``docker_image_base_name``.
+    ``psynet deploy heroku --docker`` and ``psynet debug heroku --docker`` push
+    the image, so they require it, and stop before preparing the experiment if
+    it is unset or has no registry or namespace (no ``/``).
     For example:
 
     * ``ghcr.io/<GITHUB_USERNAME>/<GITHUB_REPOSITORY>/<EXPERIMENT_NAME>``
@@ -877,9 +1097,6 @@ Docker
 
     * ``/host/path:/container_path,/another-path:/another-container-path``
 
-``docker_worker_cpu_shares`` *int* |dlgr-icon|
-    CPU shares for Docker worker containers. Default: ``1024``
-
 
 Internationalization
 ++++++++++++++++++++
@@ -888,11 +1105,12 @@ Internationalization
 ``default_translator`` *str* |psynet-icon|
     The default translator to use for translations. Default: ``chat_gpt``.
 
+``google_translate_json_path`` and ``google_translate_project_id`` *str* |psynet-icon| |sensitive-icon|
+    Ignored: PsyNet no longer supports Google Translate; see
+    :doc:`/code/participants/internationalization`.
+
 ``disable_browser_autotranslate`` *bool* |dlgr-icon|
     Disable browser autotranslate feature. Default: ``True``.
-
-``google_translate_json_path`` *str* |psynet-icon| |sensitive-icon|
-    Path to the Google Translate JSON credentials file. Default: ``None``.
 
 ``language`` *str* |dlgr-icon|
     A ``gettext`` language code to be used for the experiment.
@@ -904,10 +1122,14 @@ Internationalization
     The OpenAI API key for machine translation. Default: ``None``.
 
 ``openai_default_model`` *str* |psynet-icon|
-    The default OpenAI model to use for translations. Default: ``gpt-4o``.
+    The default OpenAI model to use for translations. Default: ``gpt-6-luna``.
 
 ``openai_default_temperature`` *str* |psynet-icon|
-    The default temperature setting for OpenAI translations. Default: ``0``.
+    The temperature setting for OpenAI translations. Default: not set, so the
+    model's own default is used. Do not set it when using ``gpt-6-luna``,
+    which only accepts its own default; if it is set, PsyNet prints that the
+    model rejected it and leaves it out. Set it for models that accept it,
+    such as ``gpt-4o``.
 
 ``supported_locales`` *list* |psynet-icon|
     Locales (ISO language codes) that the experiment is translated into, e.g.,
@@ -944,7 +1166,8 @@ Notifications
     Default: ``logger``.
 
 ``experimenter_name`` *str* |psynet-icon|
-    The name of the experimenter for notifications and contact information. Default: ``None``.
+    The name of the experimenter for notifications and contact information.
+    Default: the name of the user account that runs the command.
 
 ``slack_bot_token`` *str* |psynet-icon| |sensitive-icon|
     The Slack bot token for notifications. Default: ``None``.
@@ -1006,6 +1229,33 @@ Config variables not to be set manually
     The value for ``mode`` is determined by the invoking command-line command
     and is set to ``debug`` for local development, ``sandbox`` for a remote
     test deployment, or ``live`` for a production deployment.
+
+``debug_ssh_app`` *bool* |psynet-icon|
+    Set on apps deployed by ``psynet debug ssh`` and
+    ``psynet performance-test ssh``. When ``psynet destroy ssh`` cannot
+    check such an app for pending async jobs, for example because the web
+    container is down, it destroys the app instead of refusing. When the
+    check runs, pending jobs are handled as for any other app.
+
+``performance_test_local_packages`` *str* |psynet-icon|
+    Records which local PsyNet or Dallinger checkouts a performance-test
+    app was built with, so that later ``psynet performance-test ssh`` runs
+    build them in again.
+
+``prolific_completion_codes`` *str* |dlgr-icon|
+    The Prolific completion codes that the Prolific recruiter generated for
+    the study.
+
+``heroku_app_id_root`` *str* |dlgr-icon|
+    The experiment id Dallinger stores when a local debug session or a
+    remote deployment starts. On Heroku deployments the dashboard uses it
+    to link to the app. Dallinger's MTurk recruiter, which PsyNet does not
+    support, uses it when turning off ``auto_recruit``.
+
+``heroku_auth_token`` *str* |dlgr-icon| |sensitive-icon|
+    The Heroku CLI token Dallinger stores on a Heroku deployment. SSH
+    deployments omit it. Dallinger's MTurk recruiter, which PsyNet does
+    not support, uses it when turning off ``auto_recruit``.
 
 ``psynet_version``, ``dallinger_version``, ``python_version``,
 ``soft_max_experiment_payment_email_sent`` and

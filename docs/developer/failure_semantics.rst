@@ -47,6 +47,22 @@ have already failed. Otherwise, in this order, it:
 6. redirects the participant to ``unsuccessful_end``, unless they are already
    in an end branch or have completed the experiment.
 
+Four exceptions to this order remove the participant from groups before
+calling ``fail()``, so fail routines no longer see those groups in
+``active_sync_groups``:
+
+- a barrier's ``late_action="fail"`` removes the member from all their groups
+  (the barrier's as ``"late"``, the others as ``"left_experiment"``);
+- a ``GroupBarrier``'s ``max_wait_action="fail"`` removes the waiter from all
+  their groups (the barrier's as ``"waited_too_long"``, the others as
+  ``"left_experiment"``);
+- a :class:`~psynet.live_game.PlayLiveGame`'s ``absent_action="fail"``
+  removes a player who didn't play its game from all their groups (the
+  PlayLiveGame's as ``"no_show"`` or ``"left_game"``, the others as
+  ``"left_experiment"``), once the game's result is saved;
+- a group dissolving with ``below_quorum="fail"`` removes them from that group
+  (as ``"group_dissolved"``).
+
 Error recovery passes ``redirect_to_end=False`` because its exit plan handles
 the terminal page.
 
@@ -61,19 +77,32 @@ notification or a dashboard action, the redirect is stored in
 
 The queued redirect is navigation only; it does not keep the current trial
 alive. By the time fail routines run, ``fail()`` has already failed the trial
-on screen. The participant's next POST is stored as a ``Response``, and
-``advance_page`` then applies the redirect before any other timeline logic,
-so ``_finalize_trial`` does not run for that trial. Code must not assume that
-an open page means its trial will complete.
+on screen. The participant's next ``POST /response`` or ``GET /timeline``
+applies the redirect without rebuilding the open page, because that page's
+code may read state that ``fail()`` removed, such as a closed sync group. The
+submitted answer is not stored, and ``_finalize_trial`` does not run for that
+trial. Timeline holds are the exception: they are rebuilt and resumed as
+usual so that their wait is settled. Code must not assume that an open page
+means its trial will complete.
+
+Queuing the redirect also queues a directed ``timeline_hold_wake`` message
+with ``reason="participant_failed"`` and the open page's ``page_uuid``
+(``_queue_failure_redirect``), unless a hold wake was queued for the page,
+so that a page with a group websocket (see ``_arrival_updates_for``)
+reloads ``/timeline`` straight away. Because pub/sub messages are lost
+before the websocket connects, ``arrival_notice_payload``, which the page
+fetches when it connects, reports the same page as ``failed_on_page``. Pages
+without a group websocket still wait for their next request.
 
 Sync groups
 ~~~~~~~~~~~
 
 Removing a failed participant can drop a
-:class:`~psynet.sync.SimpleSyncGroup` below ``min_group_size``. If the group
-does not accept top-ups, it is dissolved at once: the remaining members are
-removed, and failed when ``fail_participants_below_min_size`` is ``True``. A
-barrier applies the same rule if it finds a group below minimum size.
+:class:`~psynet.sync.SimpleSyncGroup` below its ``quorum``. Whether that
+dissolves the group, and what happens to
+its other members, is described in
+:ref:`groups_below_quorum`. A group that accepts top-ups closes once it
+has no active members left, whether they failed, were removed or finished.
 
 Recruiter exit events
 ---------------------

@@ -32,10 +32,15 @@ class CustomTrial(MCMCPTrial):
         age_1 = self.first_stimulus["age"]
         age_2 = self.second_stimulus["age"]
         prompt = Markup(
-            f"<p>Person A is {age_1} years old. "
-            f"Person B is {age_2} years old. "
-            f"Which one is the {occupation}?</p>"
-            f"<em>API output: {self.node.var.api_response['output']}</em>"
+            "<p>Person A is {age_1} years old. "
+            "Person B is {age_2} years old. "
+            "Which one is the {occupation}?</p>"
+            "<em>API output: {api_output}</em>"
+        ).format(
+            age_1=age_1,
+            age_2=age_2,
+            occupation=occupation,
+            api_output=self.node.var.api_response["output"],
         )
         return ModularPage(
             "mcmcp_trial",
@@ -48,6 +53,8 @@ class CustomTrial(MCMCPTrial):
 
 
 class CustomNode(MCMCPNode):
+    async_on_deploy_cpu_heavy = False
+
     def async_on_deploy(self):
         super().async_on_deploy()
         self.var.api_response = self.make_api_call(
@@ -148,7 +155,7 @@ class Exp(psynet.experiment.Experiment):
 
     def test_experiment(self):
         super().test_experiment()
-        time.sleep(1)  # Wait for any async processes to complete
+        time.sleep(1)  # Wait for any async jobs to complete
         nodes = CustomNode.query.all()
         assert len(nodes) > 0
         for n in nodes:
