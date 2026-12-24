@@ -37,9 +37,11 @@ Vision:
   color of a box. ``colors`` sets the colors presented.
 
 .. image:: ../../_static/images/color_blindness.png
+  :width: 480
   :alt: Color blindness test
 
 .. image:: ../../_static/images/color_vocabulary.png
+  :width: 480
   :alt: Color vocabulary test
 
 Headphones and audio:
@@ -57,6 +59,7 @@ Place :class:`~psynet.page.VolumeCalibration` before a headphone test, as in
 the ``headphone_test`` demo.
 
 .. image:: ../../_static/images/headphone_test.png
+  :width: 480
   :alt: Headphone check
 
 Language:

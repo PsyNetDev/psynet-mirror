@@ -563,17 +563,12 @@ class DebugResponsePage(PageMaker):
 
         html = tags.span()
         with html:
-            tags.h3("Page type")
-            tags.p(page_type)
-            tags.p(cls="vspace")
             tags.h3("Answer")
-            tags.pre(answer, style="background-color: #f0f0f0; padding: 10px;")
-            tags.p(cls="vspace")
-            tags.h3("Metadata")
-            tags.pre(
-                tags.html(metadata),
-                style="max-height: 400px; overflow: scroll; background-color: #f0f0f0; padding: 10px;",
-            )
+            tags.pre(answer)
+            tags.p("Page type: ", tags.code(page_type), cls="text-muted")
+            with tags.details(cls="psynet-details"):
+                tags.summary("Metadata")
+                tags.pre(metadata)
 
         return InfoPage(html)
 

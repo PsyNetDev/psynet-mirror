@@ -77,6 +77,7 @@ export class RecordingDevices {
       message.textContent = labels.answer;
       const button = document.createElement("button");
       button.type = "button";
+      button.className = "btn btn-primary";
       button.textContent = labels.screen;
       let finished = false;
       const finish = () => {
@@ -100,6 +101,7 @@ export class RecordingDevices {
       if (labels.skip) {
         const skip = document.createElement("button");
         skip.type = "button";
+        skip.className = "btn btn-outline-primary";
         skip.textContent = labels.skip;
         skip.onclick = () => {
           if (finish()) reject(new Error("Screen recording declined."));

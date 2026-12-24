@@ -18,26 +18,20 @@
 {% block body %}
     {{ browser_detect.body() }}
     {% if not experiment.with_lucid_recruitment() %}
-        <div class="container d-flex align-items-center justify-content-center" style="min-height: 90vh">
-            <div class="psynet-surface">
-                <div class="row overflow-hidden mb-3" style="height: 73px;">
-                    <img id="adlogo" style="display: none" alt="Lab Logo" />
-                </div>
-                <div class="row">
-                    <div class="text-center">
-                        <h3 class="mb-3">
-                            {{ pgettext("consent", "To proceed, click the button below.") }}
-                        </h3>
-                        <button
-                                type="button"
-                                class="btn btn-primary btn-lg"
-                                id="consent"
-                                onClick="start();">
-                            {{ gettext("Next") }}
-                        </button>
-                    </div>
-                </div>
+        <div class="container psynet-surface psynet-standalone">
+            <div class="psynet-standalone-logo">
+                <img id="adlogo" style="display: none" alt="Lab Logo" />
             </div>
+            <h3 class="psynet-question">
+                {{ pgettext("consent", "To proceed, click the button below.") }}
+            </h3>
+            <button
+                    type="button"
+                    class="btn btn-primary btn-lg"
+                    id="consent"
+                    onClick="start();">
+                {{ gettext("Next") }}
+            </button>
         </div>
     {% endif %}
 {% endblock %}

@@ -94,12 +94,6 @@ def render_code_block(code: str, language: str = "") -> str:
     return f'<pre class="highlight"><code class="{language_class.strip()}">{highlighted}</code></pre>'
 
 
-def pygments_css() -> str:
-    """Return CSS for highlighted code blocks."""
-
-    return HtmlFormatter().get_style_defs(".highlight")
-
-
 def render_markdown_document(source: str) -> str:
     """Render Markdown to HTML for reports and notebook cells."""
 

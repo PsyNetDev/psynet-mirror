@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -174,7 +175,10 @@ def test_render_audit_site_publishes_trusted_notebooks_and_escaped_markdown(
 
     index = (site_dir / "index.html").read_text(encoding="utf-8")
     css = (site_dir / "static" / "css" / "audit.css").read_text(encoding="utf-8")
-    assert "max-width: 1180px" in css
+    # The report brings the fonts its stylesheet names.
+    fonts = re.findall(r'url\("(fonts/[^"]+)"\)', css)
+    assert len(fonts) == 3
+    assert all((site_dir / "static" / "css" / font).is_file() for font in fonts)
     assert '<link rel="stylesheet" href="static/css/audit.css">' in index
     assert '<script src="static/js/audit.js"></script>' in index
     # The report contains equations but no figure, so only MathJax is shipped.

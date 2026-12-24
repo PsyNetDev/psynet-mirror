@@ -3,15 +3,14 @@
 {% block title %}{{ pgettext("error", "An error occurred") }}{% endblock %}
 
 {% block body %}
-    <div id="psynet-error-page" class="container my-5 psynet-surface">
+    <div id="psynet-error-page" class="container psynet-surface psynet-standalone">
         <div>
             {# The placeholder stays hidden until theme.html swaps in the themed logos,
                otherwise the browser paints the raw PNG first and then replaces it. #}
-            <div class="row overflow-hidden mb-3" style="height: 73px;">
+            <div class="psynet-standalone-logo">
                 <img id="adlogo" style="display: none" alt="Lab Logo" />
             </div>
             <h1 id="header">{{ pgettext("error", "An error occurred") }}</h1>
-            <hr>
             <div>
                 {% if error_text %}
                     <p id="error-text">{{ error_text }}</p>

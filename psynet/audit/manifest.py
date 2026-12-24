@@ -79,6 +79,12 @@ def audit_css_path() -> Path:
     return _audit_resource_path("audit.css")
 
 
+def audit_font_path(name: str) -> Path:
+    """Return the path of a packaged font, which participant pages use too."""
+
+    return _audit_resource_path("..", "css", "fonts", "font-files", name)
+
+
 def audit_plotly_js_path() -> Path:
     """Return the packaged Plotly.js runtime path."""
 
@@ -541,6 +547,7 @@ __all__ = [
     "STARTER_REPORT",
     "STARTER_TIMELINE",
     "audit_css_path",
+    "audit_font_path",
     "audit_display_title",
     "audit_js_path",
     "audit_mathjax_js_path",

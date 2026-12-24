@@ -11,19 +11,17 @@
 {% block title %}{% if submission_recorded %}{{ confirmation_heading }}{% else %}{{ pgettext("exit_recruiter_prolific", "Submit to Prolific") }}{% endif %}{% endblock %}
 
 {% block body %}
-  <div class="container my-5 psynet-surface">
+  <div class="container psynet-surface psynet-standalone">
     {# The placeholder stays hidden until theme.html swaps in the themed logos,
        otherwise the browser paints the raw PNG first and then replaces it. #}
-    <div class="row overflow-hidden mb-3" style="height: 73px;">
+    <div class="psynet-standalone-logo">
       <img id="adlogo" style="display: none" alt="Lab Logo" />
     </div>
     {% if submission_recorded %}
       <h1 id="header">{{ confirmation_heading }}</h1>
-      <hr>
       <p id="prolific-exit-done">{{ confirmation_body }}</p>
     {% else %}
       <h1 id="header">{{ pgettext("exit_recruiter_prolific", "Submit to Prolific") }}</h1>
-      <hr>
       <p id="prolific-exit-instructions">
         {{ pgettext("exit_recruiter_prolific", "Click below to send your submission to Prolific. You will not need to enter a completion code.") }}
       </p>

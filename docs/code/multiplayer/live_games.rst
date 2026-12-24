@@ -544,8 +544,10 @@ Sending moves:
 
 Showing time:
 
+- ``showTimeLeft(element)`` shows the time left in ``element``: a bar that
+  runs down, with the seconds beside it.
 - ``onTimeLeft(callback)`` calls ``callback`` with the seconds left, with
-  each view and a few times a second, for a countdown.
+  each view and a few times a second, for a countdown of your own.
 - ``gameTime()`` returns the seconds since the game started, the clock of
   ``now`` in the game's methods.
 - ``duration`` and ``secondsLeft()`` give the game's ``duration`` and the
@@ -929,14 +931,15 @@ the game's ``tick`` at the end, if it has one, and then ends the game with
 the reason ``"finished"``, unless the game's ``is_over`` ended it earlier.
 Messages that arrive from then on are rejected with the reason ``"The
 game's time is up."``. The page shows the time left with
-``psynet.liveGame.onTimeLeft``, which gets the seconds left, 0 once the game
-has ended, and ``psynet.liveGame.duration``:
+``psynet.liveGame.showTimeLeft``:
 
 .. code-block:: javascript
 
-    psynet.liveGame.onTimeLeft((left) => {
-      bar.style.width = `${(left / psynet.liveGame.duration) * 100}%`;
-    });
+    psynet.liveGame.showTimeLeft(root.querySelector("#my-time"));
+
+To draw it another way, use ``psynet.liveGame.onTimeLeft``, whose callback
+gets the seconds left, 0 once the game has ended, and
+``psynet.liveGame.duration``.
 
 A game that ends by itself, through its ``is_over``, has a ``timeout``
 instead, in case it doesn't end: participants can't leave the game page until

@@ -246,11 +246,11 @@ def test_media_loading_survives_a_missing_progress_bar():
 
 
 def test_media_bar_does_not_animate_through_colours():
-    """The gradient splash animation belongs to the wait page, not a 6px bar."""
+    """The waiting animation belongs to the wait page, not a 6px bar."""
     js = (resources.files("psynet") / "resources/scripts/psynet.js").read_text(
         encoding="utf-8"
     )
-    assert "colorfadeanim" not in js
+    assert "psynet-waiting" not in js
 
     css = (resources.files("psynet") / "resources/css/participant.css").read_text(
         encoding="utf-8"
@@ -273,7 +273,7 @@ def test_footer_reserves_the_progress_bar_strip():
     assert "var(--psynet-media-progress-height)" in block
 
 
-def test_progress_percentage_is_centred_on_the_track():
+def test_progress_percentage_stands_beside_the_track():
     """Bootstrap draws it inside the fill, which is too narrow early on."""
     source = (
         resources.files("psynet") / "templates" / "macros" / "timeline-shell.html"
@@ -296,18 +296,12 @@ def test_progress_percentage_is_centred_on_the_track():
     css = (resources.files("psynet") / "resources/css/participant.css").read_text(
         encoding="utf-8"
     )
-    # One opaque pill, same grey as the track, so a single text colour reads
-    # over track and fill alike.
     start = css.index("#timeline-progress-label::before {")
     end = css.index("}", start)
     block = css[start:end]
     assert "tabular-nums" in block
-    # The pill matches the rail so it only shows once the fill reaches it.
-    assert "background-color: var(--psynet-chrome-bg)" in block
-    assert "border-radius: 999px" in block
-    assert "line-height: var(--psynet-progress-height)" in block
-    # No clip-path trickery left over from drawing the label twice.
-    assert ".psynet-progress-fill" not in css
+    start = css.index("#timeline-progress-label {")
+    assert "left: 100%" in css[start : css.index("}", start)]
 
 
 def test_media_bar_is_a_thin_rail_at_the_bottom():
@@ -411,7 +405,7 @@ def test_footer_is_in_document_flow_at_every_width():
     css = (resources.files("psynet") / "resources/css/participant.css").read_text(
         encoding="utf-8"
     )
-    root_start = css.index("#timeline-root:has(#footer) {")
+    root_start = css.index("#timeline-root:has(> #main-body, > #footer) {")
     root_rules = css[root_start : css.index("}", root_start)]
     assert "display: flex" in root_rules
     assert "flex-direction: column" in root_rules
@@ -496,8 +490,8 @@ def test_push_button_container_grows_with_its_buttons():
     assert "border:" not in block
 
 
-def test_option_panel_grows_with_its_rows_but_keeps_its_surface():
-    """Option rows are white cards, so the panel behind them stays."""
+def test_option_list_grows_with_its_rows_and_has_no_panel():
+    """Option rows are tiles of their own, so nothing is drawn behind them."""
     css = (resources.files("psynet") / "resources/css/participant.css").read_text(
         encoding="utf-8"
     )
@@ -506,7 +500,7 @@ def test_option_panel_grows_with_its_rows_but_keeps_its_surface():
     block = css[start:end]
     assert "max-height" not in block
     assert "overflow-y" not in block
-    assert "background-color: var(--psynet-surface-sunken)" in block
+    assert "background" not in block
 
 
 @pytest.mark.parametrize("num_media_files, expected_bars", [(0, 0), (2, 1)])
@@ -578,8 +572,8 @@ def test_progress_fill_is_its_own_token():
     assert css.count("--psynet-rail-fill:") == 2
 
 
-def test_footer_is_chrome_rather_than_content():
-    """A white footer read as a stray piece of the content surface."""
+def test_footer_has_its_own_token_in_both_color_schemes():
+    """The footer follows the page, and experiments can retint it alone."""
     css = (resources.files("psynet") / "resources/css/participant.css").read_text(
         encoding="utf-8"
     )
@@ -588,21 +582,21 @@ def test_footer_is_chrome_rather_than_content():
     assert "background-color: var(--psynet-footer-bg)" in css[start:end]
     # Defined for both colour schemes, so dark mode does not fall back to white.
     assert css.count("--psynet-chrome-bg:") == 2
-    assert css.count("--psynet-footer-bg: var(--psynet-chrome-bg)") == 2
+    assert css.count("--psynet-footer-bg: var(--psynet-page-bg)") == 2
 
 
-def test_progress_rail_and_footer_share_the_chrome_tint():
+def test_progress_rail_is_tinted_and_footer_shares_the_page_column():
     """The rail above the page and the footer below it frame the content."""
     css = (resources.files("psynet") / "resources/css/participant.css").read_text(
         encoding="utf-8"
     )
-    start = css.index("#timeline-header .progress {")
+    start = css.index("\n#timeline-header .progress {")
     end = css.index("}", start)
     assert "background-color: var(--psynet-chrome-bg)" in css[start:end]
 
     # Bootstrap's navbar container spreads three items across the whole window;
     # the footer should share the page's column instead.
-    start = css.index("#footer > .container {")
+    start = css.index("\n#footer > .container {")
     end = css.index("}", start)
     block = css[start:end]
     assert "max-width: var(--psynet-content-width)" in block
@@ -708,7 +702,7 @@ def test_reduced_motion_does_not_freeze_every_animation():
     )
     start = css.index("@media (prefers-reduced-motion: reduce)")
     block = css[start : start + 600]
-    assert ".colorfadeanim" in block
+    assert ".psynet-waiting" in block
     assert "*," not in block
     assert "*::before" not in block
     assert "!important" not in block

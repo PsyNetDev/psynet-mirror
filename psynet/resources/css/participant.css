@@ -116,24 +116,31 @@
         "Segoe UI Symbol", "Noto Color Emoji";
 
     /* Neutral ramp */
-    --psynet-page-bg: #eef1f6;
+    --psynet-page-bg: #f3f3f4;
     --psynet-surface: #ffffff;
     /* Channel form of --psynet-surface, for gradients that need alpha. */
     --psynet-surface-rgb: 255 255 255;
-    --psynet-surface-sunken: #f7f9fc;
-    --psynet-border: #dfe5ee;
-    --psynet-border-strong: #c3cedd;
-    --psynet-text: #1f2733;
-    --psynet-text-muted: #5c6b7f;
+    --psynet-surface-sunken: #f7f7f8;
+    --psynet-border: #e2e2e4;
+    --psynet-border-strong: #c9c9cd;
+    --psynet-text: #1b1b1d;
+    --psynet-text-muted: #626266;
+    /* Edge of a control that has no fill of its own, such as a response
+       button. 3.7:1 on the surface; WCAG 1.4.11 asks for 3:1. */
+    --psynet-control-border: #85858a;
+    /* Answers to choose from: soft tiles that need no outline. */
+    --psynet-tile: #f0f0f2;
+    --psynet-tile-hover: #e4e4e7;
 
     /* Progress fill for the timeline rail and the media-download rail. Follows
-       the accent in light mode; dark mode dims it, because a fully saturated
-       accent on a dark rail is the most vivid thing on the page and progress is
+       the accent in light mode; dark mode dims it, because the light
+       accent on a dark rail is the brightest thing on the page and progress is
        not what participants should be looking at. */
     --psynet-rail-fill: var(--psynet-accent);
 
-    /* Accent. White text on this colour is 4.9:1, comfortably above WCAG AA. */
-    --psynet-accent: #3070c8;
+    /* Accent: ink rather than a hue, so that colour on a page belongs to the
+       stimuli. White text on it is 17:1. */
+    --psynet-accent: #1b1b1d;
     /* Fill for solid buttons. Split from the accent because dark mode needs the
        accent to stay light enough to read as link text on a dark surface, while
        a whole button painted that colour is glaring. */
@@ -141,31 +148,24 @@
     --psynet-accent-solid-contrast: var(--psynet-accent-contrast);
     /* Channel form, because Bootstrap composes link and utility colours from
        rgb triples rather than from the hex variables. */
-    --psynet-accent-rgb: 48, 112, 200;
-    --psynet-accent-hover: #275ba4;
-    --psynet-accent-hover-rgb: 39, 91, 164;
-    --psynet-accent-soft: #eaf1fb;
+    --psynet-accent-rgb: 27, 27, 29;
+    --psynet-accent-hover: #3f3f44;
+    --psynet-accent-hover-rgb: 63, 63, 68;
+    --psynet-accent-soft: #ececee;
     --psynet-accent-contrast: #ffffff;
 
-    /* Chrome, as opposed to content: the progress rail above the page and the
-       footer below it. Both are tinted rather than sharing the content surface,
-       and sharing one value ties the top and bottom of the page together.
-       Deliberately deeper than --psynet-page-bg, for three reasons: a tint
-       lighter than the page dissolves into it, since that is what the footer's
-       top edge abuts; an empty progress rail has to be legible against the page
-       before any of it is filled; and the surface-filled footer controls need
-       to differ from the bar behind them rather than relying on their border
-       alone. It cannot go much deeper, though: the footer's control borders are
-       measured against this value and must clear 3:1. */
-    --psynet-chrome-bg: #d8e3f4;
-    /* Separable so an experiment can retint the footer alone. */
-    --psynet-footer-bg: var(--psynet-chrome-bg);
+    /* The progress rail above the page. Deeper than --psynet-page-bg, because
+       an empty rail has to be legible against the page before any of it is
+       filled. */
+    --psynet-chrome-bg: #e6e6e8;
+    /* The footer is part of the page. An experiment can retint it alone; its
+       control borders must stay at 3:1 against this value. */
+    --psynet-footer-bg: var(--psynet-page-bg);
 
     /* Status colours for trial progress stages, event captions, and the
        audio meter. Named CSS colours such as red/green/blue resolve to
-       these, so they stay in the same family as the accent instead of
-       using the browser's primary red, green, and blue. Contrast with
-       the surface is ~5:1, matching the accent. */
+       these instead of the browser's primary red, green, and blue.
+       Contrast with the surface is ~5:1. */
     --psynet-danger: #c0454c;
     /* Solid danger hover/active, as hex so Chrome 105 (the theme's
        :has() floor) does not need color-mix() (Chrome 111+). */
@@ -174,17 +174,21 @@
     --psynet-danger-soft: #fbeff0;
     --psynet-success: #2f7d5b;
     --psynet-warning: #9a6700;
+    --psynet-info: #2f6fc4;
 
     /* Shape and rhythm */
-    --psynet-radius: 14px;
-    --psynet-radius-sm: 10px;
-    --psynet-shadow: 0 1px 2px rgb(16 24 40 / 5%), 0 10px 30px rgb(16 24 40 / 8%);
+    --psynet-radius: 24px;
+    --psynet-radius-sm: 14px;
+    /* Buttons are pills; anything at least half their height does it. */
+    --psynet-radius-button: 2rem;
+    --psynet-shadow: 0 1px 2px rgb(0 0 0 / 3%), 0 14px 40px -12px rgb(0 0 0 / 8%);
     /* Wide enough for stimuli; prose is separately bounded to --psynet-measure. */
     --psynet-content-width: 900px;
     --psynet-measure: 62ch;
     --psynet-focus-ring: 3px solid var(--psynet-accent);
-    /* Tall enough to hold the percentage pill. */
-    --psynet-progress-height: 1rem;
+    --psynet-progress-height: 0.5rem;
+    /* Room for "100%" beside the track. */
+    --psynet-progress-label-width: 3.1rem;
     /* The media-download bar carries no label, so it stays a thin rail. */
     --psynet-media-progress-height: 6px;
     --psynet-audio-meter-height: 10px;
@@ -212,41 +216,44 @@
     --bs-link-hover-color-rgb: var(--psynet-accent-hover-rgb);
     --bs-primary: var(--psynet-accent);
     --bs-primary-rgb: var(--psynet-accent-rgb);
+
 }
 
 [data-bs-theme="dark"] {
     color-scheme: dark;
 
-    --psynet-page-bg: #14181f;
-    --psynet-surface: #1b212b;
-    --psynet-surface-rgb: 27 33 43;
-    --psynet-surface-sunken: #222935;
-    --psynet-border: #333d4d;
-    --psynet-border-strong: #46536a;
-    --psynet-text: #eef1f6;
-    --psynet-text-muted: #a5b1c2;
+    --psynet-page-bg: #111112;
+    --psynet-surface: #1c1c1e;
+    --psynet-surface-rgb: 28 28 30;
+    --psynet-surface-sunken: #242427;
+    --psynet-border: #38383c;
+    --psynet-border-strong: #5c5c62;
+    --psynet-text: #f2f2f3;
+    --psynet-text-muted: #a9a9ae;
+    --psynet-control-border: #85858a;
+    --psynet-tile: #2c2c30;
+    --psynet-tile-hover: #3a3a3f;
 
-    /* Same hue as the accent at roughly two-thirds the saturation. Still 3.45:1
-       against the rail, so the filled portion stays unambiguous. */
-    --psynet-rail-fill: #4a7fbf;
+    /* Greyer than the accent. Still 5:1 against the rail, so the filled portion
+       stays unambiguous. */
+    --psynet-rail-fill: #9d9da3;
 
-    --psynet-accent: #5b9bea;
-    --psynet-accent-rgb: 91, 155, 234;
-    /* Darker than the accent, with a white label rather than a dark one: a
-       button filled with the light accent was the brightest thing on the page.
-       White on this is 4.9:1, and the fill clears 3:1 against the surface. */
-    --psynet-accent-solid: #3a72ba;
-    --psynet-accent-solid-contrast: #ffffff;
-    --psynet-accent-hover: #7db2f2;
-    --psynet-accent-hover-rgb: 125, 178, 242;
-    --psynet-accent-soft: #253449;
-    --psynet-accent-contrast: #0d1218;
+    --psynet-accent: #f2f2f3;
+    --psynet-accent-rgb: 242, 242, 243;
+    /* A shade below the accent: a button filled with it was the brightest thing
+       on the page. The dark label on it is 11:1. */
+    --psynet-accent-solid: #d5d5d8;
+    --psynet-accent-solid-contrast: #1b1b1d;
+    --psynet-accent-hover: #ffffff;
+    --psynet-accent-hover-rgb: 255, 255, 255;
+    --psynet-accent-soft: #333337;
+    --psynet-accent-contrast: #1b1b1d;
 
     /* Same relationships as the light tint, inverted: clearly separated from
        the page, and light enough that the surface-filled controls read against
-       it. Accent and danger stay near 5:1. */
-    --psynet-chrome-bg: #202b3d;
-    --psynet-footer-bg: var(--psynet-chrome-bg);
+       it. */
+    --psynet-chrome-bg: #2a2a2d;
+    --psynet-footer-bg: var(--psynet-page-bg);
 
     --psynet-danger: #e08084;
     --psynet-danger-hover: #c57174;
@@ -254,6 +261,7 @@
     --psynet-danger-soft: #33242a;
     --psynet-success: #5aaa84;
     --psynet-warning: #c4963d;
+    --psynet-info: #6fa8ee;
 
     --psynet-shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 10px 30px rgb(0 0 0 / 45%);
 }
@@ -290,7 +298,7 @@ body {
  * top at max(window bottom, end of content). Long pages therefore give the whole
  * window to their content, while short pages still finish at the window edge.
  */
-#timeline-root:has(#footer) {
+#timeline-root:has(> #main-body, > #footer) {
     display: flex;
     flex-direction: column;
     min-height: 100vh;
@@ -313,14 +321,106 @@ body:has(#timeline-root > #media-download-progress-bar:not([hidden])) {
     background-color: var(--psynet-surface);
     max-width: var(--psynet-content-width);
     margin-inline: auto;
-    padding: 2.75rem 3rem 2.5rem;
+    padding: 3.5rem 3rem 2.5rem;
     border: 1px solid var(--psynet-border);
     border-radius: var(--psynet-radius);
     box-shadow: var(--psynet-shadow);
 }
 
+/*
+ * Every page has the same height unless its content needs more, with the
+ * content in the middle and Next at the bottom. Next therefore stays in one
+ * place from page to page.
+ */
 #main-body.psynet-surface {
-    margin-block: 2.25rem 2.25rem;
+    /* 36rem, or what a lower window leaves between the progress and the footer. */
+    flex: 0 1 36rem;
+    margin-block: 1rem 2.25rem;
+    align-content: center;
+}
+
+@media (min-width: 721px) {
+    /* A height of its own lets the root shrink the page's card. Pages with more
+       content than fits still grow, and scroll. */
+    #timeline-root:has(> #main-body.psynet-surface) {
+        height: 100vh;
+        height: 100dvh;
+    }
+
+    #timeline-root:has(> #main-body.psynet-surface):has(> #media-download-progress-bar:not([hidden])) {
+        height: calc(100dvh - var(--psynet-media-progress-height));
+        min-height: 0;
+    }
+
+    #timeline-root > :not(#main-body) {
+        flex-shrink: 0;
+    }
+}
+
+#main-body > .psynet-actions,
+#main-body > :has(.push-button-container > #Finish:only-child),
+#main-body > .push-button-container:has(> #Finish:only-child) {
+    /* As far down as the surface allows. */
+    position: sticky;
+    top: 100vh;
+}
+
+/*
+ * The pages before and after the timeline: a card of the same height as the
+ * timeline's, with the logo at the top and the button at the bottom.
+ */
+.psynet-standalone {
+    display: flex;
+    flex-direction: column;
+    min-height: min(36rem, 100dvh - 6rem);
+    margin-block: 3rem;
+}
+
+.psynet-standalone > div:not(.psynet-standalone-logo) {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+}
+
+.psynet-standalone-content {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+}
+
+.psynet-standalone-logo {
+    margin-bottom: 1.5rem;
+}
+
+/* What follows the logo stands in the middle. */
+.psynet-standalone > :is(h1, h3):first-of-type,
+.psynet-standalone-logo + h1,
+.psynet-standalone-content > :first-child {
+    margin-top: auto;
+}
+
+.psynet-standalone > :last-child:not(.btn, div),
+.psynet-standalone > p:nth-last-child(1) {
+    margin-bottom: auto;
+}
+
+.psynet-standalone .btn-lg {
+    align-self: center;
+    margin-top: auto;
+}
+
+.psynet-standalone-content > .alert {
+    margin-bottom: 2rem;
+}
+
+.psynet-standalone-note {
+    color: var(--psynet-text-muted);
+    font-size: 0.875rem;
+}
+
+/* A heading needs no line under it. */
+:is(h1, h2, h3) + hr {
+    display: none;
 }
 
 @media (max-width: 720px) {
@@ -333,8 +433,46 @@ body:has(#timeline-root > #media-download-progress-bar:not([hidden])) {
         width: auto;
     }
 
+    /* On phones, the page is the surface. `:where` keeps the rule as weak as
+       `:root`, so an experiment's own footer color still wins. */
+    :root:where(:has(#main-body.psynet-surface)) {
+        --psynet-footer-bg: var(--psynet-surface);
+    }
+
+    .psynet-standalone {
+        min-height: 100dvh;
+        margin: 0;
+        border: 0;
+        border-radius: 0;
+        box-shadow: none;
+    }
+
+    .psynet-standalone .btn-lg {
+        align-self: stretch;
+    }
+
+    body:has(#main-body.psynet-surface, .psynet-standalone) {
+        background-color: var(--psynet-surface);
+    }
+
+    /* In line with the text above; the reward has some padding of its own. */
+    #main-body.psynet-surface ~ #footer > .container {
+        padding-inline: 0.5rem 1.25rem;
+    }
+
     #main-body.psynet-surface {
-        margin-block: 0.75rem;
+        flex: 1 0 auto;
+        min-height: 0;
+        margin: 0;
+        /* The time left, or what the page waits for, fits above the text. */
+        padding: 2.5rem 1.25rem 1.5rem;
+        border: 0;
+        border-radius: 0;
+        box-shadow: none;
+    }
+
+    #next-button {
+        flex: 1 1 auto;
     }
 }
 
@@ -352,10 +490,29 @@ h1, h2, h3, h4, h5, h6,
    theme's accent. Reference codes are the main use on participant pages. */
 code {
     color: var(--psynet-text);
-    background-color: var(--psynet-surface-sunken);
-    padding: 0.1rem 0.3rem;
-    border: 1px solid var(--psynet-border);
-    border-radius: 4px;
+    background-color: var(--psynet-tile);
+    padding: 0.2rem 0.5rem;
+    border-radius: 8px;
+}
+
+/* Notices are tiles, as everything else that stands apart. Only errors have a
+   colour of their own. */
+.alert {
+    --bs-alert-bg: var(--psynet-tile);
+    --bs-alert-border-color: transparent;
+    --bs-alert-color: var(--psynet-text);
+    --bs-alert-link-color: var(--psynet-text);
+    padding: 1rem 1.25rem;
+    border: 0;
+    border-radius: 18px;
+}
+
+.alert-danger {
+    --bs-alert-bg: var(--psynet-danger-soft);
+}
+
+.alert-heading {
+    font-size: 1.125rem;
 }
 
 /* Bound the measure so prose stays readable on wide screens. */
@@ -370,7 +527,115 @@ code {
 #prompt-text {
     margin-inline: auto;
     margin-bottom: 2rem;
+    font-size: 1.125rem;
     text-wrap: pretty;
+}
+
+/* One short line, such as a question. */
+.psynet-question,
+#prompt-text.psynet-question {
+    max-width: 24em;
+    font-size: clamp(1.375rem, 1.2rem + 0.7vw, 1.625rem);
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.022em;
+    text-align: center;
+    text-wrap: balance;
+    margin-inline: auto;
+}
+
+/* Text under a picture; a larger margin_bottom of the ImagePrompt wins. */
+#prompt-image ~ #prompt-text:not(:empty) {
+    margin-top: 1.5rem;
+}
+
+/* A short line above the question, such as the number of the trial. */
+.psynet-eyebrow {
+    margin: 0 0 1rem;
+    color: var(--psynet-text-muted);
+    font-size: 0.95rem;
+    font-weight: 500;
+    text-align: center;
+}
+
+/* A short line below the question, such as which keys to press. */
+.psynet-hint {
+    margin: 0.75rem 0 0;
+    color: var(--psynet-text-muted);
+    font-size: 1rem;
+    text-align: center;
+}
+
+#prompt-text > :last-child {
+    margin-bottom: 0;
+}
+
+/* Shows that a sound is playing: three strings, flat at rest, that vibrate
+   between two pins. They look the same for every sound, so they tell
+   participants nothing about it. */
+.psynet-playing {
+    display: grid;
+    place-items: center;
+    height: 5.5rem;
+    margin-bottom: 1.5rem;
+    color: var(--psynet-accent);
+}
+
+.psynet-playing svg {
+    width: min(16rem, 80%);
+    overflow: visible;
+}
+
+.psynet-playing circle {
+    fill: currentColor;
+}
+
+.psynet-playing :is(g, path) {
+    transform-origin: 0 32px;
+}
+
+/* The strings swell when the sound starts and settle when it stops. */
+.psynet-playing g {
+    transform: scaleY(0);
+    transition: transform 0.45s cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+
+.psynet-playing path {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.5;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+    animation: psynet-playing 0.62s ease-in-out -0.1s infinite alternate paused;
+}
+
+.psynet-playing path:nth-child(1) { opacity: 0.22; animation-duration: 0.41s; }
+.psynet-playing path:nth-child(2) { opacity: 0.45; animation-duration: 0.5s; }
+
+.psynet-playing--on g {
+    transform: none;
+}
+
+.psynet-playing--on path {
+    animation-play-state: running;
+}
+
+@keyframes psynet-playing {
+    from { transform: scaleY(1); }
+    to { transform: scaleY(-1); }
+}
+
+/* An emoji or a small picture that a question is about. */
+.psynet-picture {
+    display: grid;
+    place-items: center;
+    width: min(15rem, 62vw);
+    aspect-ratio: 1;
+    margin: 0 auto 1.75rem;
+    border-radius: 3rem;
+    background: var(--psynet-picture-bg, var(--psynet-tile));
+    font-size: min(8rem, 33vw);
+    line-height: 1;
 }
 
 .vspace {
@@ -383,8 +648,12 @@ code {
 /* ------------------------------------------------------------------ */
 
 .btn {
-    --bs-btn-border-radius: 8px;
+    --bs-btn-border-radius: var(--psynet-radius-button);
+    --bs-btn-border-radius-lg: var(--psynet-radius-button);
+    --bs-btn-border-radius-sm: var(--psynet-radius-button);
+    --bs-btn-padding-x: 1.1rem;
     font-weight: 500;
+    letter-spacing: -0.011em;
 }
 
 .btn-primary {
@@ -396,6 +665,145 @@ code {
     --bs-btn-hover-color: var(--psynet-accent-contrast);
     --bs-btn-active-bg: var(--psynet-accent-hover);
     --bs-btn-active-border-color: var(--psynet-accent-hover);
+    --bs-btn-disabled-bg: var(--psynet-accent-solid);
+    --bs-btn-disabled-border-color: var(--psynet-accent-solid);
+    --bs-btn-disabled-color: var(--psynet-accent-solid-contrast);
+}
+
+/* SurveyJS draws its own controls; these are the names its theme reads. */
+#surveyContainer {
+    --font-family: var(--psynet-font-sans);
+    --primary: var(--psynet-accent);
+    --primary-light: var(--psynet-accent-soft);
+    --green-light: var(--psynet-accent-soft);
+    --primary-foreground: var(--psynet-accent-contrast);
+    --foreground: var(--psynet-text);
+    --foreground-light: var(--psynet-text-muted);
+    --background: var(--psynet-surface);
+    --background-dim: var(--psynet-surface);
+    --background-dim-light: var(--psynet-surface-sunken);
+    --border: var(--psynet-border-strong);
+}
+
+#surveyContainer,
+#surveyContainer * {
+    font-family: var(--psynet-font-sans);
+}
+
+#surveyContainer .sd-btn {
+    border-radius: var(--psynet-radius-button);
+}
+
+/* The survey starts at the edge of the page's text and uses its spacing. */
+#surveyContainer .sd-page,
+#surveyContainer .sd-body__navigation {
+    padding-inline: 0;
+}
+
+#surveyContainer .sd-page {
+    padding-top: 0.5rem;
+}
+
+#surveyContainer .sd-page__row:not(.sd-row--multiple) {
+    margin-top: 2rem;
+}
+
+#surveyContainer .sd-element--with-frame {
+    padding: 0;
+}
+
+#surveyContainer .sd-question__header--location-top {
+    padding-block: 0 0.6rem;
+}
+
+#surveyContainer .sd-element__num {
+    float: none;
+    width: auto;
+    margin: 0;
+    padding: 0;
+    color: inherit;
+    font-size: 1rem;
+}
+
+#surveyContainer .sv-ranking-item__index {
+    background-color: var(--psynet-accent-soft);
+}
+
+#surveyContainer .sd-rating__item {
+    background-color: var(--psynet-tile);
+    border: 0;
+    box-shadow: none;
+}
+
+/* Next and Complete look like PsyNet's own Next button. */
+#surveyContainer .sd-body__navigation {
+    justify-content: center;
+}
+
+#surveyContainer .sd-body__navigation .sv-action {
+    flex: none;
+    width: auto;
+}
+
+#surveyContainer .sd-body__navigation .sd-btn {
+    width: auto;
+    min-width: 9rem;
+    padding: 0.7rem 2rem;
+    background-color: var(--psynet-tile);
+    border: 1px solid transparent;
+    box-shadow: none;
+    color: var(--psynet-text);
+    font-size: 1.1rem !important;
+}
+
+#surveyContainer .sd-body__navigation :is(.sd-navigation__next-btn, .sd-navigation__complete-btn) {
+    background-color: var(--psynet-accent-solid);
+    border-color: var(--psynet-accent-solid);
+    color: var(--psynet-accent-solid-contrast);
+}
+
+#surveyContainer .sd-input,
+#surveyContainer .sv-popup__container {
+    border-radius: 18px;
+}
+
+#surveyContainer .sd-input:not(.sd-input--error) {
+    background-color: var(--psynet-tile);
+    box-shadow: none;
+}
+
+#surveyContainer .sd-input:focus:not(.sd-input--error) {
+    box-shadow: inset 0 0 0 2px var(--psynet-control-border);
+}
+
+/* Response buttons are answers, not the way on, so they are grey and leave the
+   solid fill to Next. A button on its own, such as Finish, is the way on. */
+.push-button-container .btn-primary:not(:only-of-type) {
+    --bs-btn-bg: var(--psynet-tile);
+    --bs-btn-border-color: var(--psynet-tile);
+    --bs-btn-color: var(--psynet-text);
+    --bs-btn-hover-bg: var(--psynet-tile-hover);
+    --bs-btn-hover-border-color: var(--psynet-tile-hover);
+    --bs-btn-hover-color: var(--psynet-text);
+    --bs-btn-active-bg: var(--psynet-accent-solid);
+    --bs-btn-active-border-color: var(--psynet-accent-solid);
+    --bs-btn-active-color: var(--psynet-accent-solid-contrast);
+    --bs-btn-disabled-bg: var(--psynet-tile);
+    --bs-btn-disabled-border-color: var(--psynet-tile);
+    --bs-btn-disabled-color: var(--psynet-text);
+}
+
+/* The chosen one of several, while the answer can still be changed. */
+.push-button-container .btn-success {
+    --bs-btn-bg: var(--psynet-accent-solid);
+    --bs-btn-border-color: var(--psynet-accent-solid);
+    --bs-btn-color: var(--psynet-accent-solid-contrast);
+    --bs-btn-hover-bg: var(--psynet-accent-hover);
+    --bs-btn-hover-border-color: var(--psynet-accent-hover);
+    --bs-btn-hover-color: var(--psynet-accent-contrast);
+    --bs-btn-active-bg: var(--psynet-accent-hover);
+    --bs-btn-active-border-color: var(--psynet-accent-hover);
+    --bs-btn-active-color: var(--psynet-accent-contrast);
     --bs-btn-disabled-bg: var(--psynet-accent-solid);
     --bs-btn-disabled-border-color: var(--psynet-accent-solid);
     --bs-btn-disabled-color: var(--psynet-accent-solid-contrast);
@@ -417,6 +825,21 @@ code {
     --bs-btn-disabled-bg: var(--psynet-danger);
     --bs-btn-disabled-border-color: var(--psynet-danger);
     --bs-btn-disabled-color: #ffffff;
+}
+
+.btn-outline-primary {
+    --bs-btn-bg: var(--psynet-tile);
+    --bs-btn-color: var(--psynet-accent);
+    --bs-btn-border-color: transparent;
+    --bs-btn-hover-bg: var(--psynet-tile-hover);
+    --bs-btn-hover-border-color: transparent;
+    --bs-btn-hover-color: var(--psynet-accent);
+    --bs-btn-active-bg: var(--psynet-accent-solid);
+    --bs-btn-active-border-color: var(--psynet-accent-solid);
+    --bs-btn-active-color: var(--psynet-accent-solid-contrast);
+    --bs-btn-disabled-bg: var(--psynet-tile);
+    --bs-btn-disabled-border-color: transparent;
+    --bs-btn-disabled-color: var(--psynet-text-muted);
 }
 
 .btn-outline-danger {
@@ -451,21 +874,15 @@ code {
  * that the whole row is clickable. Native radios are roughly 21px across, which
  * is well below the 44px recommended minimum for touch targets.
  */
-/* The panel stays: option rows are white cards, so without a background behind
-   them the list has no visible extent. It grows with its rows, though, so a long
-   list scrolls the page rather than introducing a second scrollbar inside the
-   control, matching .push-button-container. */
+/* The list grows with its rows, so a long one scrolls the page rather than
+   introducing a second scrollbar inside the control. */
 .psynet-options {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 0.35rem;
+    gap: 0.6rem;
     max-width: 460px;
     margin-inline: auto;
-    padding: 0.9rem 1rem;
-    background-color: var(--psynet-surface-sunken);
-    border: 1px solid var(--psynet-border);
-    border-radius: var(--psynet-radius-sm);
     text-align: start;
 }
 
@@ -484,34 +901,81 @@ code {
     display: flex;
     align-items: center;
     gap: 0.75rem;
-    min-height: 46px;
-    padding: 0.65rem 0.9rem;
-    background-color: var(--psynet-surface);
-    border: 1px solid var(--psynet-border);
-    border-radius: 8px;
+    min-height: 56px;
+    padding: 0.8rem 1.15rem;
+    background-color: var(--psynet-tile);
+    border-radius: 18px;
+    font-weight: 500;
     cursor: pointer;
-    transition: background-color 0.12s ease, border-color 0.12s ease;
+    transition: background-color 0.12s ease;
 }
 
 .psynet-option:hover {
-    background-color: var(--psynet-accent-soft);
-    border-color: var(--psynet-border-strong);
+    background-color: var(--psynet-tile-hover);
 }
 
 .psynet-option:has(input:checked) {
-    background-color: var(--psynet-accent-soft);
-    border-color: var(--psynet-accent);
-    box-shadow: inset 0 0 0 1px var(--psynet-accent);
+    background-color: var(--psynet-surface);
+    box-shadow: inset 0 0 0 2px var(--psynet-accent);
 }
 
-.psynet-option input[type="radio"],
-.psynet-option input[type="checkbox"] {
-    flex: none;
-    width: 1.15rem;
-    height: 1.15rem;
-    margin: 0;
+/* Browsers otherwise tint checkboxes, radio buttons and sliders blue. */
+input,
+progress {
     accent-color: var(--psynet-accent);
+}
+
+/* Radio buttons and checkboxes, drawn like the rest of the page. */
+.psynet-option input[type="radio"],
+.psynet-option input[type="checkbox"],
+#audio-prompt-loop-input {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    margin: 0;
+    -webkit-appearance: none;
+    appearance: none;
+    background: var(--psynet-surface);
+    border: 2px solid var(--psynet-control-border);
+    border-radius: 50%;
     cursor: pointer;
+}
+
+.psynet-option input[type="checkbox"],
+#audio-prompt-loop-input {
+    border-radius: 0.5rem;
+}
+
+.psynet-option input:is([type="radio"], [type="checkbox"]):checked,
+#audio-prompt-loop-input:checked {
+    background: var(--psynet-accent-solid);
+    border-color: var(--psynet-accent-solid);
+}
+
+.psynet-option input:is([type="radio"], [type="checkbox"])::before,
+#audio-prompt-loop-input::before {
+    content: "";
+    width: 0.6rem;
+    height: 0.6rem;
+    border-radius: 50%;
+    background: var(--psynet-accent-solid-contrast);
+    scale: 0;
+    transition: scale 0.14s ease;
+}
+
+.psynet-option input[type="checkbox"]::before,
+#audio-prompt-loop-input::before {
+    width: 0.9rem;
+    height: 0.9rem;
+    border-radius: 0;
+    clip-path: polygon(14% 47%, 5% 59%, 38% 88%, 96% 22%, 85% 12%, 37% 66%);
+}
+
+.psynet-option input:is([type="radio"], [type="checkbox"]):checked::before,
+#audio-prompt-loop-input:checked::before {
+    scale: 1;
 }
 
 .psynet-option-label {
@@ -522,11 +986,195 @@ code {
    label of the final option. */
 .psynet-option-label > input[type="text"] {
     width: 100%;
-    padding: 0.3rem 0.5rem;
+    padding: 0.3rem 0.7rem;
     background-color: var(--psynet-surface);
     color: var(--psynet-text);
-    border: 1px solid var(--psynet-border-strong);
-    border-radius: 6px;
+    border: 0;
+    border-radius: 10px;
+}
+
+/* The picture or video that a slider changes keeps clear of the text below. */
+#media-container:not(:empty) {
+    margin-bottom: 1.25rem;
+}
+
+#slider-current-stimulus {
+    border-radius: 28px;
+    overflow: hidden;
+}
+
+/* Values and code, such as the answer that DebugResponsePage shows. */
+#main-body pre {
+    max-height: 25rem;
+    margin: 0 0 1rem;
+    padding: 0.85rem 1rem;
+    overflow: auto;
+    background: var(--psynet-surface-sunken);
+    border-radius: var(--psynet-radius-sm);
+    font-size: 0.85rem;
+    line-height: 1.55;
+}
+
+.psynet-details {
+    margin: 1rem 0;
+}
+
+.psynet-details summary {
+    width: fit-content;
+    margin-bottom: 0.6rem;
+    color: var(--psynet-text-muted);
+    cursor: pointer;
+}
+
+/* Rating scales: a row of round buttons with the ends of the scale described
+   below it. Each radio button covers its circle, so it stays clickable and
+   keeps its keyboard behaviour. */
+.psynet-ratings {
+    container-type: inline-size;
+    display: grid;
+    gap: 2.25rem;
+    max-width: 520px;
+    margin: 1.5rem auto 2.25rem;
+}
+
+.psynet-rating {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.psynet-rating legend {
+    float: none;
+    margin: 0 0 0.9rem;
+    font-size: 1.05rem;
+    font-weight: 600;
+    line-height: 1.4;
+    text-align: center;
+}
+
+.psynet-rating-required {
+    color: var(--psynet-danger);
+}
+
+.psynet-rating-description {
+    margin: -0.5rem 0 0.9rem;
+    color: var(--psynet-text-muted);
+    text-align: center;
+}
+
+.psynet-rating-scale {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.55rem 1rem;
+    max-width: calc(var(--steps) * 5.5rem);
+    margin-inline: auto;
+}
+
+.psynet-rating-items {
+    grid-row: 1;
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    gap: 0.25rem;
+}
+
+.psynet-rating-min,
+.psynet-rating-max {
+    grid-row: 2;
+    color: var(--psynet-text-muted);
+    font-size: 0.95rem;
+    line-height: 1.35;
+}
+
+.psynet-rating-max {
+    grid-column: 2;
+    text-align: end;
+}
+
+.psynet-rating-item {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: 0 1 3.75rem;
+    min-width: 0;
+    aspect-ratio: 1;
+    background: var(--psynet-tile);
+    border-radius: 4rem;
+    font-size: 1.15rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+}
+
+.psynet-rating-item input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: inherit;
+}
+
+.psynet-rating-item:hover {
+    background: var(--psynet-tile-hover);
+}
+
+.psynet-rating-item:has(:checked) {
+    background: var(--psynet-accent-solid);
+    color: var(--psynet-accent-solid-contrast);
+}
+
+.psynet-rating-item:has(:focus-visible) {
+    outline: var(--psynet-focus-ring);
+    outline-offset: 2px;
+}
+
+/* Labels made of words get wider buttons. */
+.psynet-rating--words .psynet-rating-scale {
+    max-width: none;
+}
+
+.psynet-rating--words .psynet-rating-items {
+    display: grid;
+    grid-template-columns: repeat(var(--steps), minmax(0, 1fr));
+    gap: 0.5rem;
+}
+
+.psynet-rating--words .psynet-rating-item {
+    min-height: 3rem;
+    aspect-ratio: auto;
+    padding: 0.4rem 0.6rem;
+    border-radius: var(--psynet-radius-sm);
+    line-height: 1.25;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.psynet-rating-error {
+    margin: 0.75rem 0 0;
+    color: var(--psynet-danger);
+    text-align: center;
+}
+
+.psynet-rating-error:empty {
+    display: none;
+}
+
+@container (max-width: 30em) {
+    /* Words go below each other, between the descriptions of the two ends. */
+    .psynet-rating--words .psynet-rating-scale,
+    .psynet-rating--words .psynet-rating-items {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .psynet-rating--words .psynet-rating-scale > * {
+        grid-row: auto;
+        grid-column: 1;
+        text-align: center;
+    }
 }
 
 /* Push buttons sit directly on the content surface. The list grows with
@@ -544,8 +1192,46 @@ code {
 .push-button-container--vertical {
     flex-direction: column;
     flex-wrap: nowrap;
-    align-items: center;
+    align-items: stretch;
     max-width: 460px;
+}
+
+.push-button-container .push-button {
+    min-width: 3.5rem;
+    min-height: 56px;
+    padding: 0.8rem 1.25rem;
+    border-radius: 18px;
+    font-size: 1.0625rem;
+}
+
+/* Buttons give way a little under the finger. */
+.btn,
+.psynet-option,
+.psynet-rating-item {
+    transition: background-color 0.12s ease, box-shadow 0.12s ease,
+        color 0.12s ease, scale 0.12s ease;
+}
+
+.btn:active,
+.psynet-option:active,
+.psynet-rating-item:active {
+    scale: 0.97;
+}
+
+/* Two or three answers are wide; more, such as a row of numbers, are not. */
+/* A button without alternatives is an action, like Next. */
+.push-button-container .push-button:only-of-type {
+    border-radius: var(--psynet-radius-button);
+}
+
+.push-button-container:not(:has(.push-button:nth-of-type(4))) .push-button {
+    min-width: 9rem;
+}
+
+.push-button kbd {
+    margin-inline-start: 0.35rem;
+    background: var(--psynet-surface);
+    color: var(--psynet-text);
 }
 
 /* A clicked button waiting for its submission keeps its size; the spinner
@@ -579,6 +1265,13 @@ code {
     flex: 1 1 240px;
 }
 
+.psynet-consent-actions .btn-outline-danger {
+    --bs-btn-bg: var(--psynet-tile);
+    --bs-btn-border-color: transparent;
+    --bs-btn-hover-border-color: transparent;
+    --bs-btn-active-border-color: transparent;
+}
+
 /* Trailing page actions (Next, Reset) form a single centred row. */
 .psynet-actions {
     display: flex;
@@ -599,54 +1292,214 @@ code {
     grid-column: 2;
 }
 
+/* On phones, both share the width of the page. */
+@media (max-width: 720px) {
+    .psynet-actions-with-back {
+        display: flex;
+    }
+}
+
 /* Narrower than Next, so that both fit on a phone. */
 .psynet-back-button {
     justify-self: end;
     min-height: 46px;
-    /* An accent outline, so that it reads as a live button next to Next and
-       stands apart from its faint grey disabled state. */
-    --bs-btn-color: var(--psynet-accent);
-    --bs-btn-border-color: var(--psynet-accent);
-    --bs-btn-hover-color: var(--psynet-accent-hover);
-    --bs-btn-hover-bg: var(--psynet-accent-soft);
-    --bs-btn-hover-border-color: var(--psynet-accent-hover);
-    --bs-btn-active-color: var(--psynet-accent-hover);
-    --bs-btn-active-bg: var(--psynet-accent-soft);
-    --bs-btn-active-border-color: var(--psynet-accent-hover);
+    /* A soft tile next to Next; without its tile while there is no way back. */
+    --bs-btn-color: var(--psynet-text);
+    --bs-btn-bg: var(--psynet-tile);
+    --bs-btn-border-color: var(--psynet-tile);
+    --bs-btn-hover-color: var(--psynet-text);
+    --bs-btn-hover-bg: var(--psynet-tile-hover);
+    --bs-btn-hover-border-color: var(--psynet-tile-hover);
+    --bs-btn-active-color: var(--psynet-text);
+    --bs-btn-active-bg: var(--psynet-tile-hover);
+    --bs-btn-active-border-color: var(--psynet-tile-hover);
     --bs-btn-disabled-color: var(--psynet-text-muted);
     --bs-btn-disabled-bg: transparent;
-    --bs-btn-disabled-border-color: var(--psynet-border);
+    --bs-btn-disabled-border-color: transparent;
     --bs-btn-disabled-opacity: 0.6;
 }
 
 #next-button,
 #reset-button {
-    min-width: 136px;
-    min-height: 46px;
+    min-width: 11rem;
+    min-height: 54px;
+}
+
+/* Clearing an answer is a side road next to Next. */
+#reset-button {
+    --bs-btn-bg: var(--psynet-accent-soft);
+    --bs-btn-border-color: var(--psynet-accent-soft);
+    --bs-btn-color: var(--psynet-text);
+    --bs-btn-hover-bg: var(--psynet-border-strong);
+    --bs-btn-hover-border-color: var(--psynet-border-strong);
+    --bs-btn-hover-color: var(--psynet-text);
+    --bs-btn-active-bg: var(--psynet-border-strong);
+    --bs-btn-active-border-color: var(--psynet-border-strong);
+    --bs-btn-active-color: var(--psynet-text);
+    --bs-btn-disabled-bg: var(--psynet-accent-soft);
+    --bs-btn-disabled-border-color: var(--psynet-accent-soft);
+    --bs-btn-disabled-color: var(--psynet-text);
 }
 
 .form-control,
 .form-select {
-    border-color: var(--psynet-border-strong);
-    border-radius: 8px;
-    min-height: 46px;
+    min-height: 56px;
+    padding: 0.8rem 1.15rem;
+    background-color: var(--psynet-tile);
+    border: 0;
+    border-radius: 18px;
+    font-weight: 500;
 }
 
 .form-control:focus,
 .form-select:focus {
-    border-color: var(--psynet-accent);
-    box-shadow: 0 0 0 0.2rem var(--psynet-accent-soft);
+    background-color: var(--psynet-tile);
+    box-shadow: inset 0 0 0 2px var(--psynet-control-border);
+}
+
+#number-input {
+    max-width: 14rem;
+    height: 4rem;
+    font-size: 1.75rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+#text-input {
+    max-width: 30rem;
+    padding-inline: 1.1rem;
+    font-size: 1.125rem;
+}
+
+/* Sliders: a thick track and a thumb that is easy to grab. The slider macros
+   set their own look, which these selectors outweigh. */
+input.slider-range[type="range"] {
+    height: 2.5rem;
+    margin-block: 0.75rem;
+    background: transparent;
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+input.slider-range[type="range"]::-webkit-slider-runnable-track {
+    height: 10px;
+    background: var(--psynet-tile-hover);
+    border: 0;
+    border-radius: 999px;
+}
+
+input.slider-range[type="range"]::-moz-range-track {
+    height: 10px;
+    background: var(--psynet-tile-hover);
+    border: 0;
+    border-radius: 999px;
+}
+
+input.slider-range[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 30px;
+    height: 30px;
+    margin-top: -10px;
+    background: var(--psynet-accent);
+    border: 4px solid var(--psynet-surface);
+    border-radius: 50%;
+    box-shadow: 0 1px 6px rgb(0 0 0 / 30%);
+}
+
+input.slider-range[type="range"]::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+    background: var(--psynet-accent);
+    border: 4px solid var(--psynet-surface);
+    border-radius: 50%;
+    box-shadow: 0 1px 6px rgb(0 0 0 / 30%);
+}
+
+input.slider-range[type="range"]:disabled::-webkit-slider-thumb {
+    background: var(--psynet-border-strong);
+    border-color: var(--psynet-surface);
+}
+
+/* Play and Stop carry their symbols, drawn in the button's own colour. */
+.audio-prompt-button,
+.record-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 54px;
+    padding-inline: 1.5rem;
+    font-size: 1.0625rem;
+}
+
+.audio-prompt-button::before,
+.record-button::before {
+    content: "";
+    width: 0.95rem;
+    height: 1.05rem;
+    background: currentcolor;
+    clip-path: polygon(8% 0, 100% 50%, 8% 100%);
+}
+
+/* Loop is a switch between the two, in the shape of the buttons beside it. */
+#audio-prompt-loop,
+#record-loop label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 54px;
+    padding-inline: 1.25rem;
+    background: var(--psynet-tile);
+    border-radius: 999px;
+    font-size: 1.0625rem;
+    font-weight: 500;
+}
+
+#audio-prompt-stop,
+.record-button.btn {
+    --bs-btn-bg: var(--psynet-tile);
+    --bs-btn-border-color: var(--psynet-tile);
+    --bs-btn-color: var(--psynet-text);
+    --bs-btn-hover-bg: var(--psynet-tile-hover);
+    --bs-btn-hover-border-color: var(--psynet-tile-hover);
+    --bs-btn-hover-color: var(--psynet-text);
+    --bs-btn-active-bg: var(--psynet-tile-hover);
+    --bs-btn-active-border-color: var(--psynet-tile-hover);
+    --bs-btn-active-color: var(--psynet-text);
+    --bs-btn-disabled-bg: var(--psynet-tile);
+    --bs-btn-disabled-border-color: var(--psynet-tile);
+    --bs-btn-disabled-color: var(--psynet-text);
+}
+
+#btn-record-record::before {
+    width: 0.95rem;
+    height: 0.95rem;
+    border-radius: 50%;
+    background: var(--psynet-danger);
+    clip-path: none;
+}
+
+#audio-prompt-stop::before,
+#btn-record-stop::before {
+    width: 0.8rem;
+    height: 0.8rem;
+    border-radius: 2px;
+    clip-path: none;
 }
 
 /* A visible keyboard focus indicator was previously missing throughout. */
 .btn:focus-visible,
 a:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
-.psynet-option:focus-within {
+input:not(.form-control):focus-visible,
+select:not(.form-select):focus-visible,
+textarea:not(.form-control):focus-visible,
+.psynet-option:has(:focus-visible) {
     outline: var(--psynet-focus-ring);
     outline-offset: 2px;
+}
+
+/* One ring is enough; Bootstrap adds a blue one of its own. */
+.btn:focus-visible {
+    box-shadow: none;
 }
 
 /*
@@ -654,7 +1507,7 @@ textarea:focus-visible,
  * The previous 500px table overflowed phones; the previous 50px canvas
  * sat as a solid brick that did not follow the theme. Wrapping keeps the
  * caption inside the viewport; the track uses the same sunken surface
- * and square corners as the trial progress bar.
+ * and round ends as the trial progress bar.
  */
 .audio-meter-block {
     margin-block: 1.25rem;
@@ -675,9 +1528,8 @@ textarea:focus-visible,
     max-width: 100%;
     min-width: 0;
     height: var(--psynet-audio-meter-height);
-    background-color: var(--psynet-surface-sunken);
-    border: 1px solid var(--psynet-border);
-    border-radius: 0;
+    background-color: var(--psynet-tile);
+    border-radius: 999px;
     overflow: hidden;
 }
 
@@ -711,56 +1563,62 @@ textarea:focus-visible,
 /* Chrome: progress bar, footer, modals                                */
 /* ------------------------------------------------------------------ */
 
+/* A rounded track in the page's column, with the percentage at its right. */
+#timeline-header:has(> .progress) {
+    padding: 1rem 1.25rem 0;
+}
+
 #timeline-header .progress {
     position: relative;
     height: var(--psynet-progress-height);
-    border-radius: 0;
-    /* The same tint as the footer: the rail and the footer are the page's two
-       pieces of chrome, so they read as a pair framing the content. */
+    width: calc(100% - var(--psynet-progress-label-width));
+    max-width: calc(var(--psynet-content-width) - var(--psynet-progress-label-width));
+    /* The track and its label are centered together. */
+    margin-inline: max(0px, (100% - var(--psynet-content-width)) / 2) auto;
+    /* The label stands outside the track. */
+    overflow: visible;
     background-color: var(--psynet-chrome-bg);
 }
 
 #timeline-header .progress-bar {
+    /* Round from the start, at 0% too. */
+    min-width: var(--psynet-progress-height);
+    border-radius: inherit;
     background-color: var(--psynet-rail-fill);
 }
 
 /*
- * The percentage rides the middle of the track rather than sitting inside the
- * fill, where Bootstrap puts it: early in an experiment the fill is too narrow
- * to hold it. It sits on an opaque pill so that a single text colour stays
- * legible wherever the fill happens to have reached. The label duplicates
- * aria-valuenow on the bar, so it is hidden from assistive technology.
+ * The percentage stands beside the track, where it stays legible however far
+ * the fill has reached. The label duplicates aria-valuenow on the bar, so it is
+ * hidden from assistive technology.
  */
 #timeline-progress-label {
     position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
+    left: 100%;
+    top: 50%;
+    width: var(--psynet-progress-label-width);
+    transform: translateY(-50%);
+    text-align: end;
     pointer-events: none;
 }
 
 #timeline-progress-label::before {
     content: attr(data-progress);
-    padding: 0 0.45rem;
-    border-radius: 999px;
-    /* Same tint as the track, so the pill disappears into the empty rail
-       and only cuts a notch once the fill reaches it. */
-    background-color: var(--psynet-chrome-bg);
     color: var(--psynet-text);
-    font-size: 0.68rem;
+    font-size: 0.9375rem;
     font-weight: 500;
-    /* Exactly the rail height, so the pill never overflows it. */
-    line-height: var(--psynet-progress-height);
+    line-height: 1;
     /* Fixed-width digits so the label does not jitter as it counts up. */
     font-variant-numeric: tabular-nums;
 }
 
 .progress,
 .progress-stacked {
-    border-radius: 0;
+    border-radius: 999px;
 }
 
 #trial-progress-bar.progress {
+    height: var(--psynet-progress-height);
     background-color: var(--psynet-surface-sunken);
 }
 
@@ -782,9 +1640,7 @@ textarea:focus-visible,
     position: relative;
     margin-top: auto;
     background-color: var(--psynet-footer-bg);
-    border-top: 1px solid var(--psynet-border);
     color: var(--psynet-text-muted);
-    box-shadow: 0 -1px 14px rgb(16 24 40 / 6%);
     /* The download-progress bar is taken out of flow so that progress updates
        cannot shift the footer, which means the strip it covers would otherwise
        still be counted when the reward text is centred. Reserving its height
@@ -832,7 +1688,7 @@ textarea:focus-visible,
     gap: 0.4rem;
     padding: var(--bs-btn-padding-y, 0.375rem) var(--bs-btn-padding-x, 0.75rem);
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: var(--psynet-radius-button);
     font-size: 1rem;
     line-height: 1.5;
     color: var(--psynet-text);
@@ -879,7 +1735,7 @@ textarea:focus-visible,
    on the page, outweighing the Next button it sits beside. */
 #footer #early-exit-button:focus-visible {
     /* The shared focus ring is accent-coloured and 3px, which around a small
-       red-outlined control reads as a blue button. Focus follows the control's
+       red-outlined control reads as a black button. Focus follows the control's
        own colour here instead. */
     outline-color: var(--psynet-danger);
 }
@@ -967,6 +1823,12 @@ textarea:focus-visible,
     position: absolute;
     top: 0;
     bottom: auto;
+    transition: background-color 0.4s ease 0.2s;
+}
+
+/* A full bar has nothing left to say. */
+#footer > #media-download-progress-bar[style*="width: 100%"] {
+    background-color: transparent;
 }
 
 /* With no footer to ride, an active download bar pins to the bottom of the
@@ -1000,7 +1862,7 @@ textarea:focus-visible,
     width: 100%;
     height: 100%;
     overflow: auto;
-    background-color: rgb(16 24 40 / 45%);
+    background-color: rgb(0 0 0 / 45%);
 }
 
 .modal-content {
@@ -1019,6 +1881,25 @@ textarea:focus-visible,
     font-size: 28px;
     font-weight: bold;
     cursor: pointer;
+}
+
+/* Ask for the camera, microphone or screen before a recording. */
+#answer-recording-permission,
+#background-recording-permission {
+    width: min(26rem, calc(100vw - 2rem));
+    padding: 1.75rem;
+    border: 1px solid var(--psynet-border);
+    border-radius: var(--psynet-radius);
+    background: var(--psynet-surface);
+    box-shadow: var(--psynet-shadow);
+    color: var(--psynet-text);
+}
+
+#answer-recording-permission .btn,
+#background-recording-permission .btn {
+    display: block;
+    width: 100%;
+    margin-top: 0.6rem;
 }
 
 #comment-modal {
@@ -1041,11 +1922,28 @@ textarea:focus-visible,
 /* Animated splash / wait screens                                      */
 /* ------------------------------------------------------------------ */
 
-.colorfadeanim {
-    background-image: linear-gradient(-45deg, #ee7752, #e73c7e, #23a6d5, #23d5ab);
-    background-size: 400% 400%;
-    animation: psynet-gradient 15s ease infinite;
-    color: #fff;
+/* Three dots that take turns, over what the page waits for. */
+.psynet-waiting {
+    display: flex;
+    justify-content: center;
+    gap: 0.6rem;
+}
+
+.psynet-waiting span {
+    width: 0.8rem;
+    height: 0.8rem;
+    border-radius: 50%;
+    background: var(--psynet-accent);
+    opacity: 0.18;
+    animation: psynet-waiting 1.5s ease-in-out infinite;
+}
+
+.psynet-waiting span:nth-child(2) {
+    animation-delay: 0.2s;
+}
+
+.psynet-waiting span:nth-child(3) {
+    animation-delay: 0.4s;
 }
 
 /*
@@ -1076,15 +1974,18 @@ textarea:focus-visible,
     height: 3em;
     isolation: isolate;
     vertical-align: middle;
+    /* A disc in a light tint of the animal's colour. */
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--psynet-pseudonym-color) 22%, var(--psynet-surface));
 }
 
 .psynet-pseudonym-sticker::before,
 .psynet-pseudonym-sticker-shape,
 .psynet-pseudonym-sticker-detail {
     position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
+    inset: 13%;
+    width: 74%;
+    height: 74%;
 }
 
 .psynet-pseudonym-sticker::before {
@@ -1100,7 +2001,9 @@ textarea:focus-visible,
     background: #6c757d;
 }
 
-.psynet-pseudonym-sticker--dark img.psynet-pseudonym-sticker-detail {
+/* Artwork of an experiment's own may have only dark lines. */
+.psynet-pseudonym-sticker--dark:not(.psynet-pseudonym-sticker--builtin)
+    img.psynet-pseudonym-sticker-detail {
     filter: invert(1);
 }
 
@@ -1112,7 +2015,7 @@ textarea:focus-visible,
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 2.5em;
+    font-size: 1.9em;
     line-height: 1;
 }
 
@@ -1131,28 +2034,68 @@ textarea:focus-visible,
     mix-blend-mode: screen;
 }
 
-@keyframes psynet-gradient {
-    0% { background-position: 0% 50%; }
-    50% { background-position: 100% 50%; }
-    100% { background-position: 0% 50%; }
+@keyframes psynet-waiting {
+    0%, 60%, 100% { opacity: 0.18; }
+    25% { opacity: 0.9; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .colorfadeanim {
+    .psynet-waiting span {
         animation: none;
-        background-image: none;
-        background-color: var(--psynet-accent);
-        color: var(--psynet-accent-contrast);
+        opacity: 0.5;
     }
 
     .psynet-tooltip__content {
         transition: none;
     }
+
+    .btn:active,
+    .psynet-option:active,
+    .psynet-rating-item:active {
+        scale: none;
+    }
+
+    .psynet-playing path {
+        animation: none;
+    }
 }
 
-/* Countdown added by Page(time_limit=...) when the page has no countdown of its own. */
-.psynet-time-limit {
+/*
+ * The time left: a bar that runs down, with the seconds beside it. For a page's
+ * time_limit without a countdown of its own, and for psynet.liveGame.showTimeLeft.
+ */
+.psynet-time-left {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    margin: 0;
+    font-weight: 500;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.psynet-time-track {
+    flex: 1 1 5rem;
+    width: 5rem;
+    height: 0.375rem;
+    overflow: hidden;
+    border-radius: 1rem;
+    background-color: rgb(128 128 136 / 25%);
+}
+
+.psynet-time-track::before {
+    content: "";
+    display: block;
+    width: calc(var(--psynet-time-left, 1) * 100%);
+    height: 100%;
+    border-radius: inherit;
+    background-color: var(--psynet-accent);
+    transition: width 0.25s linear;
+}
+
+.psynet-time-track + span {
+    min-width: 2.4rem;
+    text-align: right;
 }
 
 .psynet-time-limit[hidden] {

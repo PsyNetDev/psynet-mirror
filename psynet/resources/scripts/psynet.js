@@ -275,7 +275,7 @@
       namedColors: {
         red: "var(--psynet-danger)",
         green: "var(--psynet-success)",
-        blue: "var(--psynet-accent)",
+        blue: "var(--psynet-info)",
         orange: "var(--psynet-warning)",
         grey: "var(--psynet-text-muted)",
         gray: "var(--psynet-text-muted)",

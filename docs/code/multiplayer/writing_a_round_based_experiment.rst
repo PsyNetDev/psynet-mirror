@@ -70,7 +70,7 @@ the deadline. See :class:`~psynet.sync.Regrouper` for these options:
 
 .. figure:: ../../_static/images/rounds/next_round.png
    :width: 700
-   :alt: A waiting page saying "The next round starts in at most 25 s."
+   :alt: A waiting page saying "The next round starts in at most 39 s."
 
 The regrouper keeps the round's bookkeeping, so the game doesn't need to
 store it in participant variables:
@@ -268,7 +268,7 @@ both answers to the prompt as speech bubbles:
 
 .. figure:: ../../_static/images/rounds/outcome.png
    :width: 600
-   :alt: The results page, with "I offer 6" and "I accept 4+" speech bubbles
+   :alt: The results page, with "I accept 3+" and "I offer 5" speech bubbles
 
 .. figure:: ../../_static/images/rounds/ran_out.png
    :width: 600

@@ -57,9 +57,8 @@
                 <div id="timeline-progress-bar" class="progress-bar" role="progressbar"
                      aria-valuenow="{{ progress_percentage }}" aria-valuemin="0" aria-valuemax="100"
                      style="width:{{ progress_percentage }}%"></div>
-                {# Centred on the track rather than inside the fill, which is
-                   too narrow to hold it early on; participant.css puts it on
-                   a pill so one colour reads over both. #}
+                {# Beside the track rather than inside the fill, which is too
+                   narrow to hold it early on. #}
                 <span id="timeline-progress-label" aria-hidden="true"
                       data-progress="{{ progress_percentage }}%"></span>
             </div>

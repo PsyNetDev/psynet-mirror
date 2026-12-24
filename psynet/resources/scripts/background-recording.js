@@ -109,6 +109,7 @@ export class BackgroundRecorder {
       for (const source of sources) {
         const button = document.createElement("button");
         button.type = "button";
+        button.className = "btn btn-primary";
         button.textContent = this.config.labels[source];
         button.onclick = async () => {
           button.disabled = true;
@@ -129,7 +130,8 @@ export class BackgroundRecorder {
         dialog.append(button);
       }
       const skip = document.createElement("button");
-      skip.type = "button"; skip.textContent = this.config.labels.skip;
+      skip.type = "button"; skip.className = "btn btn-outline-primary";
+      skip.textContent = this.config.labels.skip;
       skip.onclick = finish; dialog.append(skip);
       document.body.append(dialog); dialog.showModal();
     });

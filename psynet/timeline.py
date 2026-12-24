@@ -197,7 +197,7 @@ def _warn_js_var_window_collisions(page_config):
 _PARTICIPANT_NAMED_COLORS = {
     "red": "var(--psynet-danger)",
     "green": "var(--psynet-success)",
-    "blue": "var(--psynet-accent)",
+    "blue": "var(--psynet-info)",
     "orange": "var(--psynet-warning)",
     "grey": "var(--psynet-text-muted)",
     "gray": "var(--psynet-text-muted)",
@@ -2528,6 +2528,7 @@ class Page(Elt):
             _p = get_translator(context=True)
             page_state["timeLimit"] = {
                 "secondsLeft": seconds_left,
+                "seconds": self.time_limit,
                 "text": _p("time_limit", "{SECONDS} s left"),
                 "currentAnswer": self.time_limit_answer is CURRENT_ANSWER,
             }

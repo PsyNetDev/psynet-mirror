@@ -115,8 +115,8 @@ Move load-once classic libraries to ``js_dependencies`` /
 :doc:`/code/pages/custom_front_ends` (Managing JavaScript lifecycles).
 
 Timeline pages load SurveyJS only when they contain a ``SurveyJSControl``.
-Pages that use ``SurveyJSControl``, ``MultiRatingControl`` or
-``RatingControl`` need no change. If a custom page builds a survey with
+Pages that use ``SurveyJSControl`` need no change, and nor do those with
+``MultiRatingControl`` or ``RatingControl``, which draw their own scales. If a custom page builds a survey with
 ``new Survey.Model(...)`` instead, add
 ``/static/scripts/survey-jquery/survey.jquery.min.js`` to its
 ``js_dependencies``.
@@ -759,7 +759,7 @@ and code in ``render()`` or templates that changes the database.
   raw answer, rather than a plain value. Search for ``get_bot_response`` in
   subclasses of these controls: code that calls ``super().get_bot_response(...)``
   should read ``.raw_answer`` from the result. This is the browser's text for
-  ``NumberControl`` (``"57"``) and SurveyJS JSON text for ``MultiRatingControl``
+  ``NumberControl`` (``"57"``) and JSON text for ``MultiRatingControl``
   and ``RatingControl`` (``json.loads(raw_answer)`` gives
   ``{"rating": 3}``). Return ``BotResponse(raw_answer=...)`` in the same form,
   so that the answer still goes through ``format_answer``; a plain return

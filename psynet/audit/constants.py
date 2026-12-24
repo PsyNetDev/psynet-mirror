@@ -88,6 +88,7 @@ MAX_AUDIT_SECTION_BYTES = MAX_AUDIT_TEXT_BYTES
 PLACEHOLDER_IMPLEMENTATION_SUMMARY = "TODO: Summarize the experiment implementation."
 CLI_NAME = "psynet audit"
 AUDIT_CSS_OUTPUT = "css/audit.css"
+AUDIT_FONTS = ("Inter-Regular.woff2", "Inter-Medium.woff2", "Inter-Bold.woff2")
 AUDIT_JS_OUTPUT = "js/audit.js"
 # Vendored Plotly.js (plotly.min.js) and MathJax 4 tex-svg (mathjax-tex-svg.min.js)
 # live in psynet/resources/audit/ with adjacent LICENSE files. Replace those
@@ -126,6 +127,7 @@ __all__ = [
     "ARTIFACT_REQUIRED_FIELDS",
     "ARTIFACT_STATUSES",
     "AUDIT_CSS_OUTPUT",
+    "AUDIT_FONTS",
     "AUDIT_JS_OUTPUT",
     "AUDIT_MATHJAX_JS_OUTPUT",
     "AUDIT_PLOTLY_JS_OUTPUT",

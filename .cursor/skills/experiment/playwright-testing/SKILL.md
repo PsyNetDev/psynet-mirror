@@ -182,10 +182,17 @@ For `AudioPrompt`, assert PsyNet sound-state or trial events, not a DOM
 
 ## Rating controls
 
-`RatingControl`, `MultiRatingControl` and `SurveyJSControl` are rendered by
-SurveyJS, which hides each radio input behind its label. `radio.check()` then
-retries until the action timeout ("label intercepts pointer events"). Click the
-label and assert the radio:
+`RatingControl` and `MultiRatingControl` show ordinary radio buttons, one
+`.psynet-rating` group per scale:
+
+```js
+const scale = page.locator(".psynet-rating").first();
+await scale.getByRole("radio").nth(rating - 1).check();
+```
+
+`SurveyJSControl` is rendered by SurveyJS, which hides each radio input behind
+its label. `radio.check()` then retries until the action timeout ("label
+intercepts pointer events"). Click the label and assert the radio:
 
 ```js
 const main = page.locator("#main-body");

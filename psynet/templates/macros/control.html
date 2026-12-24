@@ -1150,17 +1150,15 @@
         <style>
             #record-controls {
                 display: flex;
+                flex-wrap: wrap;
                 justify-content: center;
                 align-items: center;
-                padding-bottom: 50px;
+                gap: 10px 14px;
+                padding-bottom: 1.5rem;
             }
-            .record-button {
-                margin-left: 10px;
-                margin-right: 10px;
-            }
+            .record-button,
             #record-loop {
-                margin-left: 10px;
-                margin-right: 10px;
+                white-space: nowrap;
             }
         </style>
 
@@ -1422,6 +1420,11 @@
 {% endmacro %}
 
 {% macro video_record(params) %}
+    {# The picture comes first, with the recording's buttons under it. #}
+    <div id="video-control-container">
+        <video id="video-control"></video>
+    </div>
+
     {{ generic_record(params) }}
 
     <style>
@@ -1433,7 +1436,10 @@
         #video-control {
             display: {% if params.show_preview %} block {% else %} none {% endif %};
             width: {{ params.width }};
-            margin: 10px
+            max-width: 100%;
+            margin: 0 0 1.25rem;
+            border-radius: 20px;
+            background: var(--psynet-tile);
         }
         {% if params.mirrored is true %}
         video {
@@ -1442,10 +1448,6 @@
         }
         {% endif %}
     </style>
-
-    <div id="video-control-container">
-        <video id="video-control"></video>
-    </div>
 
     <script>
         let videoPreviewPlayer = document.getElementById('video-control');
@@ -1994,6 +1996,106 @@
 
     </script>
 
+{% endmacro %}
+
+
+{% macro multi_rating(params) %}
+    <div class="control-container psynet-ratings">
+        {% for scale in params.scales %}
+        {% set id = "rating-" ~ loop.index0 %}
+        <fieldset
+            class="psynet-rating{% if scale.has_word_labels %} psynet-rating--words{% endif %}"
+            data-name="{{ scale.name }}"
+            data-values="{{ scale.values | list | tojson | forceescape }}"
+            {% if scale.required %}data-required{% endif %}
+            {% if not params.show_question_titles %}aria-labelledby="prompt-text"{% endif %}
+        >
+            {% if params.show_question_titles %}
+            <legend>
+                {%- if params.show_question_numbers %}{{ loop.index }}. {% endif -%}
+                {{ scale.title or scale.name }}
+                {%- if scale.required and params.show_required_marks %}<span class="psynet-rating-required" aria-hidden="true"> *</span>{% endif -%}
+            </legend>
+            {% endif %}
+            {% if scale.description %}
+            <p class="psynet-rating-description">{{ scale.description }}</p>
+            {% endif %}
+            <div class="psynet-rating-scale" style="--steps: {{ scale.labels | length }}">
+                {% if scale.min_description %}
+                <span class="psynet-rating-min" id="{{ id }}-min">{{ scale.min_description }}</span>
+                {% endif %}
+                <div class="psynet-rating-items">
+                    {% for label in scale.labels %}
+                    <label class="psynet-rating-item">
+                        <input
+                            type="radio"
+                            name="{{ id }}"
+                            value="{{ loop.index0 }}"
+                            {% if loop.first and scale.min_description %}aria-describedby="{{ id }}-min"
+                            {% elif loop.last and scale.max_description %}aria-describedby="{{ id }}-max"{% endif %}
+                        >
+                        <span>{{ label }}</span>
+                    </label>
+                    {% endfor %}
+                </div>
+                {% if scale.max_description %}
+                <span class="psynet-rating-max" id="{{ id }}-max">{{ scale.max_description }}</span>
+                {% endif %}
+            </div>
+            <p class="psynet-rating-error" role="alert"></p>
+        </fieldset>
+        {% endfor %}
+    </div>
+    <script>
+        {
+            const scales = [...document.querySelectorAll(".psynet-rating")];
+            const chosen = (scale) => scale.querySelector("input:checked");
+            const missingMessage = {{ params.missing_answer_message | tojson }};
+
+            for (const scale of scales) {
+                const error = scale.querySelector(".psynet-rating-error");
+                let wasChosen = null;
+                scale.addEventListener("change", () => {
+                    error.textContent = "";
+                });
+                if (scale.dataset.required === undefined) {
+                    // Choosing the same value again clears an optional scale.
+                    scale.addEventListener("pointerdown", () => {
+                        wasChosen = chosen(scale);
+                    });
+                    scale.addEventListener("click", (event) => {
+                        if (event.target.type !== "radio") return;
+                        if (event.target === wasChosen) event.target.checked = false;
+                        wasChosen = null;
+                    });
+                }
+            }
+
+            psynet.setStageResponseHandler(() => {
+                const answer = {};
+                const missing = [];
+                for (const scale of scales) {
+                    const input = chosen(scale);
+                    if (input) {
+                        answer[scale.dataset.name] = JSON.parse(scale.dataset.values)[input.value];
+                    } else if (scale.dataset.required !== undefined) {
+                        missing.push(scale);
+                    }
+                }
+                // A time limit submits whatever has been answered so far.
+                if (missing.length && !psynet.timeLimitSubmitting) {
+                    for (const scale of missing) {
+                        scale.querySelector(".psynet-rating-error").textContent = missingMessage;
+                    }
+                    // Nothing is sent: make the page usable again and wait for the answer.
+                    psynet.restoreSubmissionControlState();
+                    missing[0].querySelector("input").focus();
+                    return psynet.SUBMISSION_HANDLED;
+                }
+                psynet.response.staged.rawAnswer = JSON.stringify(answer);
+            });
+        }
+    </script>
 {% endmacro %}
 
 

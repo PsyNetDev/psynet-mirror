@@ -101,7 +101,7 @@ test(
               calc((100vh - var(--psynet-graphic-vertical-chrome)) * ${aspect})));
             aspect-ratio: 16 / 9;
             height: auto;
-            background: #dfe5ee;
+            background: #e2e2e4;
           "></div>
         </div>`
     });
@@ -153,7 +153,7 @@ test(
 );
 
 test(
-  "long option lists grow their panel and scroll the page",
+  "long option lists have no panel and scroll the page",
   { tag: "@both" },
   async ({ page }) => {
     const options = Array.from(
@@ -180,11 +180,11 @@ test(
       };
     });
 
-    // The panel behind the rows stays, but it no longer scrolls internally.
+    // The rows are tiles of their own on the page, which scrolls as a whole.
     expect(metrics.panelScroll).toBeLessThanOrEqual(1);
     expect(metrics.pageScroll).toBeGreaterThan(1);
-    expect(metrics.background).not.toBe("rgba(0, 0, 0, 0)");
-    expect(parseFloat(metrics.borderWidth)).toBeGreaterThan(0);
+    expect(metrics.background).toBe("rgba(0, 0, 0, 0)");
+    expect(parseFloat(metrics.borderWidth)).toBe(0);
   }
 );
 
@@ -358,7 +358,7 @@ test(
     // The theme's sizing and accent colour win over Bootstrap's defaults.
     expect(state.width).toBe("40px");
     expect(state.height).toBe("40px");
-    expect(state.color).toBe("rgb(48, 112, 200)");
+    expect(state.color).toBe("rgb(27, 27, 29)");
   }
 );
 
@@ -376,7 +376,7 @@ test(
         }
         #stimulus { animation: stimulus-pulse 2s infinite; }`,
       html: `
-        <div class="colorfadeanim" id="theme-chrome">Waiting</div>
+        <div class="psynet-waiting"><span id="theme-chrome"></span></div>
         <div id="stimulus">Animated experiment stimulus</div>`
     });
 
@@ -390,35 +390,43 @@ test(
 );
 
 test(
-  "progress percentage sits on a grey pill matching the track",
+  "progress percentage stands beside the rounded track",
   { tag: "@both" },
   async ({ page }) => {
-    await renderTheme(page, {
-      viewport: { width: 1280, height: 200 },
-      extraCss: `.progress { display: flex; overflow: hidden; }`,
-      html: `
-        <div id="timeline-header" class="header">
-          <div class="progress">
-            <div id="timeline-progress-bar" class="progress-bar" style="width:12%"></div>
-            <span id="timeline-progress-label" aria-hidden="true" data-progress="12%"></span>
-          </div>
-        </div>`
-    });
+    for (const width of [1280, 390]) {
+      await renderTheme(page, {
+        viewport: { width, height: 200 },
+        extraCss: `.progress { display: flex; overflow: hidden; }`,
+        html: `
+          <div id="timeline-header" class="header">
+            <div class="progress">
+              <div id="timeline-progress-bar" class="progress-bar" style="width:100%"></div>
+              <span id="timeline-progress-label" aria-hidden="true" data-progress="100%"></span>
+            </div>
+          </div>`
+      });
 
-    const colors = await page.evaluate(() => {
-      const rail = document.querySelector("#timeline-header .progress");
-      const label = document.getElementById("timeline-progress-label");
-      return {
-        rail: getComputedStyle(rail).backgroundColor,
-        pill: getComputedStyle(label, "::before").backgroundColor,
-        border: getComputedStyle(document.documentElement)
-          .getPropertyValue("--psynet-border")
-          .trim()
-      };
-    });
+      const boxes = await page.evaluate(() => {
+        const track = document.querySelector("#timeline-header .progress");
+        const label = document.getElementById("timeline-progress-label");
+        const box = (element) => {
+          const { left, right } = element.getBoundingClientRect();
+          return { left, right };
+        };
+        return {
+          track: box(track),
+          label: box(label),
+          rounded: parseFloat(getComputedStyle(track).borderTopLeftRadius),
+          pageOverflow: document.documentElement.scrollWidth - window.innerWidth
+        };
+      });
 
-    expect(colors.rail).toBe(colors.pill);
-    expect(colors.border).toBe("#dfe5ee");
+      expect(boxes.label.left).toBeGreaterThanOrEqual(boxes.track.right - 1);
+      // The same distance to both edges of the page.
+      expect(Math.abs(boxes.track.left - (width - boxes.label.right))).toBeLessThan(2);
+      expect(boxes.rounded).toBeGreaterThan(0);
+      expect(boxes.pageOverflow).toBeLessThanOrEqual(0);
+    }
   }
 );
 
@@ -876,7 +884,7 @@ const FOOTER_MARKUP = `
 
 for (const scheme of ["light", "dark"]) {
   test(
-    `footer row is one family with visible boundaries (${scheme})`,
+    `footer controls are one family with visible boundaries (${scheme})`,
     { tag: "@both" },
     async ({ page }) => {
       await renderTheme(page, {
@@ -933,14 +941,14 @@ for (const scheme of ["light", "dark"]) {
               styles("#early-exit-button").borderTopColor,
               footerBg
             ),
-            // The controls are surface-filled. The footer is tinted deeper than
-            // the page so that fill is visible in its own right, rather than
-            // leaving the border to draw the whole control.
+            // The controls are surface-filled, and that fill is visible against
+            // the page in its own right, rather than leaving the border to draw
+            // the whole control.
             commentFill: window.__contrast(
               styles("#comment-button").backgroundColor,
               footerBg
             ),
-            // The footer must not dissolve into the page it sits against.
+            // The footer is part of the page, not a band of its own.
             footerAgainstPage: window.__contrast(
               footerBg,
               getComputedStyle(document.body).backgroundColor
@@ -976,10 +984,10 @@ for (const scheme of ["light", "dark"]) {
       expect(footer.rewardBorder).toBe("rgba(0, 0, 0, 0)");
 
       // A control fill barely distinguishable from the bar left the buttons
-      // looking washed out, and the footer needs its own identity against the
-      // page it abuts.
+      // looking washed out. The bar itself has the page's colour, so only the
+      // controls stand out.
       expect(footer.contrast.commentFill).toBeGreaterThan(1.1);
-      expect(footer.contrast.footerAgainstPage).toBeGreaterThan(1.03);
+      expect(footer.contrast.footerAgainstPage).toBe(1);
 
       // Coloured labels still have to be readable on the control's own fill.
       expect(footer.commentLabelContrast).toBeGreaterThanOrEqual(4.5);
@@ -995,7 +1003,7 @@ for (const scheme of ["light", "dark"]) {
       expect(footer.gaps.commentToExit).toBeLessThan(footer.gaps.rewardToComment);
 
       // Exit must still read as the red control when focused. The shared 3px
-      // accent ring around a small red outline reads as a blue button.
+      // accent ring around a small red outline reads as a black button.
       await page.locator("#comment-button").focus();
       await page.keyboard.press("Tab");
       const focused = await page.evaluate(() => {
@@ -1048,15 +1056,42 @@ for (const scheme of ["light", "dark"]) {
           fillAgainstRail: window.__contrast(
             cs("#timeline-progress-bar").backgroundColor,
             railBg
-          ),
-          // The rail and footer are one family.
-          matchesFooter: railBg === cs("#footer").backgroundColor
+          )
         };
       });
 
       expect(rail.againstPage).toBeGreaterThanOrEqual(1.1);
       expect(rail.fillAgainstRail).toBeGreaterThanOrEqual(3);
-      expect(rail.matchesFooter).toBe(true);
+    }
+  );
+}
+
+for (const scheme of ["light", "dark"]) {
+  test(
+    `the footer on phones has the page's color unless an experiment sets it (${scheme})`,
+    { tag: "@both" },
+    async ({ page }) => {
+      await renderTheme(page, {
+        viewport: { width: 390, height: 760 },
+        includeBootstrap: true,
+        htmlAttrs: `data-bs-theme="${scheme}"`,
+        html: `
+          <div id="main-body" class="container psynet-surface"><p>Trial</p></div>
+          <nav id="footer" class="navbar">
+            <div class="container py-2"><span class="footer-text">Reward</span></div>
+          </nav>`
+      });
+      const colors = () =>
+        page.evaluate(() => {
+          const bg = (s) => getComputedStyle(document.querySelector(s)).backgroundColor;
+          return { footer: bg("#footer"), page: bg("body") };
+        });
+
+      const own = await colors();
+      expect(own.footer).toBe(own.page);
+
+      await page.addStyleTag({ content: ":root { --psynet-footer-bg: rgb(1, 2, 3); }" });
+      expect((await colors()).footer).toBe("rgb(1, 2, 3)");
     }
   );
 }
@@ -1401,7 +1436,7 @@ test(
       html: `
         <div id="timeline-root">
           <div id="timeline-header" class="header">
-            <div class="progress" style="height: 1rem"></div>
+            <div class="progress"></div>
           </div>
           <div id="main-body" class="psynet-surface">
             <div id="js-psych"></div>
