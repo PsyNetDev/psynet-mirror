@@ -55,3 +55,20 @@ def test_database_snapshot_round_trip(db_session, tmp_path, monkeypatch):
     restored = ExperimentConfig.query.one()
     assert restored.var.local_deployment_id == "gibbs"
     assert restored.var.deployment_id == "launch-1"
+
+
+def test_other_database_sessions_counts_only_other_connections_to_this_database():
+    import psycopg2
+    from dallinger import db
+
+    from psynet.local_deployment import other_database_sessions
+
+    with db.engine.connect():
+        pass  # leaves a connection open in this process's pool
+    assert other_database_sessions() == 0
+
+    connection = psycopg2.connect(db.db_url)
+    try:
+        assert other_database_sessions() == 1
+    finally:
+        connection.close()

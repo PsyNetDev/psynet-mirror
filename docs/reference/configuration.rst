@@ -249,6 +249,11 @@ General
     the last snapshot was a finish-time snapshot and no later participant
     started, PsyNet skips the shutdown snapshot. See :doc:`/deploy/local`.
 
+``snapshots_to_keep`` *int* |psynet-icon|
+    How many recent snapshots of a managed local live deployment to keep. The
+    last snapshot of each earlier launch is kept as well. Set it to ``0`` to
+    keep all snapshots. See :doc:`/deploy/local`. Default: ``20``.
+
 ``protected_routes`` *str* |dlgr-icon|
     An optional JSON array of Flask route rule names which should be made inaccessible
     to anyone not logged in to the dashboard. PsyNet always protects Dallinger's

@@ -181,7 +181,11 @@ def append_deployment_event(
     local_id: Optional[str] = None,
     **details,
 ) -> dict:
-    """Append one structured event to the experiment's deployment history."""
+    """Append one structured event to the experiment's deployment history.
+
+    Raises ``OSError`` if the log cannot be written. Commands that do something
+    besides logging use :func:`record_deployment_event` instead.
+    """
     if local_id is not None:
         validate_local_id(local_id)
     payload = {
@@ -207,6 +211,23 @@ def append_deployment_event(
         finally:
             os.close(descriptor)
     return payload
+
+
+def record_deployment_event(
+    experiment_path: Path | str,
+    event: str,
+    local_id: Optional[str] = None,
+    **details,
+) -> None:
+    """Append an event, but only warn if the log cannot be written.
+
+    A full disk or a read-only log must not stop a deployment or a snapshot,
+    or replace the error that a ``*.failed`` event reports.
+    """
+    try:
+        append_deployment_event(experiment_path, event, local_id, **details)
+    except OSError as error:
+        logger.warning("Failed to record deployment event %s: %s", event, error)
 
 
 def command_argv() -> list[str]:
@@ -285,7 +306,10 @@ def load_deployment_events(
     *,
     limit: Optional[int] = None,
 ) -> list[dict]:
-    """Load deployment events oldest-first, optionally truncated to the latest ``limit``."""
+    """Load deployment events oldest-first.
+
+    ``limit`` keeps only the latest events. ``None`` or 0 loads all of them.
+    """
     path = deployment_event_log(experiment_path)
     if not path.is_file():
         return []
@@ -338,9 +362,7 @@ def load_deployment_events(
             continue
         events.append(payload)
 
-    if limit is not None and limit >= 0:
-        events = events[-limit:]
-    return events
+    return events[-limit:] if limit else events
 
 
 def event_subject(event: dict) -> str:
@@ -375,7 +397,7 @@ def event_detail(event: dict) -> Text:
         if len(error_text) > _ERROR_DISPLAY_MAX:
             error_text = error_text[: _ERROR_DISPLAY_MAX - 1] + "…"
         pieces.append(f"error={error_text}")
-    for key in ("snapshot", "sequence", "path", "deployment_id", "reason"):
+    for key in ("snapshot", "sequence", "sequences", "path", "deployment_id", "reason"):
         value = event.get(key)
         if value is not None and value != "":
             pieces.append(f"{key}={value}")
@@ -490,6 +512,7 @@ def browse_deployment_history(
     events: Iterable[dict],
     *,
     console: Optional[Console] = None,
+    title: str = "Deployment history",
 ) -> None:
     """Browse deployment events in an interactive Textual TUI.
 
@@ -510,7 +533,7 @@ def browse_deployment_history(
         except (AttributeError, ValueError, OSError):
             interactive = False
     if not interactive:
-        render_deployment_history(all_events, console=console)
+        render_deployment_history(all_events, console=console, title=title)
         return
 
     try:
@@ -520,7 +543,7 @@ def browse_deployment_history(
             "[yellow]Install the experiment extra (including textual) "
             "for interactive history; showing a static timeline instead.[/yellow]"
         )
-        render_deployment_history(all_events, console=console)
+        render_deployment_history(all_events, console=console, title=title)
         return
 
-    run_deployment_history_app(all_events)
+    run_deployment_history_app(all_events, title=title)

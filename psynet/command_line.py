@@ -79,6 +79,7 @@ from .deployment_events import (
     event_details,
     load_deployment_events,
     option_comment,
+    record_deployment_event,
     render_deployment_history,
 )
 from .experiment_scaffold import (
@@ -103,6 +104,7 @@ from .local_deployment import (
     latest_snapshot_covers_owner,
     list_snapshots,
     local_database_lock,
+    other_database_sessions,
     protect_existing_database,
     read_database_owner,
     should_skip_shutdown_snapshot,
@@ -350,10 +352,7 @@ def _append_deployment_event_if_in_experiment(event, local_id=None, **details):
     """Append an event only when the command runs from an experiment directory."""
     experiment_path = Path.cwd()
     if (experiment_path / "experiment.py").is_file():
-        try:
-            append_deployment_event(experiment_path, event, local_id, **details)
-        except OSError as error:
-            logger.warning("Failed to append deployment event %s: %s", event, error)
+        record_deployment_event(experiment_path, event, local_id, **details)
 
 
 def _error_text(error) -> str:
@@ -1957,9 +1956,11 @@ def kill_psynet_worker_processes(wait_timeout=1):
     ``python -m psynet.local_deployment`` while its parent is being stopped,
     and SIGKILL does not stop that child.
     """
-    if not _stop_database_clients(wait_timeout):
-        return False
-    return _stop_database_clients(wait_timeout)
+    return (
+        _stop_database_clients(wait_timeout)
+        and _stop_database_clients(wait_timeout)
+        and not _unidentified_server_may_use_database()
+    )
 
 
 def _stop_database_clients(wait_timeout):
@@ -2121,10 +2122,43 @@ def _environment_unreadable(process) -> bool:
     return False
 
 
+def _list_unidentified_servers():
+    """List other accounts' ``flask run`` servers that could be local experiments.
+
+    Their environment can't be read and they have no Dallinger child process,
+    so nothing about them shows whether Dallinger started them.
+    """
+    return [
+        process
+        for process in psutil.process_iter()
+        if _runs_flask_server(process)
+        and _environment_unreadable(process)
+        and not _started_by_dallinger(process)
+    ]
+
+
+def _unidentified_server_may_use_database(timeout=3):
+    """Return whether an unidentified server may be writing this shell's database.
+
+    PostgreSQL tells whether anyone else is connected to the database, but not
+    which process, so this needs both an unidentified server and an open
+    connection. Connections of processes that were just killed get ``timeout``
+    seconds to close.
+    """
+    if not _list_unidentified_servers():
+        return False
+    deadline = time.monotonic() + timeout
+    while other_database_sessions():
+        if time.monotonic() > deadline:
+            return True
+        time.sleep(0.2)
+    return False
+
+
 def _leftover_database_writer_message(purpose: str) -> str:
     """Explain that a reset must wait until leftover writers are gone."""
     pids = []
-    for process in list_psynet_worker_processes():
+    for process in list_psynet_worker_processes() or _list_unidentified_servers():
         try:
             pids.append(str(process.pid))
         except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -2135,7 +2169,9 @@ def _leftover_database_writer_message(purpose: str) -> str:
         f"running (pids {listed}) and may write to the local database or "
         f"hold its locks. Stop them before {purpose}. A process owned by "
         "another account is included when its environment cannot be read, "
-        "because it may be using this shared PostgreSQL."
+        "because it may be using this shared PostgreSQL. If that process is "
+        "not an experiment, close every other connection to this database, "
+        "such as psql or pgAdmin, and try again."
     )
 
 
@@ -2208,6 +2244,11 @@ def is_flask_develop_server_process(process):
     evidence that Dallinger started the server; see
     :func:`_started_by_dallinger`. The current process is never a match.
     """
+    return _runs_flask_server(process) and _started_by_dallinger(process)
+
+
+def _runs_flask_server(process):
+    """Return whether the command line of ``process`` is ``flask run``, for any app."""
     try:
         if process.pid == os.getpid():
             return False
@@ -2220,7 +2261,7 @@ def is_flask_develop_server_process(process):
     return any(
         name == "flask" and "run" in names[index + 1 : index + 5]
         for index, name in enumerate(names)
-    ) and _started_by_dallinger(process)
+    )
 
 
 def _started_by_dallinger(process):
@@ -2781,7 +2822,10 @@ def deploy():
 @click.option(
     "--snapshot",
     default=None,
-    help="Snapshot sequence to resume, or 'latest'.",
+    help=(
+        "Snapshot number to resume, or 'latest'. Use 'none' to start with a new "
+        "database; existing snapshots are kept."
+    ),
 )
 @click.option(
     "--adopt-existing",
@@ -2863,12 +2907,13 @@ def deploy__local(
                         f"{selected_snapshot.sequence:06d}."
                     )
                 else:
+                    kept = list_snapshots(experiment_path, local_id)
                     click.echo(
-                        f"No snapshots found for local deployment '{local_id}'; "
-                        "starting with a new database."
+                        f"Starting local deployment '{local_id}' with a new database"
+                        f"{'; its existing snapshots are kept' if kept else ''}."
                     )
 
-            append_deployment_event(
+            record_deployment_event(
                 experiment_path,
                 "deploy.requested",
                 local_id,
@@ -2903,7 +2948,7 @@ def deploy__local(
                 # SIGTERM and SIGHUP raise SystemExit(128 + signum).
                 stop_exit = error
             except Exception as error:
-                append_deployment_event(
+                record_deployment_event(
                     experiment_path,
                     "deploy.failed",
                     local_id,
@@ -2963,7 +3008,7 @@ def _save_stopped_local_deployment(
         and should_skip_shutdown_snapshot(owner)
         and latest_snapshot_covers_owner(owner, latest)
     ):
-        append_deployment_event(
+        record_deployment_event(
             experiment_path,
             "deploy.stopped",
             local_id,
@@ -2985,7 +3030,7 @@ def _save_stopped_local_deployment(
             ),
         )
     except Exception:
-        append_deployment_event(
+        record_deployment_event(
             experiment_path,
             "deploy.stopped",
             local_id,
@@ -2994,7 +3039,7 @@ def _save_stopped_local_deployment(
             **extras,
         )
         raise
-    append_deployment_event(
+    record_deployment_event(
         experiment_path,
         "deploy.stopped",
         local_id,
@@ -3085,19 +3130,18 @@ def comment(text, local_id, app):
 def history(limit, as_json, no_interactive):
     """Show this experiment's deployment history."""
     experiment_path = Path.cwd().resolve()
-    effective_limit = None if limit == 0 else limit
-    events = load_deployment_events(experiment_path, limit=effective_limit)
+    events = load_deployment_events(experiment_path, limit=limit)
     if as_json:
         for event in events:
             click.echo(json.dumps(event, ensure_ascii=False))
         return
     title = "Deployment history"
-    if effective_limit is not None:
-        title = f"Deployment history (latest {effective_limit})"
+    if limit:
+        title = f"Deployment history (latest {limit})"
     if no_interactive:
         render_deployment_history(events, title=title)
         return
-    browse_deployment_history(events)
+    browse_deployment_history(events, title=title)
 
 
 @deploy.command("heroku")

@@ -399,6 +399,114 @@ def test_choose_snapshot_displays_rich_table(tmp_path, monkeypatch):
     assert "000001" in output.getvalue()
 
 
+def test_a_new_database_can_be_chosen_instead_of_a_snapshot(tmp_path, monkeypatch):
+    from rich.console import Console
+
+    from psynet.local_deployment import choose_snapshot, create_snapshot
+
+    create_snapshot(tmp_path, "gibbs", "shutdown", "launch-1", exporter=_export_archive)
+    assert choose_snapshot(tmp_path, "gibbs", requested="none") is None
+
+    monkeypatch.setattr("psynet.local_deployment.sys.stdin.isatty", lambda: True)
+    console = Console(file=StringIO())
+    monkeypatch.setattr(console, "input", lambda *_args, **_kwargs: "0")
+    assert choose_snapshot(tmp_path, "gibbs", console=console) is None
+    assert "new database" in console.file.getvalue()
+
+    # A damaged pair blocks resuming, not starting over.
+    (tmp_path / "data/snapshots/gibbs/000002.zip").write_bytes(b"torn")
+    with pytest.raises(ValueError, match="--snapshot none"):
+        choose_snapshot(tmp_path, "gibbs", requested="latest")
+    assert choose_snapshot(tmp_path, "gibbs", requested="none") is None
+
+
+def _snapshots_of_launches(tmp_path, *launches):
+    from psynet.local_deployment import create_snapshot
+
+    for launch in launches:
+        create_snapshot(tmp_path, "gibbs", "periodic", launch, exporter=_export_archive)
+
+
+def _remaining_files(tmp_path):
+    directory = tmp_path / "data/snapshots/gibbs"
+    return sorted(path.name for path in directory.glob("0*"))
+
+
+def test_old_snapshots_are_removed_except_the_last_of_each_launch(tmp_path):
+    from psynet.deployment_events import load_deployment_events
+    from psynet.local_deployment import remove_old_snapshots, snapshot_problems
+
+    _snapshots_of_launches(tmp_path, "a", "a", None, "b", "b", "b", "b")
+    assert remove_old_snapshots(tmp_path, "gibbs", keep=0) == []
+    assert remove_old_snapshots(tmp_path, "gibbs", keep=2) == [1, 4, 5]
+    assert _remaining_files(tmp_path) == [
+        f"00000{number}.{suffix}"
+        for number in (2, 3, 6, 7)
+        for suffix in ("json", "zip")
+    ]
+    assert snapshot_problems(tmp_path, "gibbs") == []
+    event = load_deployment_events(tmp_path)[-1]
+    assert (event["event"], event["sequences"]) == ("snapshot.removed", [1, 4, 5])
+
+
+def test_a_running_experiment_removes_old_snapshots(tmp_path, monkeypatch):
+    from psynet.experiment import Experiment
+
+    monkeypatch.setattr(
+        Experiment,
+        "_managed_local_live_deployment_info",
+        lambda: {
+            "local_experiment_path": str(tmp_path),
+            "local_id": "gibbs",
+            "deployment_id": "a",
+        },
+    )
+    monkeypatch.setattr(
+        "psynet.local_deployment.export_database_snapshot", _export_archive
+    )
+    monkeypatch.setattr(
+        "psynet.experiment.get_config", lambda: {"snapshots_to_keep": 1}
+    )
+    for _ in range(2):
+        snapshot = Experiment.create_local_deployment_snapshot("periodic")
+    assert snapshot.sequence == 2
+    assert _remaining_files(tmp_path) == ["000002.json", "000002.zip"]
+
+
+def test_old_snapshots_stay_if_the_last_of_their_launch_is_damaged(tmp_path):
+    from psynet.local_deployment import remove_old_snapshots
+
+    _snapshots_of_launches(tmp_path, "a", "a", "b", "b")
+    (tmp_path / "data/snapshots/gibbs/000002.zip").write_bytes(b"damaged")
+    assert remove_old_snapshots(tmp_path, "gibbs", keep=1) == [3]
+
+
+def test_an_interrupted_removal_does_not_block_resuming(tmp_path, monkeypatch):
+    from psynet.local_deployment import choose_snapshot, remove_old_snapshots
+
+    _snapshots_of_launches(tmp_path, "a", "a", "a")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "psynet.local_deployment._finish_removal",
+            Mock(side_effect=KeyboardInterrupt),
+        )
+        with pytest.raises(KeyboardInterrupt):
+            remove_old_snapshots(tmp_path, "gibbs", keep=1)
+
+    assert choose_snapshot(tmp_path, "gibbs", requested="latest").sequence == 3
+    assert remove_old_snapshots(tmp_path, "gibbs", keep=1) == [2]
+    assert _remaining_files(tmp_path) == ["000003.json", "000003.zip"]
+
+
+def test_a_snapshot_is_kept_when_the_event_log_cannot_be_written(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "psynet.deployment_events.append_deployment_event",
+        Mock(side_effect=OSError("disk full")),
+    )
+    _snapshots_of_launches(tmp_path, "a")
+    assert _remaining_files(tmp_path) == ["000001.json", "000001.zip"]
+
+
 def test_deploy_local_requires_id(tmp_path):
     from psynet.command_line import psynet
     from psynet.utils import working_directory
@@ -1000,7 +1108,7 @@ def test_deploy_local_restores_selected_snapshot_and_saves_shutdown(
     )
     monkeypatch.setattr("psynet.command_line.create_snapshot", create_final)
     monkeypatch.setattr(
-        "psynet.command_line.append_deployment_event",
+        "psynet.command_line.record_deployment_event",
         lambda *args, **kwargs: events.append((args, kwargs)),
     )
 
@@ -1090,7 +1198,7 @@ def test_second_interrupt_during_shutdown_snapshot_is_not_a_clean_exit(
     )
     monkeypatch.setattr("psynet.command_line.create_snapshot", create_final)
     monkeypatch.setattr(
-        "psynet.command_line.append_deployment_event", lambda *_a, **_k: None
+        "psynet.command_line.record_deployment_event", lambda *_a, **_k: None
     )
 
     previous = signal.signal(signal.SIGINT, exit_cleanly)
@@ -1244,7 +1352,7 @@ def test_protect_existing_database_adopts_unmanaged_live(tmp_path, monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        "psynet.local_deployment.append_deployment_event",
+        "psynet.local_deployment.record_deployment_event",
         lambda *args, **kwargs: events.append((args, kwargs)),
     )
     monkeypatch.setattr("psynet.local_deployment.create_snapshot", create_snapshot)
@@ -1287,7 +1395,7 @@ def test_protect_existing_database_skips_second_call_under_the_lock(
         ),
     )
     monkeypatch.setattr(
-        "psynet.local_deployment.append_deployment_event",
+        "psynet.local_deployment.record_deployment_event",
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr("psynet.local_deployment.create_snapshot", create_snapshot)
@@ -1730,7 +1838,7 @@ def test_deploy_local_skips_redundant_shutdown_snapshot(tmp_path, monkeypatch):
         lambda *args, **kwargs: snapshot_calls.append((args, kwargs)) or latest,
     )
     monkeypatch.setattr(
-        "psynet.command_line.append_deployment_event",
+        "psynet.command_line.record_deployment_event",
         lambda *args, **kwargs: events.append((args, kwargs)),
     )
 
@@ -1820,7 +1928,7 @@ def test_deploy_local_writes_shutdown_snapshot_if_workers_survive(
         lambda *args, **kwargs: snapshot_calls.append((args, kwargs)) or latest,
     )
     monkeypatch.setattr(
-        "psynet.command_line.append_deployment_event",
+        "psynet.command_line.record_deployment_event",
         lambda *args, **kwargs: None,
     )
 
@@ -1916,7 +2024,7 @@ def test_deploy_local_saves_shutdown_under_owner_id_on_mismatch(tmp_path, monkey
         lambda *args, **kwargs: snapshot_calls.append((args, kwargs)) or latest,
     )
     monkeypatch.setattr(
-        "psynet.command_line.append_deployment_event",
+        "psynet.command_line.record_deployment_event",
         lambda *args, **kwargs: None,
     )
 

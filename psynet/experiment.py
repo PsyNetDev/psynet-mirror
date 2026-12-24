@@ -1282,6 +1282,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         ``Experiment.config`` if finish-time snapshots are too costly. See
         :doc:`/deploy/local`.
 
+    snapshots_to_keep: ``int``
+        How many recent snapshots of a managed local live deployment to keep.
+        The last snapshot of each earlier launch is kept as well. Set it to 0
+        to keep all snapshots. See :doc:`/deploy/local`.
+        Default: ``20``.
+
     debug_ssh_app : ``bool``
         Marks an SSH app as one that ``psynet debug ssh`` (or ``psynet
         performance-test ssh``) deployed, which sets it. When ``psynet
@@ -1764,9 +1770,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         self.asset_storage.on_every_launch()
         self.record_experiment_status()
         if local_deployment_id is not None:
-            from .deployment_events import append_deployment_event
+            from .deployment_events import record_deployment_event
 
-            append_deployment_event(
+            record_deployment_event(
                 deployment_info.read("local_experiment_path"),
                 "deploy.ready",
                 local_deployment_id,
@@ -2241,19 +2247,31 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @classmethod
     def create_local_deployment_snapshot(cls, reason: str):
-        """Create a recovery snapshot for the current managed local live run."""
+        """Create a recovery snapshot for the current managed local live run.
+
+        Then removes old snapshots, as set by ``snapshots_to_keep``.
+        """
         info = cls._managed_local_live_deployment_info()
         if info is None:
             return None
-        from .local_deployment import create_snapshot
+        from .local_deployment import create_snapshot, remove_old_snapshots
 
-        return create_snapshot(
+        snapshot = create_snapshot(
             info["local_experiment_path"],
             info["local_id"],
             reason=reason,
             deployment_id=info["deployment_id"],
             resumed_from=info.get("resumed_from"),
         )
+        try:
+            remove_old_snapshots(
+                info["local_experiment_path"],
+                info["local_id"],
+                keep=get_config().get("snapshots_to_keep", 20),
+            )
+        except OSError:
+            logger.warning("Could not remove old local snapshots.", exc_info=True)
+        return snapshot
 
     def maybe_snapshot_after_participant_finish(self, participant=None):
         """Snapshot a local live deployment after a participant finishes.
@@ -3320,6 +3338,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "legacy_js_var_globals": "warn",
             "needs_internet_access": True,
             "snapshot_on_participant_finish": True,
+            "snapshots_to_keep": 20,
             "check_participant_opened_devtools": False,
             "performance_test_app": False,
             "debug_ssh_app": False,
@@ -6100,6 +6119,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         config.register("slack_bot_token", str, sensitive=True)
         config.register("needs_internet_access", bool)
         config.register("snapshot_on_participant_finish", bool)
+        config.register("snapshots_to_keep", int)
 
         def is_positive_float(value):
             assert float(value) > 0

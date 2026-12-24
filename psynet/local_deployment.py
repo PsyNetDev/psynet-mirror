@@ -40,8 +40,8 @@ from rich.table import Table
 
 from psynet.deployment_events import (
     ReplacedLockFile,
-    append_deployment_event,
     file_lock,
+    record_deployment_event,
     utc_now,
     validate_local_id,
 )
@@ -247,6 +247,8 @@ def snapshot_problems(
     }
     problems = []
     for stem in sorted(stems, key=int):
+        if _removal_marker(directory / f"{stem}.zip").exists():
+            continue
         sequence = int(stem)
         label = f"{sequence:06d}"
         archive = directory / f"{stem}.zip"
@@ -419,21 +421,18 @@ def create_snapshot(
                 if isinstance(error, Exception)
                 else "Snapshot was interrupted before its metadata was published."
             )
-            try:
-                append_deployment_event(
-                    root,
-                    "snapshot.failed",
-                    local_id,
-                    reason=reason,
-                    deployment_id=deployment_id,
-                    error=message,
-                )
-            except Exception:
-                logger.exception("Failed to record snapshot.failed")
+            record_deployment_event(
+                root,
+                "snapshot.failed",
+                local_id,
+                reason=reason,
+                deployment_id=deployment_id,
+                error=message,
+            )
             raise
 
     duration = (datetime.now(timezone.utc) - started_at).total_seconds()
-    append_deployment_event(
+    record_deployment_event(
         root,
         "snapshot.succeeded",
         local_id,
@@ -450,6 +449,58 @@ def create_snapshot(
     return _snapshot_from_files(path)
 
 
+def _removal_marker(archive: Path) -> Path:
+    """Return the file that marks a snapshot as being removed."""
+    return archive.with_suffix(".removed")
+
+
+def _finish_removal(archive: Path) -> None:
+    archive.unlink(missing_ok=True)
+    _removal_marker(archive).unlink()
+
+
+def remove_old_snapshots(
+    experiment_path: Path | str, local_id: str, keep: int
+) -> list[int]:
+    """Remove old snapshots and return their sequence numbers.
+
+    Keeps the latest ``keep`` snapshots and the last one of every launch; 0
+    keeps all of them. Later snapshots of a launch contain the data of earlier
+    ones, so removing those only gives up the option of going back to that
+    moment. If a launch's last snapshot is damaged, its other snapshots are
+    kept too, as are snapshots that don't say which launch they belong to.
+    """
+    directory = snapshots_directory(experiment_path, local_id)
+    if keep <= 0 or not directory.exists():
+        return []
+    removed = []
+    with file_lock(directory / ".snapshot.lock"):
+        # Archive and metadata can't be deleted in one step, and half a pair
+        # blocks resuming. Renaming the metadata marks the pair, so that a
+        # removal that was interrupted is recognized and finished here.
+        for marker in directory.glob("*.removed"):
+            _finish_removal(marker.with_suffix(".zip"))
+        snapshots = list_snapshots(experiment_path, local_id)
+        last_of_launch = {snapshot.deployment_id: snapshot for snapshot in snapshots}
+        intact = {}
+        for snapshot in snapshots[:-keep]:
+            launch = snapshot.deployment_id
+            last = last_of_launch[launch]
+            if launch is None or snapshot == last:
+                continue
+            if launch not in intact:
+                intact[launch] = snapshot_is_valid(last)
+            if intact[launch]:
+                os.replace(snapshot.metadata_path, _removal_marker(snapshot.path))
+                _finish_removal(snapshot.path)
+                removed.append(snapshot.sequence)
+    if removed:
+        record_deployment_event(
+            experiment_path, "snapshot.removed", local_id, sequences=removed
+        )
+    return removed
+
+
 def choose_snapshot(
     experiment_path: Path | str,
     local_id: str,
@@ -457,14 +508,20 @@ def choose_snapshot(
     *,
     console: Optional[Console] = None,
 ) -> Optional[Snapshot]:
-    """Select a snapshot explicitly or interactively, defaulting to the latest."""
+    """Select a snapshot explicitly or interactively, defaulting to the latest.
+
+    Returns ``None`` to start with a new database: when there are no snapshots,
+    or when the user asks for it.
+    """
+    if requested == "none":
+        return None
     problems = snapshot_problems(experiment_path, local_id)
     if problems:
         details = "; ".join(problem.message for problem in problems)
         raise ValueError(
             f"Local deployment '{local_id}' has incomplete snapshots ({details}). "
             "Repair or remove them before resuming; refusing to start from an "
-            "older archive."
+            "older archive. To start with a new database, pass --snapshot none."
         )
     snapshots = list_snapshots(experiment_path, local_id)
     if not snapshots:
@@ -484,7 +541,7 @@ def choose_snapshot(
                 sequence = int(requested)
             except ValueError as error:
                 raise ValueError(
-                    "Snapshot must be 'latest' or a sequence number."
+                    "Snapshot must be 'latest', 'none' or a sequence number."
                 ) from error
             if sequence not in by_sequence:
                 raise ValueError(
@@ -512,13 +569,16 @@ def choose_snapshot(
                 if snapshot.participant_count is None
                 else str(snapshot.participant_count),
             )
+        table.add_row("0", "none", "", "new database", "")
         console.print(table)
         choice = IntPrompt.ask(
             "Resume from",
-            choices=[str(index) for index in range(1, len(recent) + 1)],
+            choices=[str(index) for index in range(len(recent) + 1)],
             default=1,
             console=console,
         )
+        if choice == 0:
+            return None
         selected = recent[choice - 1]
 
     if not snapshot_is_valid(selected):
@@ -800,6 +860,37 @@ def read_database_content_token(db_url: Optional[str] = None) -> Optional[str]:
     except Exception:
         logger.warning("Could not read the local database content token.")
         return None
+    finally:
+        connection.close()
+
+
+def other_database_sessions() -> int:
+    """Return how many other connections to the current database are open.
+
+    Connections in this process's own pool are closed first. Returns 0 if the
+    database cannot be reached, because then nothing else uses it either.
+    """
+    import psycopg2
+    from dallinger import db
+
+    db.engine.dispose()
+    try:
+        connection = _connect(
+            current_database_url(),
+            statement_timeout_seconds=DATABASE_READ_TIMEOUT_SECONDS,
+        )
+    except psycopg2.OperationalError as error:
+        logger.warning("Could not check who is using the database: %s", error)
+        return 0
+    try:
+        with connection.cursor() as cursor:
+            # PostgreSQL's own background workers have no user name.
+            cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND usename IS NOT NULL "
+                "AND pid <> pg_backend_pid()"
+            )
+            return cursor.fetchone()[0]
     finally:
         connection.close()
 
@@ -1239,7 +1330,7 @@ def _protect_existing_database(
                 f"{_describe_owner(owner)}. Save it with "
                 "psynet deploy local --id <id> --adopt-existing."
             )
-        append_deployment_event(
+        record_deployment_event(
             requested_path,
             "database.adopted",
             requested_local_id,

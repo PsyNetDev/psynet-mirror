@@ -6099,6 +6099,29 @@ def _flask_process(environ, children=()):
     return process
 
 
+@pytest.mark.parametrize("connections, safe", [(0, True), (1, False)])
+def test_an_unidentified_server_blocks_a_reset_only_if_the_database_is_in_use(
+    monkeypatch, connections, safe
+):
+    """Another account's server may have lost the Dallinger processes that identify it."""
+    from psynet import command_line
+
+    server = _flask_process(environ=psutil.AccessDenied(1))
+    monkeypatch.setattr("psynet.command_line.psutil.process_iter", lambda: [server])
+    monkeypatch.setattr(
+        "psynet.command_line.other_database_sessions", lambda: connections
+    )
+    clock = iter(range(100))
+    monkeypatch.setattr("psynet.command_line.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("psynet.command_line.time.sleep", lambda _seconds: None)
+
+    assert command_line.kill_psynet_worker_processes() is safe
+    server.kill.assert_not_called()
+    assert str(server.pid) in command_line._leftover_database_writer_message(
+        "resetting"
+    )
+
+
 @pytest.mark.parametrize(
     "cmdline, expected",
     [

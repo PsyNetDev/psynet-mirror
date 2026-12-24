@@ -571,6 +571,74 @@ def test_textual_history_app_filters_and_arrows():
     asyncio.run(run())
 
 
+def test_textual_history_app_shows_the_selected_event_literally():
+    import asyncio
+
+    pytest.importorskip("textual")
+    from textual.widgets import Static
+
+    from psynet.deployment_history_app import DeploymentHistoryApp
+
+    error = "Command '['docker', 'up']' failed in [/tmp/app] with [red]status 1[/red]"
+    events = [
+        {"event": "deploy.failed", "id": "gibbs", "error": error},
+        {"event": "comment", "text": "Booth [B]"},
+    ]
+
+    async def run():
+        app = DeploymentHistoryApp(events)
+        async with app.run_test() as pilot:
+
+            async def detail_after(*keys):
+                await pilot.press(*keys)
+                await pilot.pause()
+                return str(app.query_one("#detail", Static).render())
+
+            assert await detail_after() == "Booth [B]"
+            assert await detail_after("f") == f"Error: {error}"
+            assert (await detail_after("4")).startswith("No events match")
+            assert (await detail_after("question_mark")).startswith("Keys")
+            assert (await detail_after("question_mark")).startswith("No events match")
+            assert await detail_after("a", "0") == "Booth [B]"
+            assert (await detail_after("question_mark")).startswith("Keys")
+            assert await detail_after("k") == f"Error: {error}"
+            assert (await detail_after("question_mark")).startswith("Keys")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("limit, shown", [(None, 3), (0, 3), (2, 2)])
+def test_history_limit(tmp_path, limit, shown):
+    from psynet.deployment_events import append_deployment_event, load_deployment_events
+
+    for text in "abc":
+        append_deployment_event(tmp_path, "comment", text=text)
+    assert len(load_deployment_events(tmp_path, limit=limit)) == shown
+
+
+def test_history_fallback_says_that_older_events_are_hidden(tmp_path):
+    from psynet.command_line import psynet
+    from psynet.deployment_events import append_deployment_event
+    from psynet.utils import working_directory
+
+    (tmp_path / "experiment.py").write_text("")
+    append_deployment_event(tmp_path, "comment", text="a")
+    with working_directory(tmp_path):
+        result = CliRunner().invoke(psynet, ["history", "--limit", "1"])
+    assert "latest 1" in result.output
+
+
+def test_a_comment_fails_if_it_cannot_be_saved(tmp_path, monkeypatch):
+    from psynet.command_line import psynet
+    from psynet.utils import working_directory
+
+    (tmp_path / "experiment.py").write_text("")
+    (tmp_path / "data").write_text("not a directory")
+    with working_directory(tmp_path):
+        result = CliRunner().invoke(psynet, ["comment", "Changed headphones."])
+    assert result.exit_code != 0
+
+
 def test_history_no_interactive_flag(tmp_path):
     from psynet.command_line import psynet
     from psynet.deployment_events import append_deployment_event

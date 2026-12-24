@@ -14,7 +14,6 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Footer, Header, Label, ListItem, ListView, Static
 
 from psynet.deployment_events import (
-    event_detail,
     event_subject,
     filter_deployment_events,
 )
@@ -30,24 +29,43 @@ def _event_label(event: dict) -> str:
 
 
 def _event_detail_text(event: dict) -> str:
+    """Return every detail of ``event`` that its row doesn't already show."""
     lines = []
-    detail = event_detail(event).plain
-    if detail:
-        lines.append(detail)
+    if event.get("event") == "comment":
+        lines.append(str(event.get("text", "")))
     argv = event.get("argv")
-    if argv:
-        lines.append("Command: " + " ".join(str(part) for part in argv))
-    error = event.get("error")
-    if error:
-        lines.append(f"Error: {error}")
-    author = event.get("author")
-    if author and event.get("event") == "comment":
-        lines.append(f"Author: {author}")
-    for key in ("deployment_id", "path", "reason", "snapshot", "sequence"):
+    for label, value in (
+        ("Author", event.get("author")),
+        ("Comment", event.get("comment")),
+        ("Error", event.get("error")),
+        ("Command", " ".join(str(part) for part in argv) if argv else None),
+    ):
+        if value:
+            lines.append(f"{label}: {value}")
+    for key in ("deployment_id", "path", "reason", "snapshot", "sequence", "sequences"):
         value = event.get(key)
         if value is not None and value != "":
             lines.append(f"{key}: {value}")
     return "\n".join(lines) if lines else "(no details)"
+
+
+_HELP_TEXT = """\
+Keys
+----
+↑/↓ or j/k  move selection
+a           show all event types
+f           failures only
+c           comments / events with --comment
+s           succeeded / stopped only
+0           all command families
+1 deploy  2 sandbox  3 export  4 destroy  5 snapshot  6 comment
+q           quit
+
+Filters combine: type AND command."""
+
+_NO_MATCH_TEXT = """\
+No events match the current filters.
+Press a / f / c / s for type, or 0–6 for command family."""
 
 
 class EventListItem(ListItem):
@@ -66,13 +84,17 @@ class EventListItem(ListItem):
             classes = "failed"
         elif name.endswith(".succeeded") or name.endswith(".stopped"):
             classes = "ok"
-        yield Label(_event_label(self.event), classes=classes)
+        yield Label(_event_label(self.event), classes=classes, markup=False)
 
 
 class DeploymentHistoryApp(App[None]):
-    """Interactive deployment-history browser."""
+    """Interactive deployment-history browser.
 
-    TITLE = "PsyNet deployment history"
+    Event text comes from users, commands and error messages, so widgets show
+    it with ``markup=False``: Textual would otherwise read ``[...]`` as markup,
+    and drop it or fail.
+    """
+
     CSS = """
     Screen {
         layout: vertical;
@@ -144,8 +166,11 @@ class DeploymentHistoryApp(App[None]):
         Binding("G", "cursor_bottom", "Bottom", show=False),
     ]
 
-    def __init__(self, events: Iterable[dict]) -> None:
+    def __init__(
+        self, events: Iterable[dict], *, title: str = "Deployment history"
+    ) -> None:
         super().__init__()
+        self.title = title
         self._all_events = list(events)
         self.type_filter = "all"
         self.command_filter = "all"
@@ -159,12 +184,11 @@ class DeploymentHistoryApp(App[None]):
             yield ListView(id="events")
             with Vertical(id="detail-pane"):
                 yield Label("Detail", id="detail-title")
-                yield VerticalScroll(Static(id="detail"))
+                yield VerticalScroll(Static(id="detail", markup=False))
         yield Footer()
 
-    def on_mount(self) -> None:
-        self._refresh_list(select_last=True)
-        self._update_filter_status()
+    async def on_mount(self) -> None:
+        await self._refresh_list()
 
     def _visible_events(self) -> list[dict]:
         return filter_deployment_events(
@@ -173,36 +197,35 @@ class DeploymentHistoryApp(App[None]):
             command_filter=self.command_filter,
         )
 
-    def _update_filter_status(self) -> None:
-        visible = len(self._visible_events())
-        total = len(self._all_events)
-        help_hint = "  |  ? help" if not self._help_visible else ""
+    async def _refresh_list(self) -> None:
+        """Show the events that match the filters and select the latest."""
+        events_view = self.query_one("#events", ListView)
+        rows = self._visible_events()
+        # Both calls finish later unless awaited, and until then the selection
+        # points at a row of the previous list.
+        await events_view.clear()
+        await events_view.extend(
+            [EventListItem(event) for event in rows]
+            or [ListItem(Label("(no matching events)"))]
+        )
+        events_view.index = len(rows) - 1 if rows else None
+        self._refresh_text()
+
+    def _refresh_text(self) -> None:
+        """Update the filter status and the detail pane from the current state."""
+        help_hint = "" if self._help_visible else "  |  ? help"
         self.query_one("#filter-status", Label).update(
             f"Type: {self.type_filter}   Command: {self.command_filter}   "
-            f"Showing {visible}/{total}{help_hint}"
+            f"Showing {len(self._visible_events())}/{len(self._all_events)}{help_hint}"
         )
-
-    def _refresh_list(self, *, select_last: bool = False) -> None:
-        events_view = self.query_one("#events", ListView)
-        events_view.clear()
-        rows = self._visible_events()
-        if not rows:
-            events_view.append(ListItem(Label("(no matching events)")))
-            self.query_one("#detail", Static).update(
-                "No events match the current filters.\n"
-                "Press a / f / c / s for type, or 0–6 for command family."
-            )
-            return
-        for event in rows:
-            events_view.append(EventListItem(event))
-        index = (
-            len(rows) - 1 if select_last else min(events_view.index or 0, len(rows) - 1)
-        )
-        events_view.index = index
-        self._show_event(rows[index])
-
-    def _show_event(self, event: dict) -> None:
-        self.query_one("#detail", Static).update(_event_detail_text(event))
+        event = self._selected_event()
+        if self._help_visible:
+            text = _HELP_TEXT
+        elif event is not None:
+            text = _event_detail_text(event)
+        else:
+            text = _NO_MATCH_TEXT
+        self.query_one("#detail", Static).update(text)
 
     def _selected_event(self) -> Optional[dict]:
         events_view = self.query_one("#events", ListView)
@@ -211,83 +234,61 @@ class DeploymentHistoryApp(App[None]):
             return highlighted.event
         return None
 
-    def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
-        item = event.item
-        if isinstance(item, EventListItem):
-            self._show_event(item.event)
-
-    def action_type_all(self) -> None:
-        self.type_filter = "all"
-        self._apply_filters()
-
-    def action_type_failures(self) -> None:
-        self.type_filter = "failures"
-        self._apply_filters()
-
-    def action_type_comments(self) -> None:
-        self.type_filter = "comments"
-        self._apply_filters()
-
-    def action_type_succeeded(self) -> None:
-        self.type_filter = "succeeded"
-        self._apply_filters()
-
-    def action_command_all(self) -> None:
-        self.command_filter = "all"
-        self._apply_filters()
-
-    def action_command_deploy(self) -> None:
-        self.command_filter = "deploy"
-        self._apply_filters()
-
-    def action_command_sandbox(self) -> None:
-        self.command_filter = "sandbox"
-        self._apply_filters()
-
-    def action_command_export(self) -> None:
-        self.command_filter = "export"
-        self._apply_filters()
-
-    def action_command_destroy(self) -> None:
-        self.command_filter = "destroy"
-        self._apply_filters()
-
-    def action_command_snapshot(self) -> None:
-        self.command_filter = "snapshot"
-        self._apply_filters()
-
-    def action_command_comment(self) -> None:
-        self.command_filter = "comment"
-        self._apply_filters()
-
-    def _apply_filters(self) -> None:
+    def on_list_view_highlighted(self) -> None:
         self._help_visible = False
-        self._update_filter_status()
-        self._refresh_list(select_last=True)
+        self._refresh_text()
+
+    async def action_type_all(self) -> None:
+        self.type_filter = "all"
+        await self._apply_filters()
+
+    async def action_type_failures(self) -> None:
+        self.type_filter = "failures"
+        await self._apply_filters()
+
+    async def action_type_comments(self) -> None:
+        self.type_filter = "comments"
+        await self._apply_filters()
+
+    async def action_type_succeeded(self) -> None:
+        self.type_filter = "succeeded"
+        await self._apply_filters()
+
+    async def action_command_all(self) -> None:
+        self.command_filter = "all"
+        await self._apply_filters()
+
+    async def action_command_deploy(self) -> None:
+        self.command_filter = "deploy"
+        await self._apply_filters()
+
+    async def action_command_sandbox(self) -> None:
+        self.command_filter = "sandbox"
+        await self._apply_filters()
+
+    async def action_command_export(self) -> None:
+        self.command_filter = "export"
+        await self._apply_filters()
+
+    async def action_command_destroy(self) -> None:
+        self.command_filter = "destroy"
+        await self._apply_filters()
+
+    async def action_command_snapshot(self) -> None:
+        self.command_filter = "snapshot"
+        await self._apply_filters()
+
+    async def action_command_comment(self) -> None:
+        self.command_filter = "comment"
+        await self._apply_filters()
+
+    async def _apply_filters(self) -> None:
+        self._help_visible = False
+        await self._refresh_list()
 
     def action_help(self) -> None:
         self._help_visible = not self._help_visible
-        detail = self.query_one("#detail", Static)
-        if self._help_visible:
-            detail.update(
-                "Keys\n"
-                "----\n"
-                "↑/↓ or j/k  move selection\n"
-                "a           show all event types\n"
-                "f           failures only\n"
-                "c           comments / events with --comment\n"
-                "s           succeeded / stopped only\n"
-                "0           all command families\n"
-                "1 deploy  2 sandbox  3 export  4 destroy  5 snapshot  6 comment\n"
-                "q           quit\n"
-                "\n"
-                "Filters combine: type AND command."
-            )
-        else:
-            event = self._selected_event()
-            if event is not None:
-                self._show_event(event)
-            self._update_filter_status()
+        self._refresh_text()
 
     def action_cursor_up(self) -> None:
         self.query_one("#events", ListView).action_cursor_up()
@@ -306,6 +307,8 @@ class DeploymentHistoryApp(App[None]):
             events_view.index = len(events_view) - 1
 
 
-def run_deployment_history_app(events: Iterable[dict]) -> None:
+def run_deployment_history_app(
+    events: Iterable[dict], *, title: str = "Deployment history"
+) -> None:
     """Run the Textual deployment-history browser."""
-    DeploymentHistoryApp(events).run()
+    DeploymentHistoryApp(events, title=title).run()

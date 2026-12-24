@@ -47,6 +47,8 @@ If one of these processes is still running, the command refuses to reset the
 database, so a writer cannot commit into a database the archive does not
 contain. An experiment's server whose environment cannot be read, for example
 because another account on this machine started it, is treated the same way.
+If nothing shows whether such a server belongs to an experiment, the command
+refuses only while someone is connected to the database.
 Stopping the running deployment with Ctrl-C or SIGTERM writes the shutdown
 snapshot before the process exits. A second Ctrl-C during that copy does not
 leave a numbered archive without its metadata.
@@ -75,9 +77,18 @@ snapshots when a participant is in progress, when finish-time snapshots are
 disabled, when nobody has finished yet, or when any table has changed since
 the last archive.
 
+While a deployment runs, PsyNet removes its old snapshots so that they don't
+fill the disk. It keeps the 20 most recent ones and the last one of every
+launch. Snapshots contain the whole database, so the ones that are left still
+have all the data that was collected; what you give up is going back to an
+earlier moment. Change the number in ``config.txt``, or keep every snapshot by
+setting it to 0::
+
+    snapshots_to_keep = 0
+
 An archive without its metadata, metadata without its archive, or metadata
 that cannot be read is not offered as a resume point. ``psynet deploy local``
-stops and tells you to repair or remove that pair, rather than starting from
+stops and tells you to repair or remove that pair, rather than resuming from
 an older snapshot and leaving the newer one behind. A newer broken pair also
 forces a recovery snapshot before the database is reset.
 
@@ -89,6 +100,16 @@ prompt:
 
     psynet deploy local --id gibbs --snapshot latest
     psynet deploy local --id gibbs --snapshot 4
+
+To use the same ID with a new, empty database, choose ``0`` at the prompt or
+pass ``--snapshot none``:
+
+.. code-block:: bash
+
+    psynet deploy local --id gibbs --snapshot none
+
+This doesn't delete anything. PsyNet still saves an interrupted deployment
+first, and the earlier snapshots remain available.
 
 Before resetting the shared local PostgreSQL database, PsyNet checks whether it
 contains an interrupted managed deployment. If so, PsyNet saves a recovery
