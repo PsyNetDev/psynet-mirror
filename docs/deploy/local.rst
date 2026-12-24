@@ -17,12 +17,14 @@ Managed local snapshots currently support the standard and ``--legacy`` local
 runners, but not ``--docker``.
 
 Only one local experiment can use a given PostgreSQL database at a time.
-The lock follows the database URL, so two experiments pointed at different
-databases can run together, including the parallel tests in CI. Starting a
-second ``psynet deploy local`` against the same database while another is
-still running asks you to stop the running experiment first. Sequential
-launches after a normal stop do not hit this error; they offer the previous
-snapshot history instead.
+Two experiments pointed at different databases can run together, including
+the parallel tests in CI. PsyNet compares the host, port and name in
+``DATABASE_URL``, so it recognizes the same database when one URL leaves out
+the default port 5432 or uses another login. Starting a second
+``psynet deploy local`` against the same database while another is still
+running asks you to stop the running experiment first. Sequential launches
+after a normal stop do not hit this error; they offer the previous snapshot
+history instead.
 
 Snapshots
 ---------
@@ -35,17 +37,19 @@ files for resuming on the same machine. They do not include assets or
 replace a full :ref:`data export <data>`.
 
 Before that recovery snapshot, ``psynet deploy local`` and ``psynet prepare``
-stop leftover PsyNet worker processes, any ``flask run`` development
-server using this database, and any ``python -m psynet.local_deployment``
-snapshot copy. That copy is a child of the dev server. Killing the server
+stop leftover PsyNet worker processes, the ``flask run`` development server of
+a local experiment using this database, and any
+``python -m psynet.local_deployment`` snapshot copy. Other Flask applications
+on the computer are left alone: PsyNet only stops a server that Dallinger
+started. The snapshot copy is a child of the dev server. Killing the server
 does not stop it, and it keeps PostgreSQL locks until the archive finishes.
-If one of them is still running, the command refuses to reset the database,
-so a writer cannot commit into a database the archive does not contain. A
-server whose environment cannot be read, including one started by another
-account on this machine, is treated the same way. Stopping the running
-deployment with Ctrl-C or SIGTERM writes the shutdown snapshot before the
-process exits. A second Ctrl-C during that copy does not leave a numbered
-archive without its metadata.
+If one of these processes is still running, the command refuses to reset the
+database, so a writer cannot commit into a database the archive does not
+contain. An experiment's server whose environment cannot be read, for example
+because another account on this machine started it, is treated the same way.
+Stopping the running deployment with Ctrl-C or SIGTERM writes the shutdown
+snapshot before the process exits. A second Ctrl-C during that copy does not
+leave a numbered archive without its metadata.
 
 The ten-minute timer writes the first archive even when the ``response``
 table is empty, so participants, trials, and assets are recoverable before

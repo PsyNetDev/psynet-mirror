@@ -883,11 +883,37 @@ def read_database_owner(db_url: Optional[str] = None) -> Optional[DatabaseOwner]
         connection.close()
 
 
-def _lock_database_url() -> str:
-    """Return the normalized URL of the database this process will reset."""
+def current_database_url() -> str:
+    """Return the URL of the database that this process uses and may reset."""
     from dallinger.db import corrected_db_url, db_url_default
 
     return corrected_db_url(os.environ.get("DATABASE_URL", db_url_default))
+
+
+def database_identity(url: str) -> str:
+    """Return ``host:port/name`` of the PostgreSQL database that ``url`` points to.
+
+    Several URLs can name one database, so locks and process checks compare
+    this instead of the URL. It leaves out the user and password, fills in the
+    default port, and treats every way of reaching this computer (no host,
+    ``localhost``, a loopback address or a Unix socket) as ``localhost``. A
+    URL that PostgreSQL can't parse is its own identity.
+    """
+    import psycopg2
+    from dallinger.db import corrected_db_url
+    from psycopg2.extensions import parse_dsn
+
+    url = corrected_db_url(url)
+    try:
+        parts = parse_dsn(url)
+    except psycopg2.ProgrammingError:
+        return url
+    host = (parts.get("hostaddr") or parts.get("host") or "").lower()
+    if host in {"", "localhost", "127.0.0.1", "::1"} or host.startswith("/"):
+        host = "localhost"
+    # PostgreSQL connects to the database named after the user by default.
+    name = parts.get("dbname") or parts.get("user", "")
+    return f"{host}:{parts.get('port') or 5432}/{name}"
 
 
 def local_database_lock_path() -> Path:
@@ -896,7 +922,8 @@ def local_database_lock_path() -> Path:
     One machine can host several databases. CI runs two tests at once, each
     with its own database, and they must not block each other. The same
     database is still shared across OS users, so the lock lives in ``/tmp``
-    and its name is a hash of the database URL rather than a home directory.
+    and its name is a hash of the :func:`database_identity`, which doesn't
+    depend on how each user writes ``DATABASE_URL``.
     Tests and unusual hosts may override the path with
     ``PSYNET_LOCAL_DATABASE_LOCK``.
 
@@ -908,7 +935,8 @@ def local_database_lock_path() -> Path:
     override = os.environ.get("PSYNET_LOCAL_DATABASE_LOCK")
     if override:
         return Path(override)
-    digest = hashlib.sha256(_lock_database_url().encode()).hexdigest()[:16]
+    identity = database_identity(current_database_url())
+    digest = hashlib.sha256(identity.encode()).hexdigest()[:16]
     return Path(f"/tmp/psynet-local-deployment-{digest}.lock")
 
 

@@ -683,6 +683,41 @@ def test_local_database_lock_path_is_shared_across_users(monkeypatch):
     assert local_database_lock_path() == Path("/var/lock/psynet.lock")
 
 
+_THIS_DATABASE = "postgresql://dallinger@localhost/dallinger"
+
+
+@pytest.mark.parametrize(
+    "url, same",
+    [
+        ("postgresql://dallinger@localhost:5432/dallinger", True),
+        ("postgres://dallinger@localhost/dallinger", True),
+        ("postgresql://someone:secret@localhost/dallinger", True),
+        ("postgresql://dallinger@127.0.0.1/dallinger", True),
+        ("postgresql://dallinger@[::1]:5432/dallinger", True),
+        ("postgresql:///dallinger?host=/var/run/postgresql", True),
+        ("postgresql://dallinger@localhost", True),
+        ("postgresql://dallinger@localhost:5433/dallinger", False),
+        ("postgresql://dallinger@localhost/dallinger_slot1", False),
+        ("postgresql://dallinger@db.example.org/dallinger", False),
+        ("not a database URL", False),
+    ],
+)
+def test_the_lock_and_the_writer_check_agree_on_the_database(monkeypatch, url, same):
+    from psynet.command_line import _database_tag, uses_current_database
+    from psynet.local_deployment import local_database_lock_path
+
+    monkeypatch.delenv("PSYNET_LOCAL_DATABASE_LOCK", raising=False)
+    monkeypatch.setenv("DATABASE_URL", _THIS_DATABASE)
+    lock, tag = local_database_lock_path(), _database_tag()
+    writer = Mock()
+    writer.environ.return_value = {"DATABASE_URL": _THIS_DATABASE}
+
+    monkeypatch.setenv("DATABASE_URL", url)
+    assert (local_database_lock_path() == lock) is same
+    assert (_database_tag() == tag) is same
+    assert uses_current_database(writer) is same
+
+
 def test_local_database_lock_file_is_world_writable(tmp_path, monkeypatch):
     from psynet.local_deployment import local_database_lock
 

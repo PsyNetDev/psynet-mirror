@@ -98,6 +98,8 @@ from .experiment_scaffold import (
 from .local_deployment import (
     choose_snapshot,
     create_snapshot,
+    current_database_url,
+    database_identity,
     latest_snapshot_covers_owner,
     list_snapshots,
     local_database_lock,
@@ -900,10 +902,10 @@ def _refuse_if_local_server_running(docker=False):
         from .testing.locks import SERVER
 
         _hold_experiment_directory(stack, SERVER)
-        path = lock_path(f"psynet-debug-db-{_database_url_tag()}")
+        path = lock_path(f"psynet-debug-db-{_database_tag()}")
         database_lock = _hold_run_lock(stack, path)
         if database_lock is None:
-            database = _url_without_password(_current_database_url())
+            database = _url_without_password(current_database_url())
             raise click.ClickException(
                 f"Another local PsyNet server{_lock_owner(path)} is using the "
                 f"database {database}, so starting here would wipe its data. "
@@ -2074,41 +2076,38 @@ def psynet_browser_prefix(kind):
     Return the temporary-file prefix for browsers started by this shell's tests.
 
     ``kind`` is ``"chrome"`` (profile directory) or ``"chromedriver"`` (log file).
-    The prefix includes a hash of ``DATABASE_URL``, which identifies a local
-    run in the same way as :func:`list_psynet_worker_processes`.
+    The prefix includes a hash of the current database, which identifies a
+    local run in the same way as :func:`list_psynet_worker_processes`.
     """
-    return f"psynet-{kind}-{_database_url_tag()}-"
+    return f"psynet-{kind}-{_database_tag()}-"
 
 
-def _database_url_tag():
-    """Return a short hash of ``DATABASE_URL`` that identifies a local run."""
-    return hashlib.sha1(_current_database_url().encode()).hexdigest()[:8]
-
-
-def _current_database_url():
-    from dallinger.db import corrected_db_url, db_url_default
-
-    return corrected_db_url(os.environ.get("DATABASE_URL", db_url_default))
+def _database_tag():
+    """Return a short hash of the current database that identifies a local run."""
+    identity = database_identity(current_database_url())
+    return hashlib.sha1(identity.encode()).hexdigest()[:8]
 
 
 def uses_current_database(process):
-    """Return whether ``process`` was started with this shell's ``DATABASE_URL``.
+    """Return whether ``process`` was started with this shell's database.
 
     Local servers inherit ``DATABASE_URL`` from the command that launched them,
     so this distinguishes this experiment's leftovers from other local
-    experiments on the same machine. Returns ``False`` when the environment
-    cannot be read. That is not proof of a different database:
+    experiments on the same machine. URLs are compared by
+    :func:`~psynet.local_deployment.database_identity`, as for the local
+    database lock. Returns ``False`` when the environment cannot be read. That
+    is not proof of a different database:
     :func:`list_psynet_worker_processes` still treats an unreadable writer as
     live, because another account shares this PostgreSQL and
     ``/proc/<pid>/environ`` is private.
     """
-    from dallinger.db import corrected_db_url, db_url_default
+    from dallinger.db import db_url_default
 
     try:
         url = process.environ().get("DATABASE_URL", db_url_default)
     except _UNREADABLE_PROCESS_ERRORS:
         return False
-    return corrected_db_url(url) == _current_database_url()
+    return database_identity(url) == database_identity(current_database_url())
 
 
 def _environment_unreadable(process) -> bool:
@@ -2144,13 +2143,13 @@ def list_psynet_worker_processes():
     """List local servers and workers that may write this shell's database.
 
     Includes ``dallinger_heroku_*`` processes, the ``flask run`` development
-    server started by ``psynet deploy local`` without ``--legacy``, and
-    ``python -m psynet.local_deployment`` snapshot copies. A writer whose
-    environment cannot be read is included as well. Another OS user shares
-    this PostgreSQL, and ignoring that process would let a reset drop the
-    database while it can still commit. Children of a matched process are
-    included too: SIGKILL does not stop them, and a snapshot copy keeps its
-    locks after the dev server is gone.
+    server started by ``psynet deploy local`` without ``--legacy`` (but no
+    other Flask application), and ``python -m psynet.local_deployment``
+    snapshot copies. A writer whose environment cannot be read is included as
+    well. Another OS user shares this PostgreSQL, and ignoring that process
+    would let a reset drop the database while it can still commit. Children
+    of a matched process are included too: SIGKILL does not stop them, and a
+    snapshot copy keeps its locks after the dev server is gone.
     """
     writers = []
     seen = set()
@@ -2201,10 +2200,13 @@ def is_local_database_writer_process(process):
 
 
 def is_flask_develop_server_process(process):
-    """Return whether ``process`` is a ``flask run`` development server.
+    """Return whether ``process`` is the ``flask run`` server of a local experiment.
 
     The default local runner starts this via ``dallinger develop debug``. It is
-    not named ``dallinger_heroku_*``. The current process is never a match.
+    not named ``dallinger_heroku_*``, and any other Flask application can have
+    the same command line. A match may be killed, so this also requires
+    evidence that Dallinger started the server; see
+    :func:`_started_by_dallinger`. The current process is never a match.
     """
     try:
         if process.pid == os.getpid():
@@ -2215,10 +2217,31 @@ def is_flask_develop_server_process(process):
     names = [Path(argument).name.lower() for argument in cmdline]
     if any(name.startswith("pytest") for name in names):
         return False
-    for index, name in enumerate(names):
-        if name == "flask" and "run" in names[index + 1 : index + 5]:
-            return True
-    return False
+    return any(
+        name == "flask" and "run" in names[index + 1 : index + 5]
+        for index, name in enumerate(names)
+    ) and _started_by_dallinger(process)
+
+
+def _started_by_dallinger(process):
+    """Return whether Dallinger or PsyNet started this ``flask run`` process.
+
+    There are two signs. ``dallinger develop debug`` gives its server the port
+    as both ``FLASK_RUN_PORT`` and Dallinger's own ``base_port`` setting. And
+    once it serves requests, the server runs Dallinger's worker and clock as
+    child processes, which can be seen even if the server belongs to another
+    account, whose environment can't be read.
+    """
+    try:
+        environ = process.environ()
+    except _UNREADABLE_PROCESS_ERRORS:
+        environ = {}
+    port = environ.get("base_port")
+    if port and port == environ.get("FLASK_RUN_PORT"):
+        return True
+    return any(
+        is_psynet_worker_process(child) for child in _live_child_processes(process)
+    )
 
 
 def is_snapshot_export_process(process):

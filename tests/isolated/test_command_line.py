@@ -1185,12 +1185,12 @@ def test_debug_local_stops_leftover_workers_on_its_port(
 def test_debug_local_refuses_a_held_lock(
     debug_local, monkeypatch, tmp_path, holder, message
 ):
-    from psynet.command_line import _database_url_tag
+    from psynet.command_line import _database_tag
     from psynet.isolated_environment import try_lock
 
     port = _free_port()
     monkeypatch.setenv("base_port", str(port))
-    name = holder.format(tag=_database_url_tag(), port=port)
+    name = holder.format(tag=_database_tag(), port=port)
     with try_lock(str(tmp_path / f"{name}.lock")) as lock:
         lock.write("4242")
         lock.flush()
@@ -6080,6 +6080,25 @@ def test_is_psynet_worker_process(name, cmdline, expected):
     assert is_psynet_worker_process(process) is expected
 
 
+#: What Dallinger's ``develop debug`` adds to the environment of its server.
+_DEV_SERVER_PORT = {"base_port": "5000", "FLASK_RUN_PORT": "5000"}
+
+
+def _flask_process(environ, children=()):
+    """Return a mocked ``flask run`` process; ``environ`` may be an exception."""
+    process = Mock()
+    process.pid = os.getpid() + 1
+    process.name.return_value = "flask"
+    process.cmdline.return_value = ["/venv/bin/flask", "run"]
+    if isinstance(environ, Exception):
+        process.environ.side_effect = environ
+    else:
+        process.environ.return_value = environ
+    process.status.return_value = psutil.STATUS_RUNNING
+    process.children.return_value = list(children)
+    return process
+
+
 @pytest.mark.parametrize(
     "cmdline, expected",
     [
@@ -6094,10 +6113,38 @@ def test_is_psynet_worker_process(name, cmdline, expected):
 def test_is_flask_develop_server_process(cmdline, expected):
     from psynet.command_line import is_flask_develop_server_process
 
-    process = Mock()
-    process.pid = os.getpid() + 1
+    process = _flask_process(environ=_DEV_SERVER_PORT)
     process.cmdline.return_value = cmdline
     assert is_flask_develop_server_process(process) is expected
+
+
+@pytest.mark.parametrize(
+    "environ",
+    [
+        pytest.param({}, id="default-database"),
+        pytest.param({"base_port": "5000"}, id="shell-with-a-base-port"),
+        pytest.param({"FLASK_RUN_PORT": "8888"}, id="own-flask-port"),
+        pytest.param(psutil.AccessDenied(1), id="another-account"),
+    ],
+)
+def test_an_unrelated_flask_application_is_never_stopped(monkeypatch, environ):
+    from psynet.command_line import kill_psynet_worker_processes
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    application = _flask_process(environ=environ)
+    application.cmdline.return_value = [
+        "/opt/my-webapp/.venv/bin/flask",
+        "--app",
+        "mycompany_api",
+        "run",
+        "--port",
+        "8888",
+    ]
+    monkeypatch.setattr(
+        "psynet.command_line.psutil.process_iter", lambda: [application]
+    )
+    assert kill_psynet_worker_processes() is True
+    application.kill.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -6142,17 +6189,16 @@ def test_unreadable_snapshot_export_is_still_listed(monkeypatch):
 def test_snapshot_child_of_a_writer_is_listed(monkeypatch):
     from psynet.command_line import list_psynet_worker_processes
 
-    parent = Mock()
-    parent.pid = os.getpid() + 1
-    parent.cmdline.return_value = ["/venv/bin/flask", "run"]
-    parent.status.return_value = psutil.STATUS_RUNNING
-    parent.environ.return_value = {
-        "DATABASE_URL": "postgresql://dallinger@localhost/this"
-    }
     child = Mock()
     child.pid = os.getpid() + 2
     child.status.return_value = psutil.STATUS_RUNNING
-    parent.children.return_value = [child]
+    parent = _flask_process(
+        environ={
+            **_DEV_SERVER_PORT,
+            "DATABASE_URL": "postgresql://dallinger@localhost/this",
+        },
+        children=[child],
+    )
     monkeypatch.setenv("DATABASE_URL", "postgresql://dallinger@localhost/this")
     monkeypatch.setattr("psynet.command_line.psutil.process_iter", lambda: [parent])
     assert list_psynet_worker_processes() == [parent, child]
@@ -6161,27 +6207,29 @@ def test_snapshot_child_of_a_writer_is_listed(monkeypatch):
 def test_flask_develop_server_on_this_database_is_a_writer(monkeypatch, tmp_path):
     from psynet.command_line import list_psynet_worker_processes
 
-    monkeypatch.setenv("DATABASE_URL", "postgresql://dallinger@localhost/this_test")
+    this_database = "postgresql://dallinger@localhost/this_test"
+    other_database = "postgresql://dallinger@localhost/other"
+    monkeypatch.setenv("DATABASE_URL", this_database)
     flask = tmp_path / "flask"
     flask.write_text("import time\ntime.sleep(30)\n")
-    ours = subprocess.Popen(
-        [sys.executable, str(flask), "run"],
-        env={
-            **os.environ,
-            "DATABASE_URL": "postgresql://dallinger@localhost/this_test",
-        },
-    )
-    theirs = subprocess.Popen(
-        [sys.executable, str(flask), "run"],
-        env={**os.environ, "DATABASE_URL": "postgresql://dallinger@localhost/other"},
-    )
+
+    def flask_run(database_url, **environ):
+        return subprocess.Popen(
+            [sys.executable, str(flask), "run"],
+            env={"PATH": os.environ["PATH"], "DATABASE_URL": database_url, **environ},
+        )
+
+    ours = flask_run(this_database, **_DEV_SERVER_PORT)
+    theirs = flask_run(other_database, **_DEV_SERVER_PORT)
+    unrelated = flask_run(this_database)
     try:
         time.sleep(0.5)
         pids = {process.pid for process in list_psynet_worker_processes()}
         assert ours.pid in pids
         assert theirs.pid not in pids
+        assert unrelated.pid not in pids
     finally:
-        for process in (ours, theirs):
+        for process in (ours, theirs, unrelated):
             process.kill()
             process.wait()
 
@@ -6220,25 +6268,23 @@ def test_uses_current_database_rejects_unreadable_processes(error):
 def test_unreadable_writer_environment_is_still_listed(monkeypatch):
     from psynet.command_line import list_psynet_worker_processes
 
-    process = Mock()
-    process.pid = os.getpid() + 1
-    process.cmdline.return_value = ["/venv/bin/flask", "run"]
-    process.environ.side_effect = psutil.AccessDenied(process.pid)
-    process.status.return_value = psutil.STATUS_RUNNING
-    process.children.return_value = []
+    worker = Mock()
+    worker.pid = os.getpid() + 2
+    worker.name.return_value = "dallinger_herok"
+    process = _flask_process(environ=psutil.AccessDenied(1), children=[worker])
     monkeypatch.setattr("psynet.command_line.psutil.process_iter", lambda: [process])
-    assert list_psynet_worker_processes() == [process]
+    assert list_psynet_worker_processes() == [process, worker]
 
 
 def test_readable_writer_on_another_database_is_not_listed(monkeypatch):
     from psynet.command_line import list_psynet_worker_processes
 
-    process = Mock()
-    process.pid = os.getpid() + 1
-    process.cmdline.return_value = ["/venv/bin/flask", "run"]
-    process.environ.return_value = {
-        "DATABASE_URL": "postgresql://dallinger@localhost/other"
-    }
+    process = _flask_process(
+        environ={
+            **_DEV_SERVER_PORT,
+            "DATABASE_URL": "postgresql://dallinger@localhost/other",
+        }
+    )
     monkeypatch.setenv("DATABASE_URL", "postgresql://dallinger@localhost/this")
     monkeypatch.setattr("psynet.command_line.psutil.process_iter", lambda: [process])
     assert list_psynet_worker_processes() == []
