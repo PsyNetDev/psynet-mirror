@@ -1703,17 +1703,9 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
 
     def _initial_places_requested(self, n: int) -> int:
         """Return the number of Prolific places requested by ``open_recruitment``."""
-        config = getattr(self, "config", None)
-        explicit = (
-            config.get("prolific_recruitment_config", None)
-            if config is not None
-            else None
-        )
-        if explicit is not None:
-            parsed = json.loads(explicit)
-            if "total_available_places" in parsed:
-                return int(parsed["total_available_places"])
-        return int(n)
+        raw = self.config.get("prolific_recruitment_config", None)
+        explicit = json.loads(raw) if raw else {}
+        return int(explicit.get("total_available_places", n))
 
     @staticmethod
     def _release_pending_places(n_places: int) -> None:
@@ -1772,7 +1764,7 @@ class PsyNetProlificRecruiterMixin(PsyNetRecruiterMixin):
 
         from .experiment import _set_pending_places
 
-        if getattr(self, "store", None) is not None and self.is_in_progress:
+        if self.is_in_progress:
             # Dallinger refuses to open a second study, so leave the count alone.
             return super().open_recruitment(n=n)
 

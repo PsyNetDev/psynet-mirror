@@ -1,1 +1,1 @@
-Fixed over-recruitment in `n_participants` mode when participants finish in quick succession by counting requested but not-yet-taken Prolific places toward `target_n_participants`.
+Fixed over-recruitment on Prolific with `recruit_mode="n_participants"` when participants finish in quick succession: requested places that nobody has taken yet now count toward `target_n_participants`. With a Prolific recruiter, `experiment.recruit()` now raises an error in timeline steps such as a `CodeBlock`; call it from an `AsyncCodeBlock` instead.

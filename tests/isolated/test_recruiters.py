@@ -290,6 +290,13 @@ def make_prolific_recruiter(config):
     return recruiter
 
 
+@pytest.fixture
+def no_config_row():
+    """Let recruitment open without a database to count pending places in."""
+    with patch("psynet.experiment._locked_experiment_config", return_value=None):
+        yield
+
+
 def test_completion_codes_unchanged_when_unsuccessful_payment_disabled():
     config = make_config(prolific_pay_unsuccessful=False)
     recruiter = make_prolific_recruiter(config)
@@ -996,8 +1003,10 @@ def test_approve_hit_does_not_notify_when_submission_status_cannot_be_read():
     experiment.notifier.notify.assert_not_called()
 
 
-def test_dev_prolific_open_recruitment_says_study_is_simulated():
+def test_dev_prolific_open_recruitment_says_study_is_simulated(no_config_row):
     recruiter = object.__new__(DevProlificRecruiter)
+    recruiter.config = make_config()
+    recruiter.store = {}
     created = {"items": ["https://example.com/ad"], "message": "Study created"}
     with patch.object(
         dallinger.recruiters.ProlificRecruiter, "open_recruitment", return_value=created
@@ -5259,9 +5268,12 @@ def test_experiment_bonus_raises():
         Experiment.bonus(Experiment, MagicMock())
 
 
-def test_open_recruitment_reraises_with_hint_when_screen_out_enabled(caplog):
+def test_open_recruitment_reraises_with_hint_when_screen_out_enabled(
+    caplog, no_config_row
+):
     config = make_config(prolific_unsuccessful_base_payment=0.20)
     recruiter = make_prolific_recruiter(config)
+    recruiter.store = {}
 
     rejection = ProlificServiceException("Error creating study: bad request")
 
@@ -5281,9 +5293,10 @@ def test_open_recruitment_reraises_with_hint_when_screen_out_enabled(caplog):
     assert "prolific_pay_unsuccessful" in caplog.text
 
 
-def test_open_recruitment_no_hint_when_screen_out_disabled(caplog):
+def test_open_recruitment_no_hint_when_screen_out_disabled(caplog, no_config_row):
     config = make_config(prolific_pay_unsuccessful=False)
     recruiter = make_prolific_recruiter(config)
+    recruiter.store = {}
 
     rejection = ProlificServiceException("Error creating study: bad request")
 

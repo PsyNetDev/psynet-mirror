@@ -258,6 +258,12 @@ step has committed. A custom recruiter that posts a payment should call
 ``experiment.commit_payment_state()`` just before the post, so that a crash
 cannot repeat the payment.
 
+With a Prolific recruiter, ``experiment.recruit()`` also commits and so raises
+in these places, even with ``auto_recruit = false``. PsyNet calls it whenever a
+participant finishes, so most experiments never need to. If yours does, call it
+from an :class:`~psynet.timeline.AsyncCodeBlock`. The ``hotair`` recruiter does
+not raise, so a local test with it won't reveal the problem.
+
 Code that does not run as part of a participant's progress through the
 timeline manages its own transaction. For example, POST routes defined with
 ``@experiment_route`` must call ``db.session.commit()``; see

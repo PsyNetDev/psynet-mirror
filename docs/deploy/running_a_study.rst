@@ -361,6 +361,13 @@ it on and off from the dashboard's home page while the experiment runs.
   In some designs, late participants have little left to do but are still
   paid in full.
 - Stopping the study on Prolific does not switch auto-recruit off.
+- On Prolific, a trial maker with ``recruit_mode="n_participants"`` counts the
+  places PsyNet requested that nobody has taken yet toward
+  ``target_n_participants``. PsyNet doesn't see changes you make to the places
+  on Prolific. If you remove untaken places, PsyNet still counts them and may
+  stop below the target, so add the missing ones on Prolific. If you add places
+  by hand, wait until they are taken before switching auto-recruit on;
+  otherwise PsyNet may recruit too many participants.
 
 Payment limits
 ^^^^^^^^^^^^^^

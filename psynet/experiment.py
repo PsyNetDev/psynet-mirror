@@ -77,7 +77,6 @@ from jinja2.utils import htmlsafe_json_dumps
 from markupsafe import escape
 from sqlalchemy import Column, Float, Integer, String, func, select, text
 from sqlalchemy import inspect as sqlalchemy_inspect
-from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import lazyload, load_only
 from sqlalchemy.orm.exc import DetachedInstanceError
 
@@ -3929,22 +3928,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         """Return places requested on the recruiter not yet taken by a participant."""
         if not self._counts_pending_places:
             return 0
-        try:
-            with db.session.begin_nested():
-                pending = (
-                    db.session.query(ExperimentConfig.pending_places)
-                    .filter_by(id=1)
-                    .scalar()
-                )
-        except (ProgrammingError, OperationalError) as exc:
-            if not _is_missing_table_error(exc):
-                raise
-            logger.warning(
-                "Returning 0 pending_places: ExperimentConfig table unavailable.",
-                exc_info=True,
-            )
-            return 0
-        return max(0, pending or 0)
+        pending = (
+            db.session.query(ExperimentConfig.pending_places).filter_by(id=1).scalar()
+        )
+        return pending or 0
 
     @contextmanager
     def _recruit_lock(self):
@@ -3961,9 +3948,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         check and the external GET+PATCH sequence without holding any row lock
         during HTTP I/O.
         """
-        if db.engine.dialect.name != "postgresql":
-            yield
-            return
         with db.engine.connect() as lock_conn, lock_conn.begin():
             _set_transaction_lock_timeout(
                 _RECRUIT_LOCK_TIMEOUT_SECONDS, session=lock_conn
@@ -3975,6 +3959,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             yield
 
     def recruit(self):
+        """Recruit another participant if the experiment needs one.
+
+        With a Prolific recruiter this commits the database, so it raises in a
+        timeline step such as a :class:`~psynet.timeline.CodeBlock`; call it
+        from an :class:`~psynet.timeline.AsyncCodeBlock` instead.
+        """
         # The local debug console shows a conclusion once, not again for every
         # participant who finishes, until it changes. Recruiting also ends the
         # repeats of Dallinger's "Recruitment closed." (its "recruitment" topic).
@@ -9221,73 +9211,32 @@ def _ignoring_pending_places():
         _ignore_pending_places.reset(token)
 
 
-def _is_missing_table_error(exc: BaseException) -> bool:
-    """Return True when ``exc`` indicates the ExperimentConfig table does not exist."""
-    if not isinstance(exc, (ProgrammingError, OperationalError)):
-        return False
-    orig = getattr(exc, "orig", None)
-    if (
-        getattr(orig, "pgcode", None) == "42P01"
-        or getattr(orig, "sqlstate", None) == "42P01"
-    ):
-        return True
-    if orig is not None and type(orig).__name__ == "UndefinedTable":
-        return True
-    msg = str(orig or exc).lower()
-    return "no such table" in msg or "undefinedtable" in msg
+def _locked_experiment_config() -> ExperimentConfig | None:
+    """Return the configuration row, freshly read and locked for update."""
+    return ExperimentConfig.query.with_for_update().populate_existing().get(1)
 
 
 def _set_pending_places(value: int) -> None:
     """Set ``ExperimentConfig.pending_places`` to ``value``, floored at 0.
 
-    Called when opening a new study so any stale count carried over from a
-    restored archive is replaced rather than accumulated.
+    Used when opening a study and on an archive redeploy, so that places of an
+    earlier study are replaced rather than added to.
     """
-    new_value = max(0, value)
-    try:
-        with db.session.begin_nested():
-            config_row = (
-                ExperimentConfig.query.with_for_update().populate_existing().get(1)
-            )
-            if config_row is None:
-                return
-            config_row.pending_places = new_value
-    except (ProgrammingError, OperationalError) as exc:
-        if not _is_missing_table_error(exc):
-            raise
-        logger.warning(
-            "Skipping pending_places reset (%d): ExperimentConfig table unavailable.",
-            new_value,
-            exc_info=True,
-        )
+    config_row = _locked_experiment_config()
+    if config_row is not None:
+        config_row.pending_places = max(0, value)
 
 
 def _adjust_pending_places(delta: int) -> None:
     """Adjust ``ExperimentConfig.pending_places`` by ``delta``, floored at 0.
 
-    Called by slot-based recruiters when additional places are requested
-    (``delta > 0``) or released after a failed request (``delta < 0``), and by
-    :meth:`Experiment.create_participant` when a new participant claims a place
-    (``delta == -1``).
+    Called when places are requested (``delta > 0``), when a failed request
+    releases them, and by :meth:`Experiment.create_participant` when a new
+    participant takes one (``delta == -1``).
     """
-    if delta == 0:
-        return
-    try:
-        with db.session.begin_nested():
-            config_row = (
-                ExperimentConfig.query.with_for_update().populate_existing().get(1)
-            )
-            if config_row is None:
-                return
-            config_row.pending_places = max(0, (config_row.pending_places or 0) + delta)
-    except (ProgrammingError, OperationalError) as exc:
-        if not _is_missing_table_error(exc):
-            raise
-        logger.warning(
-            "Skipping pending_places adjustment (%+d): ExperimentConfig table unavailable.",
-            delta,
-            exc_info=True,
-        )
+    config_row = _locked_experiment_config()
+    if config_row is not None:
+        config_row.pending_places = max(0, config_row.pending_places + delta)
 
 
 def _patch_dallinger_models():

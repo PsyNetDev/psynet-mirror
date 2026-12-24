@@ -2694,9 +2694,7 @@ class TrialMaker(Module):
         signup cannot commit between reading ``n_working`` and reading
         ``pending_places`` and be missed by both.
         """
-        from sqlalchemy.exc import OperationalError, ProgrammingError
-
-        from ..experiment import ExperimentConfig, _is_missing_table_error
+        from ..experiment import ExperimentConfig
 
         complete_subquery = self._complete_participants_count_query().scalar_subquery()
         working_subquery = self._working_participants_count_query().scalar_subquery()
@@ -2705,20 +2703,10 @@ class TrialMaker(Module):
             .filter(ExperimentConfig.id == 1)
             .scalar_subquery()
         )
-        try:
-            with db.session.begin_nested():
-                n_complete, n_working, n_pending = db.session.execute(
-                    select(complete_subquery, working_subquery, pending_subquery)
-                ).one()
-        except (ProgrammingError, OperationalError) as exc:
-            if not _is_missing_table_error(exc):
-                raise
-            logger.warning(
-                "Returning 0 pending_places: ExperimentConfig table unavailable.",
-                exc_info=True,
-            )
-            return self.n_complete_participants, self.n_working_participants, 0
-        return n_complete or 0, n_working or 0, max(0, n_pending or 0)
+        n_complete, n_working, n_pending = db.session.execute(
+            select(complete_subquery, working_subquery, pending_subquery)
+        ).one()
+        return n_complete, n_working, n_pending or 0
 
     @property
     def n_viable_participants(self):
