@@ -16,9 +16,11 @@ from . import custom_synth
 logger = get_logger()
 
 # Custom parameters, change these as you like!
-TARGETS = ["positive", "energetic"]
-RGB_RANGE = [0, 255]
-VECTOR_RANGES = [RGB_RANGE, RGB_RANGE, RGB_RANGE]
+TARGETS = ["cheerful", "elegant"]
+HUE_RANGE = [0.0, 1.0]
+PETAL_LENGTH_RANGE = [0.18, 0.46]
+PETAL_WIDTH_RANGE = [0.15, 0.9]
+VECTOR_RANGES = [HUE_RANGE, PETAL_LENGTH_RANGE, PETAL_WIDTH_RANGE]
 DIMENSIONS = len(VECTOR_RANGES)
 GRANULARITY = 25  # 25 different slider positions
 SNAP_SLIDER = True
@@ -40,18 +42,15 @@ class CustomTrial(ImageGibbsTrial):
     time_estimate = 5.0
     continuous_updates = True
     disable_slider_on_change = "never"
-    media_width = "250px"
-    media_height = "250px"
+    media_width = "min(320px, 80vw)"
+    media_height = "min(320px, 80vw)"
     layout = ["media", "prompt", "progress", "control", "buttons"]
 
     def get_prompt(self, experiment, participant):
+        # The image follows the slider while it moves. Next becomes available after
+        # three seconds and one change.
         return Markup(
-            "<center>Adjust the slider so that the image is as "
-            "<strong>{}</strong> "
-            "as possible.</center></br>"
-            "In each trial of this experiment, you use the slider to choose between different images. "
-            "In this case, every image contains a colored square."
-            "The slider is never disabled and the image is continuously updated on a slider change. For the next button to be activated, three seconds need to be passed and minimally one interaction with the slider is required. "
+            "<p class='psynet-question'>Make the flower look as <em>{}</em> as possible.</p>"
         ).format(self.context["target"])
 
 

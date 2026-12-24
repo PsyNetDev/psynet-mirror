@@ -53,8 +53,8 @@ class ChatTrial(StaticTrial):
     def chat_page(self, participant, topic):
         prompt = tags.div()
         with prompt:
-            tags.h1("Chatroom")
-            tags.p(f"Discuss the following topic with your partner: {topic}")
+            tags.p("Talk with your partner about", cls="psynet-eyebrow")
+            tags.p(f"{topic[0].upper()}{topic[1:]}", cls="psynet-question")
 
         # Both partners' trials have the same sync_group, so they meet in one room,
         # even if they are also in groups of other types.
@@ -65,10 +65,7 @@ class ChatTrial(StaticTrial):
                 group=self.sync_group,
                 participant=participant,
                 names="shown",
-                note="Press Next when you have finished; the chat also ends "
-                "by itself when the time runs out. "
-                "A tick shows when your partner has finished, "
-                "or a dash if their time ran out.",
+                note="Press Next when you have finished. A tick shows that your partner has.",
             ),
             chatroom=ChatRoom(
                 room_id=f"chat_room_{self.sync_group.id}",

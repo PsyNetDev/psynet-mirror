@@ -8,13 +8,12 @@
 #chatroom-sidebar {
     width: 180px;
     flex-shrink: 0;
-    border-right: 1px solid #dee2e6;
     padding-right: 0.75rem;
 }
 
 #chatroom-sidebar h6 {
     font-size: 0.85rem;
-    color: #6c757d;
+    color: var(--psynet-text-muted);
     margin-bottom: 0.5rem;
 }
 
@@ -40,16 +39,51 @@
 #chatroom-messages {
     flex: 1;
     overflow-y: auto;
-    border: 1px solid #dee2e6;
-    border-radius: 4px;
-    padding: 0.75rem;
-    background: #fafafa;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    border-radius: 20px;
+    padding: 1rem;
+    background: var(--psynet-surface-sunken);
     margin-bottom: 0.5rem;
 }
 
 #chatroom-messages p {
-    margin-bottom: 0.4rem;
+    display: grid;
+    gap: 0.15rem;
+    max-width: 80%;
+    margin: 0;
+    align-self: flex-start;
     word-break: break-word;
+}
+
+#chatroom-messages strong {
+    color: var(--psynet-text-muted);
+    font-size: 0.8rem;
+    font-weight: 500;
+}
+
+/* Bubbles: the participant's own on the right, in the accent colour. */
+#chatroom-messages span {
+    justify-self: start;
+    padding: 0.5rem 0.9rem;
+    background: var(--psynet-surface);
+    border-radius: 18px;
+}
+
+#chatroom-messages .chatroom-own {
+    align-self: flex-end;
+    text-align: end;
+}
+
+#chatroom-messages .chatroom-own strong {
+    display: none;
+}
+
+#chatroom-messages .chatroom-own span {
+    justify-self: end;
+    background: var(--psynet-accent-solid);
+    color: var(--psynet-accent-solid-contrast);
 }
 
 #chatroom-input-row {
@@ -77,9 +111,35 @@
     align-items: center;
     gap: 1rem;
     font-size: 0.9rem;
-    color: #6c757d;
+    color: var(--psynet-text-muted);
 }
 
 #leave-btn {
     margin-left: auto;
+}
+
+/* Phones: the participants in a line above the chat. */
+@media (max-width: 575.98px) {
+    #chatroom-layout {
+        flex-direction: column;
+    }
+
+    #chatroom-sidebar {
+        width: auto;
+        padding-right: 0;
+    }
+
+    #chatroom-sidebar h6 {
+        display: none;
+    }
+
+    #chatroom-participants {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 1.25rem;
+    }
+
+    #chatroom-main {
+        min-height: 0;
+    }
 }

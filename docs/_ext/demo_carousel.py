@@ -54,6 +54,7 @@ CAPTIONS = {
     "experiments/graph": "Coloring necklaces",
     "experiments/static_audio": "Repeating a spoken word",
     "experiments/create_rate_sync": "Create and rate (in a group)",
+    "experiments/stag_hunt_live": "Stag hunt",
     "experiments/microsociety_live": "Fishing on a shared lake",
     "experiments/shared_canvas_live": "Collecting coins on an island",
     "experiments/bargaining_live": "Bargaining over coins",

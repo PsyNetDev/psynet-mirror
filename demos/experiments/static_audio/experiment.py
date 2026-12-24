@@ -58,6 +58,7 @@ class CustomTrial(StaticTrial):
             AudioPrompt(
                 self.assets["stimulus"],
                 "Please imitate the spoken word as closely as possible.",
+                show_playing=True,
             ),
             AudioRecordControl(
                 duration=record_duration,
@@ -95,6 +96,7 @@ class CustomTrial(StaticTrial):
             AudioPrompt(
                 self.assets["imitation"],
                 "Listen back to your recording. Did you do a good job?",
+                show_playing=True,
             ),
             time_estimate=self._time_feedback,
         )

@@ -55,9 +55,11 @@ export async function activate({root, config, psynet}) {
         const feed = root.querySelector("#chatroom-messages");
         const paragraph = document.createElement("p");
         const sender = document.createElement("strong");
-        sender.textContent = "Participant " + message.sender + ": ";
-        paragraph.appendChild(sender);
-        paragraph.appendChild(document.createTextNode(message.content || ""));
+        sender.textContent = "Participant " + message.sender;
+        const content = document.createElement("span");
+        content.textContent = message.content || "";
+        paragraph.classList.toggle("chatroom-own", String(message.sender) === participantId);
+        paragraph.append(sender, content);
         feed.appendChild(paragraph);
         feed.scrollTop = feed.scrollHeight;
     }

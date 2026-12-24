@@ -14,7 +14,7 @@ class AudioStepTag(StepTag):
             "instructions_without_tags": Markup(
                 """
                 <h3>How to add tags?</h3>
-                <div class="alert alert-primary" role="alert">
+                <div class="alert alert-info" role="alert">
                     Nobody has added tags for this song yet. Add emotion tags you think the song expresses.
                     Keep tags short (single words). Add multiple tags by submitting each one separately (press <kbd>enter</kbd>).
                 </div>
@@ -23,7 +23,7 @@ class AudioStepTag(StepTag):
             "instructions_with_tags": Markup(
                 """
                 <h3>Can you add more tags?</h3>
-                <div class="alert alert-primary" role="alert">
+                <div class="alert alert-info" role="alert">
                     Others may have already added tags; rate them and add more emotion tags you think the song expresses.
                     Keep tags short (single words). Add multiple tags by submitting each one separately (press <kbd>enter</kbd>).
                 </div>

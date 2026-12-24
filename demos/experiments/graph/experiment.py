@@ -2,13 +2,12 @@ import random
 from typing import List, Literal, Optional
 
 import numpy as np
-from markupsafe import Markup
 from scipy import stats
 
 import psynet.experiment
 from psynet.bot import Bot
 from psynet.consent import MainConsent
-from psynet.graphics import Circle, Frame, GraphicPrompt
+from psynet.graphics import Circle, Frame, GraphicPrompt, Path
 from psynet.modular_page import ModularPage
 from psynet.page import InfoPage
 from psynet.timeline import CodeBlock, Timeline
@@ -18,8 +17,10 @@ from psynet.utils import get_logger
 logger = get_logger()
 
 
-COLOR_OPTIONS = ["red", "green", "blue"]
+COLOR_OPTIONS = ["#e5484d", "#f5b82e", "#3e7bfa"]
 NECKLACE_LENGTH = 9
+# How far the middle bead hangs below the first and last.
+NECKLACE_DROP = 26
 
 
 class NecklaceCircle(Circle):
@@ -68,7 +69,11 @@ class NecklaceCircle(Circle):
             f"""
             let initial_color = {self.initial_color};
             let color_options = {self.color_options};
-            this.raphael.attr({{"stroke": color_options[initial_color], "fill": color_options[initial_color]}});
+            this.raphael.attr({{"stroke": "none", "fill": color_options[initial_color]}});
+            // A bead's shine, which lets clicks through to the bead.
+            let shine = this.raphael.paper.ellipse({self.x} - {self.radius} * 0.3, {self.y} - {self.radius} * 0.4, {self.radius} * 0.34, {self.radius} * 0.22);
+            shine.attr({{"stroke": "none", "fill": "#ffffff", "fill-opacity": 0.6}});
+            shine.node.style.pointerEvents = "none";
 
             if (psynet.response.staged.rawAnswer == undefined) {{
                 psynet.response.staged.rawAnswer = {{}};
@@ -87,12 +92,44 @@ class NecklaceCircle(Circle):
                 if ("{self.interactive}" == "True") {{
                     let currentColor = this.attrs.fill;
                     let targetIdx = (color_options.findIndex(element => element == currentColor) + 1) % color_options.length
-                    this.attr({{"stroke": color_options[targetIdx], "fill": color_options[targetIdx]}});
+                    this.attr({{"fill": color_options[targetIdx]}});
                     stage_color(targetIdx, "{self.id}");
                 }}
             }});
             """,
         ]
+
+
+def necklace_y(i, n):
+    """Return how far bead ``i`` of ``n`` hangs below the necklace's ends."""
+    middle = (n - 1) / 2
+    return NECKLACE_DROP * (1 - ((i - middle) / middle) ** 2)
+
+
+def create_necklace(
+    px, py, size, spacing, coloring, color_options, necklace_id, interactive
+):
+    n = len(coloring)
+    # The string goes on for a little beyond each end.
+    points = [(px + i * spacing, py + necklace_y(i, n)) for i in range(-1, n + 1)]
+    string = Path(
+        f"{necklace_id}_string",
+        "M" + " L".join(f"{x:.1f},{y:.1f}" for x, y in points),
+        attributes={"stroke": "#b8b8c0", "stroke-width": 3},
+    )
+    beads = [
+        NecklaceCircle(
+            id_=f"{necklace_id}_circle_{i}",
+            x=x,
+            y=y,
+            radius=size,
+            color_options=color_options,
+            initial_color=color,
+            interactive=interactive,
+        )
+        for i, (color, (x, y)) in enumerate(zip(coloring, points[1:-1]))
+    ]
+    return [string, *beads]
 
 
 class CustomGraphicPrompt(GraphicPrompt):
@@ -116,16 +153,16 @@ class NecklaceNAFCPage(ModularPage):
             label,
             prompt=CustomGraphicPrompt(
                 text=prompt,
-                dimensions=[640, 480],
-                viewport_width=0.7,
+                dimensions=[440, 580],
+                viewport_width=0.9,
                 frames=[
                     Frame(
                         self.create_necklace_array(
-                            px=150,
-                            py=100,
+                            px=48,
+                            py=48,
                             size=20,
-                            spacing=41,
-                            vertical_spacing=75,
+                            spacing=43,
+                            vertical_spacing=95,
                             necklace_states=necklace_states,
                             color_options=color_options,
                             interactive=False,
@@ -143,33 +180,13 @@ class NecklaceNAFCPage(ModularPage):
         chosen_necklace_id = int(raw_answer["clicked_object"].split("_")[1])
         return chosen_necklace_id
 
-    def create_necklace(
-        self, px, py, size, spacing, coloring, color_options, necklace_id, interactive
-    ):
-        translation = 0
-        necklace = []
-        for i in range(len(coloring)):
-            necklace = necklace + [
-                NecklaceCircle(
-                    id_=necklace_id + "_circle_" + str(i),
-                    x=px + translation,
-                    y=py,
-                    radius=size,
-                    color_options=color_options,
-                    initial_color=coloring[i],
-                    interactive=interactive,
-                )
-            ]
-            translation += spacing
-        return necklace
-
     def create_necklace_array(
         self, necklace_states, vertical_spacing, px, py, **kwargs
     ):
         translation = 0
         necklace_array = []
         for i in range(len(necklace_states)):
-            necklace_array = necklace_array + self.create_necklace(
+            necklace_array = necklace_array + create_necklace(
                 necklace_id="necklace_" + str(i),
                 px=px,
                 py=py + translation,
@@ -196,16 +213,16 @@ class NecklaceInteractivePage(ModularPage):
             label,
             prompt=GraphicPrompt(
                 text=prompt,
-                dimensions=[640, 480],
-                viewport_width=0.7,
+                dimensions=[440, 130],
+                viewport_width=0.9,
                 frames=[
                     Frame(
-                        self.create_necklace(
+                        create_necklace(
                             necklace_id="necklace",
-                            px=140,
-                            py=150,
+                            px=48,
+                            py=50,
                             size=20,
-                            spacing=41,
+                            spacing=43,
                             coloring=necklace_state,
                             color_options=color_options,
                             interactive=True,
@@ -224,26 +241,6 @@ class NecklaceInteractivePage(ModularPage):
             chosen_state[idx] = raw_answer[key]["color_index"]
         return chosen_state
 
-    def create_necklace(
-        self, px, py, size, spacing, coloring, color_options, necklace_id, interactive
-    ):
-        translation = 0
-        necklace = []
-        for i in range(len(coloring)):
-            necklace = necklace + [
-                NecklaceCircle(
-                    id_=necklace_id + "_circle_" + str(i),
-                    x=px + translation,
-                    y=py,
-                    radius=size,
-                    color_options=color_options,
-                    initial_color=coloring[i],
-                    interactive=interactive,
-                )
-            ]
-            translation += spacing
-        return necklace
-
 
 class CustomTrial(GraphChainTrial):
     accumulate_answers = True
@@ -254,14 +251,14 @@ class CustomTrial(GraphChainTrial):
 
         page_1 = NecklaceNAFCPage(
             label="choose",
-            prompt="Choose the necklace which you like most.",
+            prompt="Choose the necklace that you like most.",
             necklace_states=options,
             color_options=COLOR_OPTIONS,
         )
 
         page_2 = NecklaceInteractivePage(
             label="reproduce",
-            prompt="Recolor the present necklace like the necklace you just chose.",
+            prompt="Tap the beads until this necklace looks like the one you chose.",
             necklace_state=CustomNode.generate_class_seed(),
             color_options=COLOR_OPTIONS,
         )
@@ -405,34 +402,12 @@ class Exp(psynet.experiment.Experiment):
     timeline = Timeline(
         MainConsent(),
         InfoPage(
-            Markup(
-                """
-            <p>
-            This experiment implements a simple task on a square lattice.
-            This is done by specifying an approppriate dictionary of edges and vertices which in
-            turn is passed to <code>GraphChainTrialMaker</code> through <code>network_structure</code>.
-            The dictionary should take the following form:
-            </p>
-            <code>
-            {
-                "vertices": [1,2],
-                "edges": [{"origin": 1, "target": 2, "properties": {"type": "default"}}]
-            }
-            </code>
-        """
-            ),
+            """
+            Each participant has a place on a square lattice. You will see the necklaces
+            that your neighbors made. Choose the one you like most, then copy it.
+            """,
             time_estimate=10,
         ),
-        InfoPage(
-            Markup(
-                """
-            The task itself consists of choosing a stimulus from one of your neighbours
-            on the lattice and replicating it.
-        """
-            ),
-            time_estimate=5,
-        ),
-        InfoPage("Let's begin!", time_estimate=3),
         CodeBlock(
             lambda participant: participant.var.set(
                 "participant_group", f"col_{participant.id % 3}"

@@ -37,21 +37,26 @@ class Exp(psynet.experiment.Experiment):
             prompt=GraphicPrompt(
                 text="This GraphicPrompt illustrates some of the different kinds of geometric objects.",
                 dimensions=[100, 100],
-                viewport_width=0.5,
+                viewport_width=0.8,
                 frames=[
                     Frame(
                         [
                             Path(
                                 "triangle",
-                                "M50,10 L10,50 L90,50 z",
-                                attributes={"fill": "red"},
+                                "M50,14 L14,54 L86,54 z",
+                                attributes={
+                                    "fill": "#e5484d",
+                                    "stroke": "#e5484d",
+                                    "stroke-width": 7,
+                                    "stroke-linejoin": "round",
+                                },
                             ),
                             Circle(
                                 "circle",
                                 20,
-                                70,
-                                radius=5,
-                                attributes={"fill": "blue"},
+                                74,
+                                radius=8,
+                                attributes={"fill": "#3e7bfa", "stroke": "none"},
                                 animations=[
                                     Animation(
                                         {"cx": 80}, duration=0.7, easing="bounce"
@@ -64,19 +69,20 @@ class Exp(psynet.experiment.Experiment):
                             ),
                             Ellipse(
                                 "ellipse",
-                                80,
-                                80,
+                                50,
+                                38,
                                 radius_x=10,
-                                radius_y=5,
-                                attributes={"fill": "yellow"},
+                                radius_y=6,
+                                attributes={"fill": "#f5b82e", "stroke": "none"},
                             ),
                             Rectangle(
                                 "rectangle",
-                                50,
-                                85,
+                                10,
+                                84,
                                 width=80,
-                                height=5,
-                                attributes={"fill": "black"},
+                                height=6,
+                                corner_radius=3,
+                                attributes={"fill": "#c3c6cf", "stroke": "none"},
                             ),
                         ]
                     )
@@ -91,7 +97,7 @@ class Exp(psynet.experiment.Experiment):
             ),
             control=GraphicControl(
                 dimensions=[100, 100],
-                viewport_width=0.5,
+                viewport_width=0.8,
                 frames=[
                     Frame(
                         [
@@ -102,10 +108,10 @@ class Exp(psynet.experiment.Experiment):
                                 y=20,
                                 click_to_answer=True,
                                 persist=True,
-                                attributes={"fill": "blue"},
+                                attributes={"fill": "#3e7bfa"},
                                 animations=[
-                                    Animation({"fill": "red"}, duration=0.2),
-                                    Animation({"fill": "blue"}, duration=0.2),
+                                    Animation({"fill": "#e5484d"}, duration=0.6),
+                                    Animation({"fill": "#3e7bfa"}, duration=0.6),
                                 ],
                                 loop_animations=True,
                             ),
@@ -167,7 +173,7 @@ class Exp(psynet.experiment.Experiment):
             prompt=GraphicPrompt(
                 text="This GraphicPrompt has synchronized audio.",
                 dimensions=[100, 100],
-                viewport_width=0.5,
+                viewport_width=0.8,
                 frames=[
                     Frame(
                         [
@@ -176,7 +182,7 @@ class Exp(psynet.experiment.Experiment):
                                 "Beer!",
                                 x=50,
                                 y=30,
-                                attributes={"fill": "blue"},
+                                attributes={"fill": "#3e7bfa"},
                             )
                         ],
                         duration=1,
@@ -185,7 +191,11 @@ class Exp(psynet.experiment.Experiment):
                     Frame(
                         [
                             Text(
-                                "title", "Beer!", x=50, y=60, attributes={"fill": "red"}
+                                "title",
+                                "Beer!",
+                                x=50,
+                                y=60,
+                                attributes={"fill": "#e5484d"},
                             )
                         ],
                         duration=1,

@@ -48,7 +48,11 @@ class CustomTrial(SingleStimulusTrial):
         return ModularPage(
             "color",
             ColorPrompt(color=color, text=caption),
-            PushButtonControl(choices=[1, 2, 3, 4], arrange_vertically=False),
+            PushButtonControl(
+                choices=[1, 2, 3, 4],
+                arrange_vertically=False,
+                style="min-width: 64px;",
+            ),
             time_estimate=self.time_estimate,
         )
 

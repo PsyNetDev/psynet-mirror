@@ -18,7 +18,6 @@ from psynet.modular_page import (
     MusicNotationPrompt,
     PushButtonControl,
     RadioButtonControl,
-    SurveyJSControl,
     TextControl,
 )
 from psynet.page import InfoPage, ModularPage
@@ -638,72 +637,55 @@ def questionnaire():
 
 
 def extra_questions():
-    return ModularPage(
-        "extra_questions",
-        prompt="",
-        control=SurveyJSControl(
-            {
-                # "logoPosition": "right",
-                "pages": [
-                    {
-                        "name": "page1",
-                        "elements": [
-                            {
-                                "type": "text",
-                                "name": "country_of_residence",
-                                "title": "What is your current country of residence?",
-                            },
-                            {
-                                "type": "radiogroup",
-                                "name": "absolute_pitch",
-                                "title": "Do you have absolute pitch (a.k.a. perfect pitch)?",
-                                "choices": [
-                                    {"value": "yes", "text": "Yes"},
-                                    {"value": "no", "text": "No"},
-                                    {"value": "not_known", "text": "I don't know"},
-                                ],
-                            },
-                            {
-                                "type": "radiogroup",
-                                "name": "chord_hearing",
-                                "title": "What do you hear when you listen to chords? Choose the option which is the best fit.",
-                                "choices": [
-                                    {
-                                        "value": "I hear all the notes individually",
-                                        "text": "I hear all the notes individually",
-                                    },
-                                    {
-                                        "value": "I can pick out a few notes within the chord but probably not all",
-                                        "text": "I can pick out a few notes within the chord but probably not all",
-                                    },
-                                    {
-                                        "value": "I can pick out the top and bottom notes but nothing else",
-                                        "text": "I can pick out the top and bottom notes but nothing else",
-                                    },
-                                    {
-                                        "value": "I hear the chord as a single unit and cannot pick out any individual notes",
-                                        "text": "I hear the chord as a single unit and cannot pick out any individual notes",
-                                    },
-                                ],
-                            },
-                            {
-                                "type": "text",
-                                "name": "hearing_conditions",
-                                "title": "Do you have any conditions which affect your ability to hear or process sound (for example: tinnitus, auditory processing disorder, deafness)? Please only put conditions that you have been clinically diagnosed with, and leave the box blank if you have none.",
-                            },
-                            {
-                                "type": "text",
-                                "name": "any_other_information",
-                                "title": "Is there any other information on this topic that you believe is relevant (for example, conditions with which you are not officially diagnosed)? Leave the box blank if not.",
-                            },
-                        ],
-                    }
-                ]
-            }
+    return join(
+        ModularPage(
+            "country_of_residence",
+            "What is your current country of residence?",
+            TextControl(one_line=True),
+            time_estimate=4,
         ),
-        time_estimate=20,
-        bot_response={"absolute_pitch": "Yes"},
-        save_answer="extra_questions",
+        ModularPage(
+            "absolute_pitch",
+            "Do you have absolute pitch (also called perfect pitch)?",
+            RadioButtonControl(
+                choices=["yes", "no", "not_known"],
+                labels=["Yes", "No", "I don't know"],
+            ),
+            time_estimate=4,
+        ),
+        ModularPage(
+            "chord_hearing",
+            "What do you hear when you listen to chords? Choose the option that fits best.",
+            RadioButtonControl(
+                choices=["all_notes", "a_few_notes", "top_and_bottom", "single_unit"],
+                labels=[
+                    "I hear all the notes individually",
+                    "I can pick out a few notes within the chord but probably not all",
+                    "I can pick out the top and bottom notes but nothing else",
+                    "I hear the chord as a single unit and cannot pick out any individual notes",
+                ],
+            ),
+            time_estimate=4,
+        ),
+        ModularPage(
+            "hearing_conditions",
+            """
+            Do you have any clinically diagnosed conditions that affect your ability to hear
+            or process sound (for example tinnitus, auditory processing disorder or deafness)?
+            Leave the box blank if you have none.
+            """,
+            TextControl(one_line=False),
+            time_estimate=4,
+        ),
+        ModularPage(
+            "any_other_information",
+            """
+            Is there any other relevant information, for example conditions that have not been
+            officially diagnosed? Leave the box blank if not.
+            """,
+            TextControl(one_line=False),
+            time_estimate=4,
+        ),
     )
 
 

@@ -68,6 +68,7 @@ class AudioTimedButtonTrial(StaticTrial):
                     "<div style='text-align: center;'>Listen to the music and press the button when it's <strong>interesting</strong><br><br></div>"
                 ),
                 controls=False,
+                show_playing=True,
             ),
             control=SingleTimedPushButtonControl(
                 label="Interesting", button_highlight_duration=0.75

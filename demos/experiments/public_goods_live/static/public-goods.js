@@ -1,28 +1,64 @@
-function tokenRow(name, tokens, endowment, you, absent) {
+// Used when the page doesn't know the players' own colours, or two are the same.
+const COLORS = ["#f2b632", "#5b9bd5", "#e0698c"];
+
+// Each player's coins have the colour of their name, such as "Red panda".
+function coinColors(players) {
+  let colors = COLORS.map((_, player) => players[player]?.css_color);
+  return colors.every(Boolean) && new Set(colors).size === COLORS.length ? colors : COLORS;
+}
+
+function coin(color) {
+  let token = document.createElement("span");
+  token.className = "pg-token";
+  token.style.setProperty("--pg-color", color);
+  return token;
+}
+
+// Where coin number n of a player lies in the pot, from 0 to 1 each way. The
+// place is the same on every page and doesn't change as other coins come in.
+function place(player, n) {
+  let position = n * COLORS.length + player;
+  let angle = position * 2.4;
+  let distance = Math.sqrt((position + 0.5) / 30);
+  return [0.5 + 0.44 * distance * Math.cos(angle), 0.5 + 0.44 * distance * Math.sin(angle)];
+}
+
+// Adds and removes only the coins that changed, so that new ones drop in.
+function drawPot(table, contributions, noShows, colors) {
+  contributions.forEach((tokens, player) => {
+    let mine = [...table.querySelectorAll(`[data-player="${player}"]`)];
+    let wanted = noShows.includes(player) ? 0 : tokens;
+    mine.slice(wanted).forEach((token) => token.remove());
+    for (let n = mine.length; n < wanted; n++) {
+      let token = coin(colors[player % colors.length]);
+      let [x, y] = place(player, n);
+      token.dataset.player = player;
+      token.style.left = `${x * 100}%`;
+      token.style.top = `${y * 100}%`;
+      token.style.animationDelay = `${(n - mine.length) * 40}ms`;
+      table.append(token);
+    }
+  });
+}
+
+function playerRow(name, player, colors, tokens, endowment, you, absent) {
   let row = document.createElement("div");
   row.className = `pg-row${you ? " pg-row-you" : ""}${absent ? " pg-row-absent" : ""}`;
   let label = document.createElement("span");
   label.className = "pg-name";
-  label.textContent = name;
-  let slots = document.createElement("span");
-  slots.className = "pg-slots";
-  for (let slot = 0; slot < endowment; slot++) {
-    let token = document.createElement("span");
-    token.className = `pg-token${slot < tokens ? " pg-token-in" : ""}`;
-    slots.append(token);
-  }
+  label.append(coin(colors[player % colors.length]), name);
   let count = document.createElement("span");
   count.className = "pg-count";
   count.textContent = absent ? "Not here" : `${tokens} in the pot`;
-  row.append(label, slots, count);
+  row.append(label, count);
   return row;
 }
 
 export function activate({root, psynet}) {
   let live = psynet.liveGame;
   let status = root.querySelector("#pg-status");
-  let timeLeft = root.querySelector("#pg-time-left");
   let slider = root.querySelector("#pg-tokens");
+  let table = root.querySelector("#pg-table");
   let rows = root.querySelector("#pg-rows");
   let pot = root.querySelector("#pg-pot");
   let earn = root.querySelector("#pg-earn");
@@ -58,11 +94,15 @@ export function activate({root, psynet}) {
       : live.started
         ? view.no_shows.filter((player) => player !== live.player)
         : [];
+    let colors = coinColors(live.players);
+    drawPot(table, contributions, noShows, colors);
     rows.replaceChildren(
       ...contributions.map((tokens, player) =>
-        tokenRow(
+        playerRow(
           // "You", or the player's pseudonym, as the group's other pages show them.
           live.players[player]?.label ?? `Player ${player + 1}`,
+          player,
+          colors,
           tokens,
           endowment,
           player === live.player,
@@ -92,9 +132,7 @@ export function activate({root, psynet}) {
         `from the pot, and you would earn ${earned} tokens.`;
   }
 
-  live.onTimeLeft((left) => {
-    timeLeft.style.width = `${(left / live.duration) * 100}%`;
-  });
+  live.showTimeLeft(root.querySelector("#pg-time-left"));
   live.onChange(render);
   // The rows show what's happening, so the status says nothing while the
   // round is played.

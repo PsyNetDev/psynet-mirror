@@ -16,6 +16,42 @@ It prints a folder with the demos' code for the installed PsyNet version.
 Release installs leave out the demos' media files and vendored libraries, so
 to run a demo that uses them, take it from the repository instead.
 
+.. slides::
+   :label: Demos to start with
+
+   .. slide:: Shape a creature
+      :demo: experiments/gibbs_within
+      :eyebrow: Gibbs sampling with people
+
+      Each slider changes one thing about a 3D creature until it looks
+      friendly, scary, clever or shy.
+
+   .. slide:: A fishing society
+      :demo: experiments/microsociety_live
+      :eyebrow: Live game
+
+      Members come and go on a lake, and learn from each other where the fish
+      are.
+
+   .. slide:: Stag or rabbit?
+      :demo: experiments/stag_hunt_live
+      :eyebrow: Live game
+
+      One hunter can catch a rabbit. The stag takes two at the same moment.
+
+   .. slide:: Collect the coins
+      :demo: experiments/shared_canvas_live
+      :eyebrow: Live game
+
+      Players walk around an island and see each other move smoothly.
+
+   .. slide:: Pass on a necklace
+      :demo: experiments/graph
+      :eyebrow: Network of participants
+
+      Participants choose between the necklaces of their neighbors and copy
+      the one that they like most.
+
 .. raw:: html
 
    <p>To see what such experiments can feel like for a participant, play the
@@ -488,6 +524,13 @@ Groups
     position from the moves their page sends. The page predicts the player's
     own moves, and draws the other players by interpolating between the
     game's ticks. Each coin pays a bonus. Part 3 of :doc:`/code/multiplayer/live_game_tutorial`.
+
+`experiments/stag_hunt_live <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/stag_hunt_live>`__
+    In this live game, two players walk around a 3D meadow. Each can catch a
+    rabbit alone, or a stag, which is worth more, together with the other
+    player. The game moves the animals, and records every catch and where
+    everyone was, so that the analysis can show how cooperation comes about.
+    ``record`` in :doc:`/code/multiplayer/live_games`.
 
 `experiments/bargaining_live <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/bargaining_live>`__
     The live counterpart of ``ultimatum_pairing``: a cohort of four is

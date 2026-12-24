@@ -11,10 +11,10 @@ N_AUDIO_LOCATIONS = 472
 N_VIDEO_LOCATIONS = 17
 
 
-def print_dict(x, **kwargs):
-    return Markup("<pre style='overflow: scroll; max-height: 200px'>{}</pre>").format(
-        json.dumps(x, indent=4)
-    )
+def show_settings(settings):
+    return Markup(
+        "<details class='psynet-details'><summary>Settings</summary><pre>{}</pre></details>"
+    ).format(json.dumps(settings, indent=4))
 
 
 def new_example(description, **kwargs):
@@ -49,18 +49,17 @@ def new_example(description, **kwargs):
         raise NotImplementedError(f"Modality {kwargs['modality']} not implemented")
     prompt = Markup(
         """
-        {description}
+        <p>{description}</p>
+        <dl class="slider-demo-values">
+            <div><dt>Slider position</dt><dd id="slider-raw-value">–</dd></div>
+            <div><dt>Answer</dt><dd id="slider-output-value">–</dd></div>
+            <div><dt>Phase</dt><dd id="phase">–</dd></div>
+            <div><dt>Random wrap</dt><dd id="random-wrap">–</dd></div>
+            <div><dt>Just played</dt><dd id="slider-audio">–</dd></div>
+        </dl>
         {settings}
-        <p>
-            Raw slider value is <strong id="slider-raw-value">NA</strong> <br>
-            Output slider value is <strong id="slider-output-value">NA</strong>
-            (phase = <strong id="phase">NA</strong>, random wrap = <strong id="random-wrap">NA</strong>)
-        </p>
-        <p>
-            Just played <strong id="slider-audio">NA</strong>
-        </p>
         """
-    ).format(description=description, settings=print_dict(kwargs))
+    ).format(description=description, settings=show_settings(kwargs))
     time_estimate = kwargs.pop("time_estimate")
 
     return join(
@@ -72,6 +71,7 @@ def new_example(description, **kwargs):
             media=media,
             time_estimate=time_estimate,
             js_page_modules=["/static/slider-debug.js"],
+            css_links=["/static/slider-debug.css"],
             css=[
                 """
                 .video {

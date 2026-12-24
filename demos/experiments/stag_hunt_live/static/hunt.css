@@ -1,0 +1,11 @@
+/* PsyNet's psynet-stage classes make the meadow fill the window. */
+#hunt-meadow {
+  /* A tap walks there instead of scrolling the page. */
+  touch-action: none;
+}
+
+.hunt-dot {
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+}

@@ -48,20 +48,15 @@ class CustomTrial(VideoGibbsTrial):
     minimal_time = 3.0
     time_estimate = 5.0
     disable_slider_on_change = "while_playing"
-    media_width = "250px"
-    media_height = "250px"
+    media_width = "min(320px, 80vw)"
+    media_height = "min(320px, 80vw)"
     layout = ["media", "prompt", "progress", "control", "buttons"]
 
     def get_prompt(self, experiment, participant):
+        # The slider pauses while a video plays. Next becomes available after three
+        # seconds and three changes.
         return Markup(
-            "<center>Adjust the slider so that the video is as "
-            "<strong>{}</strong> "
-            "as possible.</center></br></br>"
-            "In each trial of this experiment, you use the slider to choose between different video clips. "
-            "In this case, every video contains an alternation between two colored squares. Each of the squares is "
-            "presented twice. How long each of the colored squares is presented also varies."
-            "The slider is disabled as long as a video is playing. The next button is activated the earliest after "
-            "three seconds and minimally three interactions with the slider are required."
+            "<p class='psynet-question'>Make the video look as <em>{}</em> as possible.</p>"
         ).format(self.context["target"])
 
 

@@ -9,12 +9,12 @@ from psynet.timeline import Module, Timeline, for_loop
 from psynet.trial.main import Trial
 
 WORDS = [
-    "cat",
-    "dog",
-    "fish",
-    "monkey",
-    "giraffe",
-    "octopus",
+    "holiday",
+    "exam",
+    "sunrise",
+    "traffic",
+    "birthday",
+    "homework",
 ]
 
 
@@ -26,10 +26,18 @@ class RateTrial(Trial):
 
         return ModularPage(
             "rate_trial",
-            Markup("How happy is the following word: <strong>{}</strong>").format(word),
+            Markup(
+                '<p class="psynet-eyebrow">How happy is this word?</p>'
+                '<p class="word">{}</p>'
+            ).format(word),
             PushButtonControl(
                 ["Not at all", "A little", "Very much"],
+                arrange_vertically=False,
             ),
+            css=[
+                ".word { font-size: clamp(3rem, 14vw, 5rem); font-weight: 600; "
+                "line-height: 1.1; letter-spacing: -0.03em; text-align: center; }"
+            ],
         )
 
 

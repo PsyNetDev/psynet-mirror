@@ -84,6 +84,18 @@ HISTORY_ROUNDS = 3
 TIPS_SHOWN = 3
 
 
+# The buttons are drawn as patches of water, four to a row, with ripples.
+FISHING_SPOTS_CSS = """
+.push-button-container { display: grid !important; grid-template-columns: repeat(4, 1fr); gap: 0.6rem; }
+.push-button-container .push-button {
+    width: 100%; min-width: 0 !important; aspect-ratio: 1; margin: 0 !important; padding: 0 !important;
+    border-radius: 50% !important; color: white !important; font-size: 1rem; line-height: 1.2;
+    background: radial-gradient(circle, transparent 38%, rgb(255 255 255 / 30%) 40% 42%, transparent 44% 56%,
+        rgb(255 255 255 / 18%) 58% 60%, transparent 62%), linear-gradient(160deg, #4aa5dc, #1f6a9e) !important;
+}
+"""
+
+
 def get_timeline():
     return Timeline(
         InfoPage(
@@ -210,8 +222,8 @@ def _catches_text(spots: dict, catches: dict) -> str:
 
 def _catch_label(spot, catch) -> str:
     if spot is None:
-        return "didn't fish"
-    return f"spot {spot}: {catch} fish"
+        return "Didn't fish"
+    return f"Spot {spot}: {catch} fish"
 
 
 def _leaves_as(
@@ -247,9 +259,8 @@ class FishingTrial(Trial):
                     choices=list(range(1, N_SPOTS + 1)),
                     labels=[f"Spot {spot}" for spot in range(1, N_SPOTS + 1)],
                     arrange_vertically=False,
-                    # Four to a row.
-                    style="width: 22%",
                 ),
+                css=[FISHING_SPOTS_CSS],
                 time_limit=DECISION_SECONDS,
                 time_estimate=5,
             ),
@@ -430,7 +441,7 @@ class Exp(psynet.experiment.Experiment):
         assert newcomers[0].is_waiting
         _start_round(founders, newcomers[0])
         assert "Welcome to the society" in newcomers[0].current_page_text
-        assert "Round 1: spot 4" in newcomers[0].current_page_text
+        assert "Round 1: Spot 4" in newcomers[0].current_page_text
         newcomers[0].take_page()
         _play([*founders, newcomers[0]], [4, 4, 6, 4])
         (retiree,) = [

@@ -489,7 +489,8 @@ and its options, such as the texts below, change how it plays the game. The
 module is a file in the experiment's ``static`` folder, passed as the page's
 ``module``. It exports an ``activate``
 function, which PsyNet runs each time the page opens
-(:doc:`/code/pages/custom_front_ends` explains page modules).
+(:doc:`/code/pages/custom_front_ends` explains page modules). For a game that
+fills the window, or a 3D one, see :ref:`full-window-scenes`.
 A sketch of one, ``static/my-game.js``, for the ``Choose`` message under
 `The game`_ (the rock, paper, scissors demo's own page differs, since its
 message also carries the throw's number):

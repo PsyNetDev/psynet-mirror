@@ -253,50 +253,26 @@ def _fishing(state):
 
 
 def _spot(spot):
-    # Each spot's fish and ripples get their own timing, the same on every page, so they don't move in step.
-    timing = random.Random(spot)
-
-    def fish():
-        duration = timing.uniform(6, 12)
-        return tags.span(
-            cls="fish-shadow",
-            style=(
-                f"--swim-duration: {duration:.1f}s; "
-                f"--swim-delay: -{timing.uniform(0, duration):.1f}s; "
-                f"--swim-radius: {timing.uniform(1.4, 2.6):.1f}rem; "
-                f"animation-direction: {timing.choice(['normal', 'reverse'])}"
-            ),
-        )
-
-    def ripple():
-        return tags.span(
-            cls="fish-ripple",
-            style=f"animation-delay: -{timing.uniform(0, 3.6):.1f}s",
-        )
-
+    letter = SPOT_LETTERS[spot - 1]
     return tags.button(
-        ripple(),
-        ripple(),
-        fish(),
-        fish(),
-        tags.span(SPOT_LETTERS[spot - 1], cls="fish-spot-number"),
-        tags.div(cls="fish-catches"),
+        tags.span(letter, cls="fish-spot-letter"),
         type="button",
         cls="fish-spot",
         disabled=True,
-        aria_label=f"Spot {SPOT_LETTERS[spot - 1]}",
+        aria_label=f"Spot {letter}",
     )
 
 
 def water():
-    """Return the lake's water, with its spots, dock and room for boats."""
+    """Return the lake, which static/lake.js draws, with the buttons of its
+    spots and room for the boats' labels."""
     return tags.div(
-        tags.div(*[_spot(spot) for spot in range(1, N_SPOTS + 1)], cls="fish-spots"),
-        tags.div(cls="fish-dock"),
-        tags.div(id="fish-boats", cls="fish-boats"),
+        tags.canvas(id="fish-canvas", cls="psynet-stage-scene", aria_hidden="true"),
+        tags.div(*[_spot(spot) for spot in range(1, N_SPOTS + 1)]),
+        tags.div(id="fish-boats", cls="psynet-stage-scene"),
         tags.div(id="fish-results", cls="fish-results", hidden=True),
         id="fish-lake",
-        cls="fish-lake",
+        cls="psynet-stage-scene",
     )
 
 
@@ -304,27 +280,32 @@ def lake_page():
     return LiveGamePage(
         "fish",
         tags.div(
-            tags.div(
-                tags.span("The lake", cls="fish-round"),
-                tags.span(id="fish-status"),
-                tags.div(tags.div(id="fish-time-left"), cls="fish-clock"),
-                tags.span(id="fish-seconds", cls="fish-seconds"),
-                cls="fish-header",
-            ),
             water(),
-            tags.p(
-                "Boats start at the dock. Click a spot to sail your boat "
-                f"there, which takes {TRAVEL_SECONDS} s. Boats at a spot "
-                f"catch fish every {CATCH_SECONDS} s.",
-                cls="fish-help",
+            tags.div(
+                tags.span(id="fish-status", cls="psynet-stage-pill"),
+                tags.p(
+                    tags.span(id="fish-time-left", cls="psynet-time-track"),
+                    tags.span(id="fish-seconds"),
+                    cls="psynet-stage-pill psynet-time-left",
+                ),
+                cls="psynet-stage-top",
             ),
-            tags.p(id="fish-rejection", cls="fish-rejection"),
+            tags.div(
+                tags.p(id="fish-rejection", cls="psynet-stage-pill fish-rejection"),
+                tags.p(
+                    f"Choose a spot to sail there, which takes {TRAVEL_SECONDS}\u00a0s. "
+                    f"Boats at a spot catch fish every {CATCH_SECONDS}\u00a0s.",
+                    cls="psynet-stage-pill fish-help",
+                ),
+                cls="psynet-stage-bottom",
+            ),
             id="fish-game",
+            cls="psynet-stage",
         ),
         # The page shows the member's results on the lake before moving on.
         show_result_for=RESULTS_SECONDS,
         player_left_message=None,
-        waiting_status="Waiting for the others to reach the lake…",
+        waiting_status="Opening the lake…",
         module="/static/fishing.js",
         # Fixed for the whole experiment. Settings that can differ between
         # rounds go in the game's state and view instead, as in the
@@ -442,16 +423,14 @@ def leave_a_tip(intro: str):
             "tip",
             Prompt(
                 tags.div(
-                    water(),
+                    tags.div("🎣", cls="psynet-picture"),
                     tags.p(
                         f"{intro} Leave one tip for the members who come after "
-                        "you. Newcomers will see the latest tips when they join the society.",
-                        cls="fish-tip-intro",
+                        "you. Newcomers will see the latest tips when they join the society."
                     ),
                 )
             ),
             TextControl(one_line=True),
-            css_links=["/static/fishing.css"],
             time_estimate=30,
         ),
         CodeBlock(save_tip),

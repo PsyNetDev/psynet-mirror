@@ -16,7 +16,7 @@ two buttons. Each ``slide`` takes a title and any content.
    :label: Examples of slides
 
    .. slide:: A demo's screenshot
-      :demo: experiments/gibbs
+      :demo: experiments/gibbs_within
 
       ``:demo:`` takes the path of a demo that has a screenshot in the
       gallery.
@@ -44,7 +44,7 @@ two buttons. Each ``slide`` takes a title and any content.
       :label: Examples of slides
 
       .. slide:: A demo's screenshot
-         :demo: experiments/gibbs
+         :demo: experiments/gibbs_within
 
          Text, with any markup.
 

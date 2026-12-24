@@ -1,3 +1,5 @@
+from markupsafe import Markup
+
 import psynet.experiment
 from psynet.bot import Bot
 from psynet.modular_page import ModularPage, PushButtonControl
@@ -9,10 +11,26 @@ from psynet.utils import get_logger
 logger = get_logger("experiment")
 
 
+PICTURES = {
+    "cats": "🐈",
+    "dogs": "🐕",
+    "fish": "🐟",
+    "ponies": "🐎",
+    "cat": "🐈",
+    "dog": "🐕",
+}
+
+
+def animal_question(question, animal):
+    return Markup('<div class="psynet-picture">{}</div><p>{}</p>').format(
+        PICTURES[animal], question
+    )
+
+
 def animal_page(animal, time_estimate, bot_response):
     return ModularPage(
         animal,
-        f"How much do you like the following animal: {animal}?",
+        animal_question(f"How much do you like this {animal}?", animal),
         PushButtonControl(
             ["Not at all", "A little", "Very much"],
         ),
@@ -24,7 +42,10 @@ def animal_page(animal, time_estimate, bot_response):
 def color_page(color, time_estimate, bot_response):
     return ModularPage(
         color,
-        f"How much do you like {color}?",
+        Markup(
+            '<div class="psynet-picture" style="background: {}"></div>'
+            "<p>How much do you like {}?</p>"
+        ).format(color, color),
         PushButtonControl(
             ["Not at all", "A little", "Very much"],
         ),
@@ -52,14 +73,14 @@ class AnimalTrial(StaticTrial):
         return join(
             ModularPage(
                 "kindness",
-                f"How kind is the following animal: {animal}",
+                animal_question(f"How kind are {animal}?", animal),
                 PushButtonControl(["Not at all", "A little", "Very much"]),
                 time_estimate=5,
                 bot_response="Very much",
             ),
             ModularPage(
                 "bravery",
-                f"How brave is the following animal: {animal}",
+                animal_question(f"How brave are {animal}?", animal),
                 PushButtonControl(["Not at all", "A little", "Very much"]),
                 time_estimate=5,
                 bot_response="A little",

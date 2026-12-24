@@ -87,8 +87,8 @@ SAVED_MOVEMENT = 0.5
 COAST_AFTER = 2
 
 #: The rules the page needs to work out a move just as ``advance`` does. The
-#: game page passes them to static/shared-canvas.js, which repeats
-#: ``advance``'s arithmetic step for step.
+#: game page passes them to static/moves.js, which repeats ``advance``'s
+#: arithmetic step for step.
 RULES = {
     "size": SIZE,
     "player_radius": PLAYER_RADIUS,
@@ -493,21 +493,19 @@ class Exp(psynet.experiment.Experiment):
             page=LiveGamePage(
                 "shared_canvas_live",
                 tags.div(
-                    tags.h4(id="canvas-status"),
-                    tags.p(
-                        "Time left: ",
-                        tags.span(ROUND_SECONDS, id="canvas-timer"),
-                        id="canvas-time",
-                    ),
                     tags.canvas(
                         id="canvas",
-                        width=SIZE,
-                        height=SIZE,
+                        cls="psynet-stage-scene",
                         tabindex="0",
-                        aria_label="The canvas you move around",
+                        aria_label="The island you move around",
                     ),
-                    tags.ul(id="canvas-scores"),
-                    id="canvas-game",
+                    tags.div(
+                        tags.h4(id="canvas-status", cls="psynet-stage-pill"),
+                        tags.p(id="canvas-time", cls="psynet-stage-pill"),
+                        cls="psynet-stage-top",
+                    ),
+                    tags.ul(id="canvas-scores", cls="psynet-stage-bottom"),
+                    cls="psynet-stage",
                 ),
                 module="/static/shared-canvas.js",
                 css_links=["/static/shared-canvas.css"],

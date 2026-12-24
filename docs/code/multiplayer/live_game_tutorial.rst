@@ -740,9 +740,8 @@ crashed, and it ignores a key that's held down:
 ``psynet.addPageEventListener`` adds an ordinary event listener, which PsyNet
 removes when the participant moves on to the next page.
 
-The time left comes from ``live.onTimeLeft``, which calls the page back with
-the seconds until the end of the game's ``duration`` with each view and a few
-times a second.
+``live.showTimeLeft`` shows the time until the end of the game's ``duration``
+as a bar that runs down, with the seconds beside it.
 A crashed snake's ``back_at`` is a time in seconds into the game, so the
 status line compares it with ``live.gameTime()``, which counts the same
 seconds as ``now`` on the server:
@@ -753,7 +752,7 @@ seconds as ``now`` on the server:
    :end-before: // The game moves every snake on its ticks
    :dedent:
 
-Reference: :ref:`live-games-time-limits`, for ``onTimeLeft`` and
+Reference: :ref:`live-games-time-limits`, for ``showTimeLeft`` and
 ``gameTime()``.
 
 Part 3: Shared canvas
@@ -824,7 +823,7 @@ late. The callback returns the view to draw:
 .. literalinclude:: ../../../demos/experiments/shared_canvas_live/static/shared-canvas.js
    :language: javascript
    :start-at: // Places each player between two tick views.
-   :end-before: function drawCircle(
+   :end-before: export function activate(
    :dedent:
 
 It moves each player in a straight line from where they were in ``a`` to
@@ -839,10 +838,10 @@ Each time it draws, the page puts the two together:
 .. literalinclude:: ../../../demos/experiments/shared_canvas_live/static/shared-canvas.js
    :language: javascript
    :start-at: shown = shownView();
-   :end-before: if (live.ended) {
+   :end-before: showScores(shown);
    :dedent:
 
-``draw`` takes the coins and the player's own piece from ``shown``, the
+``island.show`` draws the 3D island (see ``static/island.js``). It takes the coins and the player's own piece from ``shown``, the
 predicted view, and the other players from the interpolated view. The other
 players are shown a tenth of a second behind, on top of the network delay,
 but they move smoothly. The player's own piece is never behind.

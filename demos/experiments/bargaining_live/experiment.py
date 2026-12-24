@@ -223,26 +223,25 @@ def choose_stake():
     return {"stake": random.choice(STAKES)}
 
 
+def plate_labels():
+    """Return the line that says whose each of a proposal's two plates is."""
+    return tags.div(tags.span("You"), tags.span("Partner"), cls="bargain-key")
+
+
 def bargaining_page(stake):
     return LiveGamePage(
         "bargain",
         tags.div(
             tags.div(
                 tags.span(id="bargain-status"),
-                tags.div(tags.div(id="bargain-time-left"), cls="bargain-clock"),
+                tags.p(id="bargain-time-left"),
                 cls="bargain-header",
             ),
-            tags.div(
-                tags.span(tags.span(cls="bargain-coin bargain-coin-you"), "Your coins"),
-                tags.span(
-                    tags.span(cls="bargain-coin bargain-coin-partner"),
-                    "Your partner's coins",
-                ),
-                cls="bargain-key",
-            ),
+            tags.div(id="bargain-deal", cls="bargain-deal", hidden=True),
             tags.div(
                 tags.section(
                     tags.h3("Your proposal"),
+                    plate_labels(),
                     tags.div(id="bargain-mine-coins", cls="bargain-coins"),
                     tags.label(
                         "You keep ",
@@ -253,21 +252,23 @@ def bargaining_page(stake):
                     tags.input_(
                         type="range",
                         id="bargain-keep",
+                        cls="slider-range form-range",
                         min=0,
                         max=stake,
                         value=stake // 2,
                     ),
+                    tags.p(id="bargain-mine", cls="bargain-note"),
                     tags.button(
                         "Propose",
                         type="button",
                         id="bargain-propose",
                         cls="btn btn-primary",
                     ),
-                    tags.p(id="bargain-mine", cls="bargain-note"),
                     cls="bargain-card",
                 ),
                 tags.section(
                     tags.h3("Your partner's proposal"),
+                    plate_labels(),
                     tags.div(id="bargain-theirs-coins", cls="bargain-coins"),
                     tags.p(id="bargain-theirs", cls="bargain-note"),
                     tags.button(
@@ -282,7 +283,6 @@ def bargaining_page(stake):
                 ),
                 cls="bargain-cards",
             ),
-            tags.div(id="bargain-deal", cls="bargain-deal", hidden=True),
             tags.p(id="bargain-rejection", cls="bargain-rejection"),
             id="bargain-game",
         ),

@@ -1,18 +1,14 @@
-.main-body {
-    background-color: white;
-    padding: 30px;
-}
-
-.color-box-container {
-    display: flex;
-    justify-content: center;
-}
-
+/* The picture is one flat color, so that it shows exactly the color of the
+   slider. The outline of the object is cut out of it. */
 .color-box {
-    width: 200px;
-    height: 200px;
-    margin: 0;
-    border-style: solid;
-    border-color: black;
-    background-color: white;
+    width: min(17rem, 68vw, 34vh);
+    aspect-ratio: 1;
+    margin: 0 auto 1.25rem;
+    -webkit-mask: var(--picture) center / contain no-repeat;
+    mask: var(--picture) center / contain no-repeat;
+}
+
+/* A thin edge, so that a very light picture stays visible. */
+.color-box-container {
+    filter: drop-shadow(0 0 1px rgb(0 0 0 / 45%));
 }

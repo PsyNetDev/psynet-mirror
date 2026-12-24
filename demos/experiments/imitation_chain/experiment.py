@@ -2,6 +2,8 @@ import random
 import re
 from statistics import mean
 
+from markupsafe import Markup
+
 import psynet.experiment
 from psynet.bot import Bot
 from psynet.modular_page import ModularPage, Prompt, TextControl
@@ -29,6 +31,10 @@ class FixedDigitInputPage(ModularPage):
                 block_copy_paste=True,
                 bot_response=bot_response,
             ),
+            css=[
+                "#text-input { max-width: 18rem; height: 4.5rem; font-size: 2rem; "
+                "font-weight: 600; letter-spacing: 0.08em; text-align: center; }"
+            ],
             time_estimate=time_estimate,
         )
 
@@ -52,8 +58,16 @@ class CustomTrial(ImitationChainTrial):
 
     def show_trial(self, experiment, participant):
         page_1 = InfoPage(
-            f"Try to remember this 7-digit number: {self.definition['number']:07d}",
+            Markup(
+                '<p class="psynet-eyebrow">Try to remember this number</p>'
+                '<p class="digits">{:07d}</p>'
+            ).format(self.definition["number"]),
             time_estimate=2,
+            css=[
+                ".digits { font-size: clamp(3rem, 14vw, 6rem); font-weight: 600; "
+                "line-height: 1.1; letter-spacing: 0.04em; text-align: center; "
+                "font-variant-numeric: tabular-nums; }"
+            ],
         )
         page_2 = FixedDigitInputPage(
             "number",

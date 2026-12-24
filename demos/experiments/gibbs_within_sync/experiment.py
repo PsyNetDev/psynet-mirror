@@ -22,7 +22,6 @@ after ``sync_group_newcomer_max_wait`` seconds is turned away.
 import random
 from typing import List
 
-from dominate import tags
 from markupsafe import Markup
 
 import psynet.experiment
@@ -39,6 +38,16 @@ from psynet.utils import as_plain_text
 GROUP = "gibbs"
 TARGETS = ["tree", "rock", "carrot", "banana"]
 COLORS = ["red", "green", "blue"]
+
+
+def color_prompt(target):
+    """The target as a picture, which takes the color of the slider."""
+    return Markup(
+        '<div class="color-box-container"><div class="color-box" id="color-box" '
+        "style=\"--picture: url('/static/{}.svg')\"></div></div>"
+        '<p class="psynet-eyebrow">Match the color to this word</p>'
+        '<p class="psynet-question">{}</p>'
+    ).format(target, target)
 
 
 class ColorSliderPage(ModularPage):
@@ -96,17 +105,12 @@ class CustomTrial(GibbsTrial):
     def choose_response(self, participant: Participant):
         target = self.context["target"]
 
-        prompt = tags.span()
-        with prompt:
-            tags.span(
-                "Adjust the slider to match the following word as well as possible: "
-            )
-            tags.strong(target)
-
         return ColorSliderPage(
             "color_trial",
             # Ticks appear as the others submit.
-            GroupPrompt(prompt, group=self.sync_group, participant=participant),
+            GroupPrompt(
+                color_prompt(target), group=self.sync_group, participant=participant
+            ),
             starting_values=self.initial_vector,
             selected_idx=self.active_index,
             reverse_scale=self.reverse_scale,

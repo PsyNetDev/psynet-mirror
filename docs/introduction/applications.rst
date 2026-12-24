@@ -20,6 +20,9 @@ Participants rate or compare sounds, images or videos, each seeing a different s
 
    pipelines/simple_rating
    pipelines/similarity
+   experiments/static
+   features/dense_color
+   features/rapid_ratings_built_in
 
 Adaptive procedures
 -------------------
@@ -35,6 +38,7 @@ Each trial is chosen based on the participant's earlier answers, for example mak
 .. demo-carousel::
 
    experiments/staircase_pitch_discrimination
+   features/staircase_on_one_page
    features/trial_cue_adaptive
 
 Sampling with people
@@ -51,6 +55,9 @@ Participants adjust a slider or choose between two stimuli, and each answer move
 .. demo-carousel::
 
    experiments/gibbs
+   experiments/gibbs_within
+   experiments/gibbs_image
+   experiments/gibbs_audio
    experiments/mcmcp
 
 Chains and cultural transmission
@@ -67,8 +74,10 @@ Participants reproduce what the previous participant produced: a story, a melody
 .. demo-carousel::
 
    experiments/chain_trial_maker
+   experiments/imitation_chain_video
    experiments/tapping_iterated
    experiments/imitation_chain
+   experiments/graph
 
 Recording and production
 ------------------------
@@ -84,7 +93,9 @@ Participants sing, speak or tap into their microphone or camera. The recording i
 .. demo-carousel::
 
    pipelines/tapping
+   experiments/static_audio
    experiments/vertical_processing
+   experiments/imitation_chain_video
 
 Create and rate
 ---------------
@@ -102,6 +113,7 @@ Some participants create stimuli, such as recordings or descriptions, and others
    experiments/create_and_rate/basic
    experiments/create_and_rate/robot_voice
    experiments/create_and_rate/picnic
+   experiments/create_rate_sync
 
 Groups and interaction
 ----------------------
@@ -114,6 +126,12 @@ Participants join the same session and interact in real time, by chatting, playi
 
 .. demo-carousel::
 
+   experiments/stag_hunt_live
+   experiments/microsociety_live
+   experiments/shared_canvas_live
+   experiments/bargaining_live
+   experiments/public_goods_live
+   experiments/rock_paper_scissors_live
    experiments/chatroom_simple
    experiments/unity_autoplay
 
@@ -132,6 +150,7 @@ Participants take the same experiment in their own language, recruited from many
 
    experiments/translation
    experiments/language_tests
+   experiments/vocabulary_test
 
 When PsyNet isn't the right tool
 --------------------------------

@@ -2,6 +2,7 @@
 # We define a new table called 'coin', and store coins in it as the experiment progresses.
 
 from dallinger import db
+from markupsafe import Markup
 from sqlalchemy import Column, ForeignKey, Integer
 from sqlalchemy.orm import relationship
 
@@ -41,7 +42,13 @@ def report_n_coins():
 def _report_n_coins(participant):
     coins = participant.all_coins
     n_coins = len(coins)
-    return InfoPage(f"You currently have {n_coins} coin(s).", time_estimate=5)
+    return InfoPage(
+        Markup(
+            '<div style="font-size: 3.5rem; text-align: center">{}</div>'
+            '<p class="psynet-question">{}</p>'
+        ).format("🪙" * n_coins, f"You currently have {n_coins} coin(s)."),
+        time_estimate=5,
+    )
 
 
 def check_continue():

@@ -4,4 +4,4 @@
 
 from custom_synth_batch import synth_batch
 
-synth_batch([[0, 0, 10], [0, 0, 50], [0, 0, 90]], "test.batch", {})
+synth_batch([[200, 0.5, 0], [200, 0.5, 20], [200, 0.5, 40]], "test.batch", {})

@@ -3,18 +3,24 @@ import shutil
 import subprocess
 import tempfile
 
-import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
-RESOLUTION = 256
+RESOLUTION = 480
 STIM_LEN_S = 3
 
 
-def fill_img(r, g, b):
-    img = np.zeros([RESOLUTION, RESOLUTION, 3], dtype=np.uint8)
-    for idx, color_component in enumerate([r, g, b]):
-        img[:, :, idx].fill(color_component)
-    return Image.fromarray(img)  # convert numpy array to image
+def draw_rings(color, other_color):
+    """Rings in alternating colors, which swap when the two pictures alternate."""
+    image = Image.new("RGB", (RESOLUTION, RESOLUTION), color)
+    draw = ImageDraw.Draw(image)
+    middle = RESOLUTION / 2
+    for i, radius in enumerate((0.42, 0.28, 0.14)):
+        radius *= RESOLUTION
+        draw.ellipse(
+            [middle - radius, middle - radius, middle + radius, middle + radius],
+            fill=color if i % 2 else other_color,
+        )
+    return image
 
 
 def synth_stimulus(vector, output_path, chain_definition):
@@ -45,13 +51,16 @@ def synth_stimulus(vector, output_path, chain_definition):
     assert sum(durations) < STIM_LEN_S
 
     with tempfile.TemporaryDirectory() as out_dir:
-        for i, (r, g, b) in enumerate([[r1, g1, b1], [r2, g2, b2]]):
+        colors = [
+            tuple(round(x) for x in color) for color in ([r1, g1, b1], [r2, g2, b2])
+        ]
+        for i in range(2):
             # Create image
-            fill_img(r, g, b).save(f"{out_dir}/img{i + 1}.jpg")
+            draw_rings(colors[i], colors[1 - i]).save(f"{out_dir}/img{i + 1}.jpg")
 
             # Convert to still
             subprocess.call(
-                f"ffmpeg -y -loop 1 -i {out_dir}/img{i + 1}.jpg -c:v libx264 -t {durations[i]} -pix_fmt yuv420p -vf scale=320:240 {out_dir}/out{i + 1}.mp4",
+                f"ffmpeg -y -loop 1 -i {out_dir}/img{i + 1}.jpg -c:v libx264 -t {durations[i]} -pix_fmt yuv420p -vf scale=480:480 {out_dir}/out{i + 1}.mp4",
                 shell=True,
             )
 

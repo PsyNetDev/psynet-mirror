@@ -8,13 +8,17 @@ from psynet.utils import get_logger
 logger = get_logger()
 
 
+PICTURES = {"welcome": "👋", "fish": "🐠", "dogs": "🦮", "birds": "🐦"}
+
+
 def content_page(label, content, links):
     return join(
         ModularPage(
             label,
             tags.span(
-                tags.p(content),
-                tags.p(tags.em("Click below to visit another page.")),
+                tags.div(PICTURES[label], cls="psynet-picture"),
+                tags.p(content, cls="psynet-question"),
+                tags.p("Choose a page to visit.", cls="psynet-hint"),
             ),
             PushButtonControl(
                 choices=links,

@@ -175,7 +175,7 @@ def contribution_page(round_number, settings):
             tags.div(
                 tags.span(f"Round {round_number + 1} of {N_ROUNDS}", cls="pg-round"),
                 tags.span(id="pg-status"),
-                tags.div(tags.div(id="pg-time-left"), cls="pg-clock"),
+                tags.p(id="pg-time-left"),
                 cls="pg-header",
             ),
             tags.p(
@@ -184,10 +184,12 @@ def contribution_page(round_number, settings):
                 "until the time is up.",
                 id="pg-instructions",
             ),
+            tags.div(id="pg-table", cls="pg-table", aria_hidden="true"),
             tags.div(id="pg-rows", cls="pg-rows"),
             tags.input_(
                 type="range",
                 id="pg-tokens",
+                cls="slider-range form-range",
                 min=0,
                 max=settings["endowment"],
                 value=0,

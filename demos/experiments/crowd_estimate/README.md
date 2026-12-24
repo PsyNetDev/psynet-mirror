@@ -26,6 +26,11 @@ both the estimate and the revised estimate, by page label.
 player left before answering, and one per group and question from the
 rounds.
 
+The pictures above the questions are illustrations. They can influence the
+estimates: the map shows how far the two cities are apart relative to others,
+and the drawn jar holds far fewer beans than a real one. Leave them out if your
+study needs estimates from the words alone.
+
 ## Dropouts and time-outs
 
 - A median of two estimates is just their mean, so a group needs three

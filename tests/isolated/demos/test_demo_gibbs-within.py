@@ -28,7 +28,8 @@ class TestExp:
         for participant, bot in enumerate(bot_recruits):
             driver = bot.driver
             time.sleep(1)
-            n_trials = 4
+            next_page(driver, "next-button")
+            n_trials = 8
             for i in range(n_trials):
                 WebDriverWait(driver, 60).until(
                     EC.element_to_be_clickable((By.ID, "next-button"))
@@ -55,5 +56,6 @@ class TestExp:
                 "Dimensions are not visited in correct order."
             )
 
+            # The replay of the creature.
             next_page(driver, "next-button")
             click_finish_button(driver)

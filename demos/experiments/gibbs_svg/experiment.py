@@ -11,9 +11,11 @@ from . import custom_synth
 logger = get_logger()
 
 # Custom parameters, change these as you like!
-TARGETS = ["positive", "energetic"]
-RGB_RANGE = [0, 255]
-VECTOR_RANGES = [RGB_RANGE, RGB_RANGE, RGB_RANGE]
+TARGETS = ["energetic", "relaxed"]
+HUE_RANGE = [0, 360]
+HEIGHT_RANGE = [0.1, 1.0]
+DURATION_RANGE = [0.4, 2.5]
+VECTOR_RANGES = [HUE_RANGE, HEIGHT_RANGE, DURATION_RANGE]
 DIMENSIONS = len(VECTOR_RANGES)
 GRANULARITY = 25  # 25 different slider positions
 SNAP_SLIDER = True
@@ -35,18 +37,16 @@ class CustomTrial(HtmlGibbsTrial):
     time_estimate = 5.0
     continuous_updates = False
     disable_slider_on_change = 5.0
-    media_width = "250px"
-    media_height = "250px"
+    media_width = "min(320px, 80vw)"
+    media_height = "min(320px, 80vw)"
     layout = ["media", "prompt", "progress", "control", "buttons"]
 
     def get_prompt(self, experiment, participant):
+        # The slider pauses for five seconds after each change, so that the animation
+        # can be watched. Next becomes available after twelve seconds and one
+        # change.
         return Markup(
-            "<center>Adjust the slider so that the image is as "
-            "<strong>{}</strong> "
-            "as possible.</center></br>"
-            "In each trial of this experiment, you use the slider to choose between different dynamic SVG images. "
-            "In this case, every SVG image contains a colored square changing into white and going back to its original color over a duration of five seconds."
-            "The slider is disabled for five seconds when the slider value is changed. For the next button to be activated, twelve seconds need to be passed and minimally one interaction with the slider is required. "
+            "<p class='psynet-question'>Make the ball look as <em>{}</em> as possible.</p>"
         ).format(self.context["target"])
 
 

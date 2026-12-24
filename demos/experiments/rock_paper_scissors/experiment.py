@@ -38,6 +38,7 @@ CHOICE_SECONDS = 20
 RESULTS_SECONDS = 30
 N_ROUNDS = 3
 ACTIONS = ["rock", "paper", "scissors"]
+ICONS = {"rock": "✊", "paper": "✋", "scissors": "✌️"}
 BEATS = {"rock": "scissors", "paper": "rock", "scissors": "paper"}
 POINTS = {"won": 1, "drew": 0, "lost": -1}
 RESULT_TEXTS = {"won": "You won!", "drew": "You drew.", "lost": "You lost."}
@@ -97,7 +98,10 @@ class RockPaperScissorsTrial(Trial):
             GroupPrompt(
                 "Choose your action:", group=self.sync_group, participant=participant
             ),
-            PushButtonControl(choices=ACTIONS),
+            PushButtonControl(
+                choices=ACTIONS,
+                labels=[f"{ICONS[action]} {action.capitalize()}" for action in ACTIONS],
+            ),
             time_estimate=5,
             # Running out of time saves None; score_round then plays a random action.
             time_limit=CHOICE_SECONDS,
