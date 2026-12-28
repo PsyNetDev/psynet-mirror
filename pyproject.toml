@@ -69,7 +69,8 @@ experiment = [
     "itsdangerous",
     "jinja2",
     "joblib",
-    "jsonpickle",
+    # 5.0.0 removes functions that PsyNet imports and changes how stored data is read.
+    "jsonpickle<5",
     "markdown-it-py",  # Audit reports
     "markupsafe",
     "numpy",
