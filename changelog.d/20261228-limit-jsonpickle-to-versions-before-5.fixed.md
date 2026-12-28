@@ -1,0 +1,1 @@
+Fixed new installations failing with `ImportError: cannot import name 'loadclass' from 'jsonpickle.unpickler'`. PsyNet now requires `jsonpickle` below version 5, which was released on 27 December 2026 and is not yet compatible. If an experiment's `constraints.txt` lists `jsonpickle==5.0.0`, regenerate it with `psynet generate-constraints`.
