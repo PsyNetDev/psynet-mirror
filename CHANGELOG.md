@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## [14.0.2](https://gitlab.com/PsyNetDev/PsyNet/-/releases/v14.0.2) Release - 2026-12-28
+
+### Fixed
+
+- Fixed new installations failing with `ImportError: cannot import name 'loadclass' from 'jsonpickle.unpickler'`. PsyNet now requires `jsonpickle` below version 5, which was released on 27 December 2026 and is not yet compatible. If an experiment's `constraints.txt` lists `jsonpickle==5.0.0`, first update PsyNet in `requirements.txt` to a version with this fix, then run `psynet generate-constraints`. To stay on an earlier version, add `jsonpickle<5` to `requirements.txt` instead and run the same command.
+
 ## [14.0.1](https://gitlab.com/PsyNetDev/PsyNet/-/releases/v14.0.1) Release - 2026-12-15
 
 ### Changed
