@@ -243,6 +243,17 @@ settings until you redeploy them.
   blocker prevents the incognito detection script from loading
   (thanks to Ilia Sucholutsky for identifying the cause and suggesting the fix).
 
-To upgrade, pin ``psynet[experiment]==14.0.1`` in ``requirements.txt`` and
-run ``psynet setup``. The patch requires Dallinger 13.2.0 or newer in the
-13.x series. See :ref:`dependencies_updating_psynet`.
+This patch requires Dallinger 13.2.0 or newer in the 13.x series. To get
+these changes, upgrade to PsyNet 14.0.2, described below.
+
+PsyNet 14.0.2
+-------------
+
+**New installations work again.** Installing PsyNet 14.0.1 after 27 December
+2026 could fail with ``cannot import name 'loadclass'``, because version 5 of
+the ``jsonpickle`` package is not yet compatible with PsyNet. PsyNet 14.0.2
+installs an earlier version.
+
+To upgrade, pin ``psynet[experiment]==14.0.2`` in ``requirements.txt`` and
+run ``psynet generate-constraints``, then ``psynet setup``. See
+:ref:`dependencies_updating_psynet`.
