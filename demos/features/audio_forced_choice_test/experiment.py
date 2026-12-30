@@ -15,6 +15,7 @@ class ReadAudioForcedChoiceTrial(AudioForcedChoiceTrial):
             AudioPrompt(
                 self.definition["url"],
                 QUESTION % self.definition["text"],
+                show_playing=True,
             ),
             PushButtonControl(self.definition["answer_options"]),
             bot_response=self.definition["answer"],

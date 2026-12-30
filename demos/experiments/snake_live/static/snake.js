@@ -9,21 +9,74 @@ const KEYS = {
   d: "right",
 };
 
-function drawSquare(context, board, square, color, inset) {
+// A move takes this many milliseconds to draw, a little less than a tick.
+const MOVE_MS = 100;
+// A mouthful of food fades out over this many milliseconds.
+const EATEN_MS = 450;
+// A swipe turns the snake once the finger has moved this many pixels.
+const SWIPE = 24;
+
+function drawGrass(context, board) {
   let size = board.square;
-  context.fillStyle = color;
-  context.fillRect(
-    square[0] * size + inset,
-    square[1] * size + inset,
-    size - 2 * inset,
-    size - 2 * inset
-  );
+  context.fillStyle = "#e9f4df";
+  context.fillRect(0, 0, board.size * size, board.size * size);
+  context.fillStyle = "#e0eed3";
+  for (let x = 0; x < board.size; x++) {
+    for (let y = x % 2; y < board.size; y += 2) {
+      context.fillRect(x * size, y * size, size, size);
+    }
+  }
 }
 
-function drawFood(context, board, square) {
+function drawFood(context, board, [x, y]) {
   let size = board.square;
   // Emoji sit slightly high in their line box.
-  context.fillText("🍎", (square[0] + 0.5) * size, (square[1] + 0.5) * size + 1);
+  context.fillText("🍎", (x + 0.5) * size, (y + 0.55) * size);
+}
+
+// The squares of a snake as it moves on from where it was, from 0 to 1. Every
+// part follows the one ahead of it, so only the two ends change.
+function movedBody(before, after, progress) {
+  if (!before.length || !after.length || progress >= 1) {
+    return after;
+  }
+  let between = (from, to) => from.map((value, i) => value + (to[i] - value) * progress);
+  let head = between(before[0], after[0]);
+  let grew = after.length > before.length;
+  let body = [head, ...after.slice(1)];
+  if (!grew) {
+    let tail = after.at(-1);
+    body.push(between(before.at(-1), tail));
+  }
+  return body;
+}
+
+function drawSnake(context, board, body, color, mine) {
+  let size = board.square;
+  let point = ([x, y]) => [(x + 0.5) * size, (y + 0.5) * size];
+  context.lineCap = "round";
+  context.lineJoin = "round";
+  context.strokeStyle = color;
+  context.lineWidth = size * 0.74;
+  context.beginPath();
+  context.moveTo(...point(body[0]));
+  for (let square of body.slice(1)) {
+    context.lineTo(...point(square));
+  }
+  context.stroke();
+  // Heads are larger. The player's own has a white center and the others a
+  // white ring.
+  let circle = (radius, fill) => {
+    context.fillStyle = fill;
+    context.beginPath();
+    context.arc(...point(body[0]), size * radius, 0, 2 * Math.PI);
+    context.fill();
+  };
+  circle(0.5, color);
+  circle(0.3, "#ffffff");
+  if (!mine) {
+    circle(0.18, color);
+  }
 }
 
 // Each snake is drawn in its player's pseudonym colour, as their sticker in
@@ -38,43 +91,64 @@ function snakeColors(board, players, count) {
   return { colors: board.colors.slice(0, count), pseudonyms: false };
 }
 
-function draw(context, board, view, me, colors) {
-  let size = board.size * board.square;
-  context.fillStyle = "#f8fbff";
-  context.fillRect(0, 0, size, size);
-  context.font = `${board.square - 2}px sans-serif`;
+function draw(context, board, scene, now) {
+  let { view, before, movedAt, eaten, me, colors } = scene;
+  let progress = Math.min(1, (now - movedAt) / MOVE_MS);
+  drawGrass(context, board);
+  context.font = `${board.square * 0.85}px sans-serif`;
   context.textAlign = "center";
   context.textBaseline = "middle";
   for (let square of view.food) {
     drawFood(context, board, square);
   }
   view.snakes.forEach((snake, player) => {
-    let color = colors[player];
-    for (let square of snake.body) {
-      drawSquare(context, board, square, color, 1);
-    }
-    let head = snake.body[0];
-    if (head) {
-      // Heads have a dark outline. The player's own has a white center, and
-      // the others a white ring, so that dark snakes still show their heads.
-      drawSquare(context, board, head, "#111827", 1);
-      drawSquare(context, board, head, "#ffffff", 3);
-      if (player !== me) {
-        drawSquare(context, board, head, color, 6);
-      }
+    if (snake.body.length) {
+      let body = movedBody(before?.snakes[player].body ?? [], snake.body, progress);
+      drawSnake(context, board, body, colors[player], player === me);
     }
   });
+  for (let { square, color, at } of eaten) {
+    let done = (now - at) / EATEN_MS;
+    if (done < 1) {
+      context.globalAlpha = 1 - done;
+      context.strokeStyle = color;
+      context.lineWidth = board.square * 0.16;
+      context.beginPath();
+      context.arc(
+        ...square.map((value) => (value + 0.5) * board.square),
+        board.square * (0.5 + done),
+        0,
+        2 * Math.PI
+      );
+      context.stroke();
+      context.globalAlpha = 1;
+    }
+  }
 }
 
 export function activate({ root, config, psynet }) {
   let status = root.querySelector("#snake-status");
   let live = psynet.liveGame;
   let board = config.snake_board;
-  let context = root.querySelector("#snake-board").getContext("2d");
-  let timer = root.querySelector("#snake-timer");
+  let canvas = root.querySelector("#snake-board");
+  let context = canvas.getContext("2d");
+  let calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // What the board shows: the last view, the one before it, and mouthfuls.
+  let scene = null;
+  let frame = null;
   let game = root.querySelector("#snake-game");
   let scores = root.querySelector("#snake-scores");
   let shownScores = null;
+
+  function turn(direction) {
+    // The page doesn't show the reasons the game rejects a turn, such as a
+    // turn back into the snake's neck: the turn just has no effect.
+    let view = live.predictedView();
+    let crashed = view !== null && view.snakes[live.player].body.length === 0;
+    if (live.playing && !crashed) {
+      live.send("turn", { direction });
+    }
+  }
 
   psynet.addPageEventListener(window, "keydown", (event) => {
     // Leave shortcuts such as Cmd+S alone.
@@ -85,12 +159,32 @@ export function activate({ root, config, psynet }) {
     let direction = KEYS[(event.key || "").toLowerCase()];
     if (direction) {
       event.preventDefault();
-      // The page doesn't show the reasons the game rejects a turn, such as a
-      // turn back into the snake's neck: the key press just has no effect.
-      let view = live.predictedView();
-      let crashed = view !== null && view.snakes[live.player].body.length === 0;
-      if (!event.repeat && live.playing && !crashed) {
-        live.send("turn", { direction: direction });
+      if (!event.repeat) {
+        turn(direction);
+      }
+    }
+  });
+
+  // One finger can turn the snake several times without lifting.
+  let touch = null;
+  psynet.addPageEventListener(canvas, "pointerdown", (event) => {
+    touch = [event.clientX, event.clientY];
+    canvas.setPointerCapture(event.pointerId);
+  });
+  psynet.addPageEventListener(canvas, "pointerup", () => (touch = null));
+  psynet.addPageEventListener(canvas, "pointercancel", () => (touch = null));
+  psynet.addPageEventListener(canvas, "pointermove", (event) => {
+    if (touch === null) {
+      return;
+    }
+    let dx = event.clientX - touch[0];
+    let dy = event.clientY - touch[1];
+    if (Math.max(Math.abs(dx), Math.abs(dy)) >= SWIPE) {
+      touch = [event.clientX, event.clientY];
+      if (Math.abs(dx) > Math.abs(dy)) {
+        turn(dx > 0 ? "right" : "left");
+      } else {
+        turn(dy > 0 ? "down" : "up");
       }
     }
   });
@@ -134,7 +228,10 @@ export function activate({ root, config, psynet }) {
           label.className = "visually-hidden";
         }
         let text = document.createElement("span");
-        text.append(label, `${snake.food} food, ${crashes}`);
+        text.append(label, `🍎 ${snake.food}`);
+        if (snake.crashes) {
+          text.append(`, ${crashes}`);
+        }
         item.append(text);
         return item;
       })
@@ -151,16 +248,43 @@ export function activate({ root, config, psynet }) {
     return "Eat the food!";
   });
 
-  live.onTimeLeft((left) => {
-    timer.textContent = Math.ceil(left);
-  });
+  live.showTimeLeft(root.querySelector("#snake-time"));
 
   // The game moves every snake on its ticks, and each tick's view shows the
-  // whole board, so the page draws each view as it arrives.
+  // whole board. The page draws the move from the last view to this one, and
+  // then waits for the next.
+  function drawFrame(now) {
+    draw(context, board, scene, now);
+    let busy =
+      now - scene.movedAt < MOVE_MS || scene.eaten.some(({ at }) => now - at < EATEN_MS);
+    frame = busy ? requestAnimationFrame(drawFrame) : null;
+  }
+
   live.onChange((view) => {
-    game.style.setProperty("--snake-players", view.snakes.length);
     let colors = snakeColors(board, live.players, view.snakes.length);
-    draw(context, board, view, live.player, colors.colors);
+    let now = performance.now();
+    let before = scene?.view;
+    let eaten = (scene?.eaten ?? []).filter(({ at }) => now - at < EATEN_MS);
+    view.snakes.forEach((snake, player) => {
+      if (before && !calm && snake.food > before.snakes[player].food && snake.body.length) {
+        eaten.push({ square: snake.body[0], color: colors.colors[player], at: now });
+      }
+    });
+    let moved =
+      !before || JSON.stringify(before.snakes) !== JSON.stringify(view.snakes);
+    scene = {
+      view,
+      before: moved ? before : scene.before,
+      movedAt: calm ? -Infinity : moved ? now : scene.movedAt,
+      eaten,
+      me: live.player,
+      colors: colors.colors,
+    };
+    if (frame === null) {
+      drawFrame(now);
+    }
     showScores(view, colors);
   });
+
+  return () => cancelAnimationFrame(frame);
 }

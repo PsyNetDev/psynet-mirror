@@ -1,7 +1,7 @@
 # README
 
 In this live game, each player in a group steers a snake around a shared
-board with the arrow keys for 60 seconds. A snake grows each time it eats a
+board for 60 seconds, with the arrow keys or by swiping. A snake grows each time it eats a
 piece of food. If it hits a wall or any snake, its own body included, it
 crashes and comes back two seconds later somewhere else. Each piece of food
 eaten pays a reward.

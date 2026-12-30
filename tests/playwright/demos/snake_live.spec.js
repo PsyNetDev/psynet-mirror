@@ -129,13 +129,13 @@ test("players steer snakes in snake_live, eat food, crash and come back, and fin
     // show the first, and the scores are checked for at least one.
     await eatAPiece(first);
     const eater = await snakeOf(first);
-    await expect(first.locator("#snake-scores")).toContainText(/You: [1-9]\d* food/);
+    await expect(first.locator("#snake-scores")).toContainText(/You: 🍎 [1-9]/);
     // The other page shows the eater by their pseudonym.
     const label = await second.evaluate((player) => psynet.liveGame.players[player].label, id);
     expect(label).not.toBe("You");
     const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     await expect(second.locator("#snake-scores")).toContainText(
-      new RegExp(`${escaped}: [1-9]\\d* food`),
+      new RegExp(`${escaped}: 🍎 [1-9]`),
       { timeout: STEP_TIMEOUT_MS }
     );
     await expect(second.locator("#snake-scores .snake-sticker")).toHaveCount(2);

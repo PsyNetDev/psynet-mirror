@@ -22,6 +22,8 @@ suggests values for a real deployment.
 import statistics
 from typing import List
 
+from markupsafe import Markup
+
 import psynet.experiment
 from psynet.bot import (
     BotDriver,
@@ -57,6 +59,7 @@ QUESTIONS = [
     "How many jelly beans fit in a one-litre jar?",
     "How far is it from London to Rome, in kilometres, as the crow flies?",
 ]
+PICTURES = ["/static/jar.svg", "/static/london-rome.svg"]
 
 
 def get_timeline():
@@ -136,8 +139,15 @@ class EstimateTrial(Trial):
     def estimate_page(self):
         return ModularPage(
             "estimate",
-            self.question,
+            Markup(
+                '<img class="estimate-picture" src="{}" alt="">'
+                '<p class="psynet-question">{}</p>'
+            ).format(PICTURES[self.definition["question"]], self.question),
             NumberControl(),
+            css=[
+                ".estimate-picture { display: block; height: min(17rem, 36vh); "
+                "max-width: 100%; margin: 0 auto 1.5rem; }"
+            ],
             time_limit=ANSWER_SECONDS,
             time_estimate=ANSWER_SECONDS,
         )

@@ -1,7 +1,7 @@
 # README
 
-Like `gibbs_image`, but stimuli are dynamic SVG animations (a colored square that
-fades and returns). Demonstrates HTML/SVG Gibbs trials with temporary slider
+Like `gibbs_image`, but stimuli are dynamic SVG animations (a ball whose color,
+height and speed vary). Demonstrates HTML/SVG Gibbs trials with temporary slider
 lockout while the animation plays.
 
 ## Usage

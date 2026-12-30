@@ -1,5 +1,13 @@
 export function activate({root, psynet}) {
+    const error = root.querySelector(".picnic-error");
+
+    function showError(message) {
+        error.textContent = message;
+        error.scrollIntoView({block: "nearest"});
+    }
+
     function validate() {
+        error.textContent = "";
         const ruleDict = {};
         let nChecked = 0;
         root.querySelectorAll("input").forEach(function (element) {
@@ -14,7 +22,7 @@ export function activate({root, psynet}) {
         if (nChecked > 0) {
             psynet.nextPage(ruleDict);
         } else {
-            alert("You need to interact with the page before you can continue.");
+            showError("Check at least one box to continue.");
         }
     }
 

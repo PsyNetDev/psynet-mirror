@@ -1,20 +1,23 @@
 function drawCoins(container, stake, keep, keeperIsYou) {
-  // One coin per unit: the keeper's share first, then the other player's.
-  container.replaceChildren();
+  // One coin per unit, on the plate of the player who would get it.
+  let plates = ["you", "partner"].map((who) => {
+    let plate = document.createElement("div");
+    plate.className = `bargain-plate bargain-plate-${who}`;
+    return plate;
+  });
+  container.replaceChildren(...plates);
   for (let coin = 0; coin < stake; coin++) {
     let element = document.createElement("span");
     let keepers = coin < keep;
     let yours = keepers === keeperIsYou;
     element.className = `bargain-coin ${yours ? "bargain-coin-you" : "bargain-coin-partner"}`;
-    element.textContent = "¢";
-    container.append(element);
+    plates[yours ? 0 : 1].append(element);
   }
 }
 
 export function activate({root, psynet}) {
   let live = psynet.liveGame;
   let status = root.querySelector("#bargain-status");
-  let timeLeft = root.querySelector("#bargain-time-left");
   let keep = root.querySelector("#bargain-keep");
   let keepValue = root.querySelector("#bargain-keep-value");
   let propose = root.querySelector("#bargain-propose");
@@ -72,9 +75,7 @@ export function activate({root, psynet}) {
     accept.disabled = !playing || view.theirs === null;
   }
 
-  live.onTimeLeft((left) => {
-    timeLeft.style.width = `${(left / live.duration) * 100}%`;
-  });
+  live.showTimeLeft(root.querySelector("#bargain-time-left"));
   live.onChange(render);
   live.showStatus(status, () => "Propose a split, or accept your partner's.", {
     ended: (final) => {

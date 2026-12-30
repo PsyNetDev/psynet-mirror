@@ -13,12 +13,24 @@ from psynet.utils import get_logger
 
 logger = get_logger("experiment")
 
+ANIMALS = {
+    "cats": "🐈",
+    "dogs": "🐕",
+    "fish": "🐟",
+    "ponies": "🐎",
+}
+BACKGROUNDS = {
+    "red": "#ffe3df",
+    "green": "#dff3e2",
+    "blue": "#dfeeff",
+}
+
 nodes = [
     StaticNode(
         definition={"animal": animal},
         block=block,
     )
-    for animal in ["cats", "dogs", "fish", "ponies"]
+    for animal in ANIMALS
     for block in ["A", "B", "C"]
 ]
 
@@ -27,44 +39,41 @@ class AnimalTrial(StaticTrial):
     time_estimate = 3
 
     def finalize_definition(self, definition, experiment, participant):
-        definition["text_color"] = random.choice(["red", "green", "blue"])
+        definition["background"] = random.choice(list(BACKGROUNDS))
         return definition
 
     def show_trial(self, experiment, participant):
-        text_color = self.definition["text_color"]
         animal = self.definition["animal"]
-        block = self.block
 
-        header = Markup("<h4 id='trial-position'>Trial {}</h4>").format(
-            self.position + 1
-        )
-
+        header = f"Trial {self.position + 1} · Block {self.block}"
         if self.is_repeat_trial:
-            header += Markup("<h4>Repeat trial {} out of {}</h4>").format(
-                self.repeat_trial_index + 1, self.n_repeat_trials
+            header = (
+                f"Repeat trial {self.repeat_trial_index + 1} of {self.n_repeat_trials}"
             )
-        else:
-            header += Markup("<h4>Block {}</h4>").format(block)
 
         page = ModularPage(
             "animal_trial",
             Markup(
                 """
-                {header}
-                <p id='question' style='color: {text_color}'>How much do you like {animal}?</p>
-                <small class="text-muted">
-                You can also use the keys <kbd>A</kbd>, <kbd>S</kbd>, and <kbd>D</kbd> on your keyboard.
-                </small>
+                <p class="psynet-eyebrow">{header}</p>
+                <div class="psynet-picture" style="--psynet-picture-bg: {background}">
+                    {picture}
+                </div>
+                <p id="question" class="psynet-question">How much do you like {animal}?</p>
+                <p class="psynet-hint">
+                    On a keyboard, press <kbd>A</kbd>, <kbd>S</kbd> or <kbd>D</kbd>.
+                </p>
                 """
-            ).format(header=header, text_color=text_color, animal=animal),
+            ).format(
+                header=header,
+                background=BACKGROUNDS[self.definition["background"]],
+                picture=ANIMALS[animal],
+                animal=animal,
+            ),
             KeyboardPushButtonControl(
                 choices=["Not at all", "A little", "Very much"],
-                labels=[
-                    Markup("Not at all <kbd>A</kbd>"),
-                    Markup("A little <kbd>S</kbd>"),
-                    Markup("Very much <kbd>D</kbd>"),
-                ],
                 keys=["KeyA", "KeyS", "KeyD"],
+                arrange_vertically=False,
                 bot_response="Very much",
             ),
             time_estimate=self.time_estimate,

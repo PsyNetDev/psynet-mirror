@@ -1,7 +1,7 @@
 """Snake for a group, played as a live game.
 
-Each player steers a snake around a shared board with the arrow keys for
-``ROUND_SECONDS``. The game moves every snake one square on each tick, and a
+Each player steers a snake around a shared board, with the arrow keys or by
+swiping, for ``ROUND_SECONDS``. The game moves every snake one square on each tick, and a
 snake that eats food grows longer. A snake that hits a wall or any snake, its
 own body included, crashes and comes back a moment later somewhere else. Each
 piece of food eaten pays a bonus.
@@ -37,9 +37,9 @@ COLORS = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd"]
 GROUP_SIZE = 2
 
 #: The board is this many squares across and down.
-SIZE = 30
+SIZE = 20
 #: Each square is drawn this many pixels across.
-SQUARE = 20
+SQUARE = 40
 ROUND_SECONDS = 60
 #: Every snake starts, and comes back after a crash, this many squares long.
 START_LENGTH = 3
@@ -330,8 +330,8 @@ class Exp(psynet.experiment.Experiment):
             tags.div(
                 tags.p(
                     "You'll steer a snake around a board with other participants "
-                    f"for {ROUND_SECONDS} seconds. Use the arrow keys or W, A, S "
-                    "and D to turn. Your snake grows each time it eats, and if it "
+                    f"for {ROUND_SECONDS} seconds. To turn, use the arrow keys or "
+                    "W, A, S and D, or swipe across the board. Your snake grows each time it eats, and if it "
                     "hits a wall or a snake, it comes back a moment later."
                 ),
                 tags.p(
@@ -364,11 +364,10 @@ class Exp(psynet.experiment.Experiment):
             page=LiveGamePage(
                 "snake_live",
                 tags.div(
-                    tags.h4(id="snake-status"),
-                    tags.p(
-                        "Time left: ",
-                        tags.span(ROUND_SECONDS, id="snake-timer"),
-                        id="snake-time",
+                    tags.div(
+                        tags.h4(id="snake-status"),
+                        tags.p(id="snake-time"),
+                        id="snake-header",
                     ),
                     tags.canvas(
                         id="snake-board",

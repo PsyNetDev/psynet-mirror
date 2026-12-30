@@ -1,11 +1,19 @@
 export function activate({root, psynet}) {
+    const error = root.querySelector(".picnic-error");
+
+    function showError(message) {
+        error.textContent = message;
+        error.scrollIntoView({block: "nearest"});
+    }
+
     function validate() {
+        error.textContent = "";
         const rule = root.querySelector("#rule").value;
         if (rule === "") {
-            alert("Please enter a rule");
+            showError("Please enter a rule");
             return;
         } else if ((rule.split(" ").length - 1) < 3) {
-            alert('Your rule must start with "The rule is:"');
+            showError('Your rule must start with "The rule is:"');
             return;
         }
         const questionsObject = {};
@@ -19,7 +27,7 @@ export function activate({root, psynet}) {
             }
         });
         if (!success) {
-            alert("Please answer all questions");
+            showError("Please answer all questions");
             return;
         }
         psynet.nextPage({

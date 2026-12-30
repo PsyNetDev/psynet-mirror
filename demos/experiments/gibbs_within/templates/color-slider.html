@@ -1,7 +1,0 @@
-<div class="color-box-container">
-    <div class="color-box" id="color-box"></div>
-</div>
-
-{% for color, value in params.template_args.hidden_inputs.items() %}
-    <input type="hidden" value="{{ value }}" id="{{ color }}">
-{% endfor %}

@@ -1,6 +1,16 @@
+/* Most of PsyNet's look follows a few design tokens, listed in the Theming page
+   of the documentation. Redefining them recolors buttons, links, the progress
+   bar and selected options together. */
+:root {
+    --psynet-accent: #1f6b4f;
+    --psynet-accent-rgb: 31, 107, 79;
+    --psynet-accent-hover: #17523c;
+    --psynet-accent-hover-rgb: 23, 82, 60;
+    --psynet-accent-soft: #e3f0ea;
+    --psynet-chrome-bg: #d7e6de;
+}
+
+/* Ordinary rules work too. */
 #next-button {
-    margin: auto;
-    display: flex;
-    background-color: rosybrown;
-    border-color: brown;
+    border-color: #17523c;
 }

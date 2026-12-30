@@ -5,21 +5,6 @@
   margin-bottom: 1rem;
 }
 
-.bargain-clock {
-  flex: 1;
-  height: 0.5rem;
-  border-radius: 0.25rem;
-  background: var(--psynet-surface-sunken);
-  overflow: hidden;
-}
-
-#bargain-time-left {
-  height: 100%;
-  width: 100%;
-  background: var(--psynet-accent);
-  transition: width 0.25s linear;
-}
-
 .bargain-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
@@ -31,9 +16,8 @@
   flex-direction: column;
   gap: 0.6rem;
   padding: 1rem;
-  border-radius: 1rem;
-  background: var(--psynet-surface);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  border-radius: 1.5rem;
+  background: var(--psynet-tile);
 }
 
 .bargain-card h3 {
@@ -41,48 +25,51 @@
   font-size: 1.1rem;
 }
 
+/* Each proposal is laid out on two plates, seen from above. */
+.bargain-coins,
+.bargain-key {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+}
+
 .bargain-coins {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.2rem;
-  min-height: 1.5rem;
+  min-height: 8.5rem;
 }
 
 .bargain-key {
-  display: flex;
-  gap: 1rem;
-  margin: -0.25rem 0 0.75rem;
   color: var(--psynet-text-muted);
+  font-size: 0.9rem;
+  text-align: center;
 }
 
-.bargain-key .bargain-coin {
-  width: 1rem;
-  height: 1rem;
-  margin-right: 0.3rem;
-  vertical-align: middle;
+.bargain-plate {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  justify-content: center;
+  gap: 0.15rem;
+  width: min(100%, 9rem);
+  aspect-ratio: 1;
+  margin: 0 auto;
+  padding: 1.1rem 0.9rem;
+  border-radius: 50%;
+  background: radial-gradient(circle, #ffffff 58%, #e6e8ee 60%, #f7f8fb 64%);
+  box-shadow: 0 6px 14px rgba(20, 30, 60, 0.16);
 }
 
 .bargain-coin {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.5rem;
-  height: 1.5rem;
+  width: 1.35rem;
+  height: 1.35rem;
   flex: none;
   border-radius: 50%;
-  font-size: 0.8rem;
-  font-weight: 700;
-  color: rgba(0, 0, 0, 0.55);
-  box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.2);
-  transition: background 0.2s;
+  background: radial-gradient(circle, #f0b429 45%, #fccf47 48%);
+  box-shadow: 0 2px 0 #d9930d;
 }
 
-.bargain-coin-you {
-  background: radial-gradient(circle at 35% 30%, #ffe39a, #f2b632);
-}
-
-.bargain-coin-partner {
-  background: radial-gradient(circle at 35% 30%, #d9c8f5, #8e5bd8);
+.bargain-plate-partner .bargain-coin {
+  background: radial-gradient(circle, #8e5bd8 45%, #ab82e6 48%);
+  box-shadow: 0 2px 0 #6f3fb5;
 }
 
 .bargain-note {
@@ -96,14 +83,21 @@
 
 @keyframes bargain-flash {
   from { box-shadow: 0 0 0 4px var(--psynet-accent); }
-  to { box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12); }
+  to { box-shadow: 0 0 0 4px transparent; }
+}
+
+/* The buttons of the two proposals are level. */
+.bargain-card > .btn {
+  margin-top: auto;
+}
+
+/* The deal takes the place of the header, so the page stays as high. */
+.bargain-header:has(+ .bargain-deal:not([hidden])) {
+  display: none;
 }
 
 .bargain-deal {
-  margin-top: 1rem;
-  padding: 1rem;
-  border-radius: 1rem;
-  background: var(--psynet-surface-sunken);
+  margin-bottom: 1rem;
   font-size: 1.2rem;
   font-weight: 600;
   text-align: center;
@@ -121,15 +115,6 @@
     flex-wrap: wrap;
     gap: 0.25rem;
     margin-bottom: 0.5rem;
-  }
-
-  .bargain-clock {
-    flex-basis: 100%;
-  }
-
-  .bargain-key {
-    margin: 0 0 0.5rem;
-    font-size: 0.9rem;
   }
 
   .bargain-cards {
@@ -164,27 +149,44 @@
 
   .bargain-card > .btn {
     grid-column: 2;
+    margin: 0;
     padding: 0.25rem 1rem;
   }
 
   .bargain-card > label,
   #bargain-propose {
-    grid-row: 3;
+    grid-row: 4;
+  }
+
+  .bargain-card input.slider-range[type="range"] {
+    margin-block: 0;
+  }
+
+  .bargain-coins {
+    min-height: 6.75rem;
+  }
+
+  .bargain-plate {
+    width: 6.75rem;
+    padding: 0.7rem 0.4rem;
   }
 
   .bargain-coin {
-    width: 1.25rem;
-    height: 1.25rem;
-    font-size: 0.7rem;
+    width: 1.1rem;
+    height: 1.1rem;
   }
 
   .bargain-deal {
-    margin-top: 0.5rem;
-    padding: 0.5rem;
-    font-size: 1rem;
+    margin-bottom: 0.75rem;
+    font-size: 1.05rem;
   }
 
   .bargain-rejection {
     margin-bottom: 0;
   }
+}
+
+/* On a card, the slider's track needs more contrast. */
+.bargain-card .slider-range {
+  --psynet-tile: var(--psynet-border-strong);
 }

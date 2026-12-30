@@ -172,6 +172,45 @@ for the whole experiment:
 Prose remains bounded by ``--psynet-measure``, so widening the surface does not
 lengthen lines of text.
 
+.. _full-window-scenes:
+
+Full-window scenes
+------------------
+
+A game or a 3D scene can fill the window. Two sets of classes lay the page
+out, on phones too, and draw the timeline's progress on top of the scene.
+
+With ``psynet-stage`` the scene is the whole page, and short texts lie on it
+as pills. This is the page of ``demos/experiments/stag_hunt_live``:
+
+.. code-block:: python
+
+    tags.div(
+        tags.canvas(id="hunt-meadow", cls="psynet-stage-scene"),
+        tags.div(
+            tags.h4(id="hunt-status", cls="psynet-stage-pill"),
+            tags.p(id="hunt-time", cls="psynet-stage-pill"),
+            cls="psynet-stage-top",
+        ),
+        tags.ul(id="hunt-scores", cls="psynet-stage-bottom"),
+        cls="psynet-stage",
+    )
+
+With ``psynet-backdrop`` on the canvas, the scene lies behind the page, and
+the question and its controls become a card at the bottom.
+``demos/experiments/gibbs_within`` uses it.
+
+Both demos draw with `three.js <https://threejs.org>`_, which PsyNet includes.
+A page's JavaScript module can import it, with helpers for the camera,
+sunlight, land, trees and figures:
+
+.. code-block:: javascript
+
+    import {THREE, View, addSunlight} from "/static/packages/psynet/scripts/scene-3d.js";
+
+The library is about 720 KB. The module's ``calm`` is true for participants who
+prefer reduced motion; the demos then leave out decorative movement.
+
 Color and stimuli
 -----------------
 

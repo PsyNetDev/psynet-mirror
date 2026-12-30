@@ -1,6 +1,6 @@
 # README
 
-Video GSP: participants choose among short clips of alternating colored squares
+Video GSP: participants choose among short clips of colored rings that alternate
 (including timing parameters) to match targets such as "positive" or
 "energetic." Follow this pattern when your Gibbs space is defined by synthesized
 video rather than stills or audio.

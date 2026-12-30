@@ -15,10 +15,10 @@ logger = get_logger()
 GRANULARITY_SLIDER = 9  # set the number of audio files per slider
 
 
-def print_dict(x, **kwargs):
-    return Markup("<pre style='overflow: scroll; max-height: 200px'>{}</pre>").format(
-        json.dumps(x, indent=4)
-    )
+def show_settings(settings):
+    return Markup(
+        "<details class='psynet-details'><summary>Settings</summary><pre>{}</pre></details>"
+    ).format(json.dumps(settings, indent=4))
 
 
 def new_example(
@@ -38,17 +38,16 @@ def new_example(
     prompt = Markup(
         """
         {description}
+        <dl class="slider-demo-values">
+            <div><dt>Slider position</dt><dd id="slider-raw-value">–</dd></div>
+            <div><dt>Answer</dt><dd id="slider-output-value">–</dd></div>
+            <div><dt>Phase</dt><dd id="phase">–</dd></div>
+            <div><dt>Random wrap</dt><dd id="random-wrap">–</dd></div>
+            <div><dt>Closest audio</dt><dd id="slider-audio">–</dd></div>
+        </dl>
         {settings}
-        <p>
-            Raw slider value is <strong id="slider-raw-value">NA</strong> <br>
-            Output slider value is <strong id="slider-output-value">NA</strong>
-            (phase = <strong id="phase">NA</strong>, random wrap = <strong id="random-wrap">NA</strong>)
-        </p>
-        <p>
-            Closest audio: <strong id="slider-audio">NA</strong>
-        </p>
         """
-    ).format(description=description, settings=print_dict(kwargs))
+    ).format(description=description, settings=show_settings(kwargs))
     time_estimate = kwargs.pop("time_estimate")
 
     return join(
@@ -59,6 +58,7 @@ def new_example(
             media=media,
             time_estimate=time_estimate,
             js_page_modules=["/static/slider-debug.js"],
+            css_links=["/static/slider-debug.css"],
         ),
         DebugResponsePage(),
     )
@@ -75,10 +75,8 @@ class CustomExp(psynet.experiment.Experiment):
             Markup(
                 """
                 <h3>Rhythm Slider</h3>
-                Normal slider without wrapping. There is a 2-interval rhythm
-                located at each integer position. The dimension manipulated is the ratio
-                of the rhythm (from 0.1 to 0.9). The user must wait 2 seconds and
-                interact 3 times with the slider before they are allowed to submit their response.
+                The slider changes the ratio between the two intervals of a rhythm, from
+                0.1 to 0.9. Next becomes available after two seconds and three changes.
                 """
             ),
             sound_locations=dict(zip(ids, [i for i in ratios])),

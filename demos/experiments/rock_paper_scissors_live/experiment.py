@@ -40,6 +40,7 @@ from psynet.trial.main import Trial
 
 Action = Literal["rock", "paper", "scissors"]
 ACTIONS = list(get_args(Action))
+ICONS = {"rock": "✊", "paper": "✋", "scissors": "✌️"}
 BEATS = {"rock": "scissors", "paper": "rock", "scissors": "paper"}
 # Each of the pair's games: how many throws it has, and what a throw won pays,
 # in dollars.
@@ -228,9 +229,10 @@ def rock_paper_scissors_page(game):
             tags.div(
                 [
                     tags.button(
+                        tags.span(ICONS[action], cls="rps-icon", aria_hidden="true"),
                         action.capitalize(),
                         type="button",
-                        cls="btn btn-primary btn-lg rps-action",
+                        cls="btn rps-action",
                         data_action=action,
                         disabled=True,
                     )
@@ -239,6 +241,14 @@ def rock_paper_scissors_page(game):
                 id="rps-actions",
             ),
             tags.p(id="rps-rejection"),
+            # The latest throw: the player's hand and their partner's.
+            tags.div(
+                tags.span(cls="rps-hand"),
+                tags.span(cls="rps-hand rps-hand--partner"),
+                id="rps-latest",
+                aria_hidden="true",
+            ),
+            tags.p(id="rps-latest-text", aria_hidden="true"),
             tags.p(id="rps-score"),
             tags.ol(id="rps-results"),
             id="rps-game",

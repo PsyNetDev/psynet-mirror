@@ -5,6 +5,7 @@ const {
   assertNoBackendError,
   checkLayoutAndScreenshot,
   clickNextAndWait,
+  disableWebGL,
   startExperiment,
   startParticipantsTogether,
   stopExperiment,
@@ -39,6 +40,7 @@ test("newcomers sail onto the lake while the founder fishes, and fish on after i
   // The lake ticks, so it runs on gunicorn, as a deployed experiment does.
   const experiment = startExperiment(path.resolve("demos/experiments/microsociety_live"), { legacy: true });
   const contexts = await Promise.all([0, 1, 2].map(() => browser.newContext()));
+  await Promise.all(contexts.map(disableWebGL));
   try {
     const url = await experiment.urlPromise;
     // The first participant founds the society and opens the lake alone,

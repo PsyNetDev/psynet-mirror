@@ -6,6 +6,9 @@ few seconds each boat catches a noisy number of fish around its spot's
 hidden average, and everyone sees who caught what, where, so members can
 learn where to fish from each other as they play.
 
+`static/lake.js` draws the lake in 3D with PsyNet's `scene-3d.js` and three.js.
+A browser that can't draw 3D shows the same spots and boats on plain water.
+
 It is the live counterpart of `microsociety`, played as one continuous game.
 The first participant founds the society and opens its lake at once, alone,
 so nobody waits for anyone. Newcomers sail onto the lake while the others

@@ -1,5 +1,7 @@
 import random
 
+from markupsafe import Markup
+
 import psynet.experiment
 from psynet.consent import MainConsent
 from psynet.modular_page import Prompt, PushButtonControl
@@ -14,6 +16,27 @@ MAX_AGE = 100
 OCCUPATIONS = ["doctor", "babysitter", "teacher"]
 SAMPLE_RANGE = 5
 
+# The same outline for both people, so that only their ages differ.
+PERSON = Markup(
+    '<svg viewBox="0 0 64 64" aria-hidden="true">'
+    '<circle cx="32" cy="22" r="12"/><path d="M8 60a24 24 0 0 1 48 0z"/></svg>'
+)
+CSS = """
+.push-button-container { flex-wrap: nowrap; }
+.push-button-container .push-button {
+    flex: 1 1 0; min-width: 0; max-width: 15rem; padding: 1.75rem 1rem;
+    border-radius: 28px;
+}
+.push-button svg { width: 5rem; margin-bottom: 1rem; fill: #8fa3bd; }
+.person-age { display: block; font-size: 2.5rem; font-weight: 600; line-height: 1.1; }
+"""
+
+
+def person(age):
+    return Markup('{}<span class="person-age">{}</span><span>years old</span>').format(
+        PERSON, age
+    )
+
 
 class CustomTrial(MCMCPTrial):
     time_estimate = 5
@@ -22,17 +45,15 @@ class CustomTrial(MCMCPTrial):
         occupation = self.context["occupation"]
         age_1 = self.first_stimulus["age"]
         age_2 = self.second_stimulus["age"]
-        prompt = (
-            f"Person A is {age_1} years old. "
-            f"Person B is {age_2} years old. "
-            f"Which one is the {occupation}?"
-        )
         return ModularPage(
             "mcmcp_trial",
-            Prompt(prompt),
+            Prompt(f"Which one is the {occupation}?"),
             control=PushButtonControl(
-                ["0", "1"], labels=["Person A", "Person B"], arrange_vertically=False
+                ["0", "1"],
+                labels=[person(age_1), person(age_2)],
+                arrange_vertically=False,
             ),
+            css=[CSS],
             time_estimate=self.time_estimate,
         )
 

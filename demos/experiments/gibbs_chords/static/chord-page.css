@@ -1,0 +1,14 @@
+/* A chord's name, which chord-page.js places on the landscape. */
+.chord-name {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  padding: 0.1rem 0.6rem;
+  border-radius: 1rem;
+  background-color: rgb(255 255 255 / 88%);
+  color: #1b1b1d;
+  font-size: 0.85rem;
+  font-weight: 600;
+  white-space: nowrap;
+}

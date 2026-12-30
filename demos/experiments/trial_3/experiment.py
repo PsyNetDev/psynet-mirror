@@ -24,9 +24,11 @@ class RateTrial(Trial):
             AudioPrompt(
                 self.assets["audio"],
                 text="How happy is the following word?",
+                show_playing=True,
             ),
             PushButtonControl(
                 ["Not at all", "A little", "Very much"],
+                arrange_vertically=False,
             ),
         )
 

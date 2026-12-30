@@ -8,19 +8,25 @@ from psynet.page import DebugResponsePage
 from psynet.timeline import Timeline, join
 
 
-def print_dict(x):
-    return Markup("<pre>{}</pre>").format(json.dumps(x, indent=4))
+def show_settings(settings):
+    return Markup(
+        "<details class='psynet-details'><summary>Settings</summary><pre>{}</pre></details>"
+    ).format(json.dumps(settings, indent=4))
 
 
-def make_example(args):
+def make_example(title, args):
     prompt = Markup(
         """
-        Raw slider value is <strong id="slider-raw-value">NA</strong> <br>
-        Output slider value is <strong id="slider-output-value">NA</strong>
-        (phase = <strong id="phase">NA</strong>, random wrap = <strong id="random-wrap">NA</strong>)
+        <h3>{title}</h3>
+        <dl class="slider-demo-values">
+            <div><dt>Slider position</dt><dd id="slider-raw-value">–</dd></div>
+            <div><dt>Answer</dt><dd id="slider-output-value">–</dd></div>
+            <div><dt>Phase</dt><dd id="phase">–</dd></div>
+            <div><dt>Random wrap</dt><dd id="random-wrap">–</dd></div>
+        </dl>
         {settings}
         """
-    ).format(settings=print_dict(args))
+    ).format(title=title, settings=show_settings(args))
 
     return join(
         ModularPage(
@@ -29,6 +35,7 @@ def make_example(args):
             control=SliderControl(**args),
             time_estimate=5,
             js_page_modules=["/static/slider-debug.js"],
+            css_links=["/static/slider-debug.css"],
         ),
         DebugResponsePage(),
     )
@@ -101,10 +108,10 @@ example_6 = {
 class CustomExp(psynet.experiment.Experiment):
     label = "Slider demo"
     timeline = Timeline(
-        make_example(example_1),
-        make_example(example_2),
-        make_example(example_3),
-        make_example(example_4),
-        make_example(example_5),
-        make_example(example_6),
+        make_example("A slider from 10 to 20 with 11 steps", example_1),
+        make_example("The same slider, wrapped at a random point", example_2),
+        make_example("A circular slider", example_3),
+        make_example("A circular slider, wrapped at a random point", example_4),
+        make_example("A finer circular slider, wrapped at a random point", example_5),
+        make_example("A slider that snaps to chosen values", example_6),
     )

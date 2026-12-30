@@ -3,20 +3,34 @@ import os
 from psynet.media import make_batch_file
 
 
-def fill_svg(vector, width=250, height=250):
-    r, g, b = vector
-    svg = (
-        f'<?xml version="1.0" encoding="ASCII" standalone="yes"?>'
-        f'<svg xmlns="http://www.w3.org/2000/svg" id = "inlineSVG" width="{width}" height="{height}">'
-        f'<rect x="0" y="0" width="{width / 3}" height="{height / 3}" style="fill:rgb({r},{g},{b});" ></rect>'
-        f'<rect x="{width / 2}" y="0" width="{width / 3}" height="{height / 3}" style="fill:rgb({r},{g},{b});" ></rect>'
-        f'<rect x="0" y="{width / 2}" width="{width / 3}" height="{height / 3}" style="fill:rgb({r},{g},{b});" ></rect>'
-        f'<rect x="{width / 2}" y="{width / 2}" width="{width / 3}" height="{height / 3}" style="fill:rgb({r},{g},{b});" ></rect>'
-        f"</rect>"
-        f"Sorry, your browser does not support inline SVG."
-        f"</svg>"
+def draw_pattern(hue, roundness, angle):
+    """
+    Draw a pattern of tiles.
+
+    Parameters
+    ----------
+
+    hue : float
+        The color of the tiles, in degrees around the color circle.
+
+    roundness : float
+        From 0, for squares, to 1, for circles.
+
+    angle : float
+        How far each tile is turned, in degrees.
+    """
+    tiles = "".join(
+        f'<rect x="-27" y="-27" width="54" height="54" rx="{27 * roundness:.1f}" '
+        f'transform="translate({40 + 80 * x} {40 + 80 * y}) '
+        f'rotate({angle * (1 if (x + y) % 2 else -1):.1f})" '
+        f'fill="hsl({hue + 40 * ((x + 2 * y) % 3):.0f}, 68%, 56%)"/>'
+        for x in range(4)
+        for y in range(4)
     )
-    return svg
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" width="100%">'
+        f'<rect width="320" height="320" fill="hsl({hue:.0f}, 45%, 93%)"/>{tiles}</svg>'
+    )
 
 
 def synth_batch(vector, output_path, chain_definition):
@@ -32,7 +46,7 @@ def synth_batch(vector, output_path, chain_definition):
 
         ::
 
-            [ [0, 0, 10], [0, 0, 50], [0, 0, 90] ]
+            [ [200, 0.5, 0], [200, 0.5, 20], [200, 0.5, 40] ]
 
     output_path : str
         The output path for the generated file.
@@ -55,7 +69,7 @@ def synth_batch(vector, output_path, chain_definition):
 
     for index in range(n_stimuli):
         updated_vector = vector[index]
-        svg = fill_svg(updated_vector)
+        svg = draw_pattern(*updated_vector)
 
         with open(f"{paths[index]}", "w") as file:
             file.write(f"{svg}")

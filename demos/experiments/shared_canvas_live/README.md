@@ -1,8 +1,9 @@
 # README
 
-In this live game, a group of players moves around a shared canvas with the
-arrow keys for 30 seconds, collecting coins. Players speed up while a key is
-held and slow down once it's released. More coins appear while the game runs,
+In this live game, a group of players moves around a shared island for 30 seconds,
+collecting coins. They steer with the arrow keys, or by holding a mouse button
+or finger where they want to go. Players speed up while they steer and slow
+down once they let go. More coins appear while the game runs,
 and each coin collected pays a reward.
 
 The server keeps every player's position. Each page sends which keys were held
@@ -56,12 +57,15 @@ object, and it changes five things:
   and collects any coin the player passes during each step.
 - For the page's prediction to match the game exactly, the page has to take
   the same steps, in the same order, with the same numbers. So
-  `static/shared-canvas.js` repeats `advance` line for line, and reads the
+  `static/moves.js` repeats `advance` line for line, and reads the
   rules from `RULES`, which `experiment.py` passes to the page, instead of
   keeping its own copy. A test in PsyNet's own test suite checks that the two
   agree.
 - Bots allow for coasting too. A bot aims short of where it's heading by the
   distance it would coast, so it slows down as it gets there.
+
+The game itself is flat: a position is two numbers. `static/island.js` only
+draws it in 3D, with PsyNet's `scene-3d.js` and three.js.
 
 ## What's saved
 

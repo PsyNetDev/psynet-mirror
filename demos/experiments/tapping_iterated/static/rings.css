@@ -1,0 +1,26 @@
+#rings svg {
+  display: block;
+  width: min(100%, 21rem);
+  margin: 1.25rem auto;
+  overflow: visible;
+}
+
+.ring-drift {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-dasharray: 3 5;
+  opacity: 0.35;
+}
+
+#ring-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6rem;
+}
+
+#ring-buttons .btn {
+  background-color: var(--psynet-tile);
+  color: var(--psynet-text);
+}

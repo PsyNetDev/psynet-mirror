@@ -4,4 +4,4 @@
 
 from custom_synth import synth_stimulus
 
-synth_stimulus([0, 0, 112], "test.svg", {})
+synth_stimulus([200, 0.5, 1.2], "test.svg", {})

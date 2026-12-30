@@ -11,7 +11,7 @@ export async function activate({root, config, psynet}) {
             const count = room.count || 0;
             const full = maxOccupancy != null && count >= maxOccupancy;
             const button = document.createElement("button");
-            button.className = "btn btn-primary m-2" + (full ? " disabled" : "");
+            button.className = "btn btn-outline-primary" + (full ? " disabled" : "");
             button.disabled = full;
             button.dataset.roomIndex = String(index);
             const countLabel = maxOccupancy

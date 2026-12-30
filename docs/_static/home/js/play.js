@@ -23,5 +23,5 @@ const WORDS = [['plonder', 0], ['lantern', 1], ['glimp', 0], ['thistle', 1], ['b
 const showWord = () => { const cv = document.createElement('canvas'), k = 2; cv.width = 640 * k / 2; cv.height = 150 * k / 2; const g = cv.getContext('2d'); g.font = '600 74px Inter,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff'; g.fillText(WORDS[wn % WORDS.length][0], cv.width / 2, cv.height / 2); cv.setAttribute('role', 'img'); cv.setAttribute('aria-label', 'A word drawn as an image'); $('word').replaceChildren(cv); };
 (document.fonts?.ready || Promise.resolve()).then(showWord); [...$('wordkeys').children].forEach((b, i) => { b.onclick = () => { const ok = WORDS[wn % WORDS.length][1] === 1 - i; right += ok; wn++; $('wordmsg').textContent = `${ok ? 'Right' : 'Not quite'}. ${right} of ${wn} so far.`; showWord(); }; });
 
-
+const reel = $('reel'), go = d => reel.scrollBy({left: d * (reel.firstElementChild.clientWidth + 20), behavior: calm ? 'auto' : 'smooth'}); $('prev').onclick = () => go(-1); $('next').onclick = () => go(1);
 }

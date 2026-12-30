@@ -1,0 +1,1 @@
+Added the CSS classes `psynet-stage` and `psynet-backdrop`, for pages whose scene fills the window, and `/static/packages/psynet/scripts/scene-3d.js`, which draws 3D scenes with a bundled copy of three.js.

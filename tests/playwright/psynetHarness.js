@@ -1775,6 +1775,18 @@ async function waitForTrialEvents(
 // initial gateway and the experiment's first page at the same time, as
 // participants who are grouped on arrival need. ``label`` goes into each
 // participant's ids. Returns the participants' pages, in the contexts' order.
+// Makes a context's pages behave as in a browser without WebGL, where a 3D
+// scene isn't drawn but the page works as usual. CI machines have no graphics
+// card, so drawing several scenes there leaves a live game too few frames.
+async function disableWebGL(context) {
+  await context.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+      return /webgl/.test(type) ? null : getContext.call(this, type, ...rest);
+    };
+  });
+}
+
 async function startParticipantsTogether(contexts, recruitmentUrl, label) {
   const participants = [];
   for (const [index, context] of contexts.entries()) {
@@ -1950,6 +1962,7 @@ module.exports = {
   clickFinish,
   clickNextAndWait,
   completeInitialGateway,
+  disableWebGL,
   captureTrialEventBaseline,
   assertExpectedTimelinePathActive,
   assertInplaceTimelinePathActive,

@@ -1,3 +1,7 @@
+import { Island } from "/static/island.js";
+import { advance } from "/static/moves.js";
+import { clamp } from "/static/packages/psynet/scripts/scene-3d.js";
+
 // The page sends a move about 30 times a second while its player is moving.
 const SECONDS_PER_MOVE = 1 / 30;
 
@@ -12,65 +16,8 @@ const KEYS = {
   s: [0, 1],
 };
 
-function clamp(value, low, high) {
-  return Math.min(high, Math.max(low, value));
-}
-
-function passesNear(rules, x1, y1, x2, y2, coin) {
-  let sx = x2 - x1;
-  let sy = y2 - y1;
-  let length = sx * sx + sy * sy;
-  let along = length === 0 ? 0 : ((coin.x - x1) * sx + (coin.y - y1) * sy) / length;
-  along = clamp(along, 0, 1);
-  let px = x1 + along * sx - coin.x;
-  let py = y1 + along * sy - coin.y;
-  return px * px + py * py <= rules.reach * rules.reach;
-}
-
 function isMoving(player) {
   return player.vx !== 0 || player.vy !== 0;
-}
-
-// Does to a view what experiment.py's advance does to the state, in the same
-// order, so the prediction lands where the game does. rules is experiment.py's
-// RULES.
-export function advance(rules, view, you, dx, dy, seconds) {
-  let player = view.players[you];
-  let low = rules.player_radius;
-  let high = rules.size - rules.player_radius;
-  let scale = dx !== 0 && dy !== 0 ? rules.diagonal : 1;
-  let ax = rules.acceleration * dx * scale;
-  let ay = rules.acceleration * dy * scale;
-  let elapsed = 0;
-  while (elapsed < seconds) {
-    let dt = Math.min(rules.step, seconds - elapsed);
-    elapsed += dt;
-    let x = player.x;
-    let y = player.y;
-    player.vx += (ax - rules.drag * player.vx) * dt;
-    player.vy += (ay - rules.drag * player.vy) * dt;
-    player.x += player.vx * dt;
-    player.y += player.vy * dt;
-    if (!(low <= player.x && player.x <= high)) {
-      player.x = clamp(player.x, low, high);
-      player.vx = 0;
-    }
-    if (!(low <= player.y && player.y <= high)) {
-      player.y = clamp(player.y, low, high);
-      player.vy = 0;
-    }
-    let speedSquared = player.vx * player.vx + player.vy * player.vy;
-    if (dx === 0 && dy === 0 && speedSquared < rules.stop_speed * rules.stop_speed) {
-      player.vx = player.vy = 0;
-    }
-    view.coins = view.coins.filter((coin) => {
-      if (passesNear(rules, x, y, player.x, player.y, coin)) {
-        player.coins += 1;
-        return false;
-      }
-      return true;
-    });
-  }
 }
 
 // Places each player between two tick views.
@@ -86,45 +33,6 @@ function interpolate(a, b, fraction) {
   return { ...b, players: players };
 }
 
-function drawCircle(context, x, y, radius, fill, stroke, lineWidth) {
-  context.beginPath();
-  context.arc(x, y, radius, 0, Math.PI * 2);
-  context.fillStyle = fill;
-  context.fill();
-  context.lineWidth = lineWidth;
-  context.strokeStyle = stroke;
-  context.stroke();
-}
-
-// Draws the coins and the player's own piece from mine, the player's
-// predicted view, and the other players from others, the interpolated view,
-// which is a little behind it.
-function draw(context, rules, you, mine, others) {
-  context.fillStyle = "#f8fbff";
-  context.fillRect(0, 0, rules.size, rules.size);
-  context.strokeStyle = "#d8e2ef";
-  context.lineWidth = 1;
-  for (let line = 80; line < rules.size; line += 80) {
-    context.beginPath();
-    context.moveTo(line, 0);
-    context.lineTo(line, rules.size);
-    context.moveTo(0, line);
-    context.lineTo(rules.size, line);
-    context.stroke();
-  }
-  for (let coin of mine.coins) {
-    drawCircle(context, coin.x, coin.y, rules.coin_radius, "#f4c430", "#a27400", 2);
-  }
-  others.players.forEach((player, number) => {
-    if (number !== you) {
-      let color = rules.colors[number];
-      drawCircle(context, player.x, player.y, rules.player_radius, color, "#ffffff", 2);
-    }
-  });
-  let me = mine.players[you];
-  drawCircle(context, me.x, me.y, rules.player_radius, rules.colors[you], "#111827", 4);
-}
-
 export function activate({ root, config, psynet }) {
   let status = root.querySelector("#canvas-status");
   let live = psynet.liveGame;
@@ -134,8 +42,10 @@ export function activate({ root, config, psynet }) {
     return;
   }
   let rules = config.canvas_rules;
-  let context = root.querySelector("#canvas").getContext("2d");
-  let timer = root.querySelector("#canvas-timer");
+  let canvas = root.querySelector("#canvas");
+  let island = new Island(canvas, rules);
+  // Where a finger or the mouse is held, in the game's pixels.
+  let target = null;
   let scores = root.querySelector("#canvas-scores");
   let shownScores = null;
   let held = new Set();
@@ -145,7 +55,6 @@ export function activate({ root, config, psynet }) {
   // The view the page last drew.
   let shown = null;
   let lastFrame = null;
-  let running = true;
 
   live.predict((view, type, message) => {
     if (type === "move") {
@@ -171,7 +80,30 @@ export function activate({ root, config, psynet }) {
   });
   psynet.addPageEventListener(window, "blur", () => held.clear());
 
+  function aim(event) {
+    let box = canvas.getBoundingClientRect();
+    target = island.positionAt(event.clientX - box.left, event.clientY - box.top) ?? target;
+  }
+  psynet.addPageEventListener(canvas, "pointerdown", (event) => {
+    canvas.setPointerCapture(event.pointerId);
+    aim(event);
+  });
+  psynet.addPageEventListener(canvas, "pointermove", (event) => target && aim(event));
+  psynet.addPageEventListener(canvas, "pointerup", () => (target = null));
+  psynet.addPageEventListener(canvas, "pointercancel", () => (target = null));
+
+  // The player heads for the finger, in one of the eight directions of the keys.
+  function targetDirection() {
+    let me = shown.players[live.player];
+    return [target[0] - me.x, target[1] - me.y].map((distance) =>
+      Math.abs(distance) > rules.player_radius ? Math.sign(distance) : 0
+    );
+  }
+
   function heldDirection() {
+    if (target !== null && shown !== null) {
+      return targetDirection();
+    }
     let dx = 0;
     let dy = 0;
     for (let key of held) {
@@ -232,9 +164,10 @@ export function activate({ root, config, psynet }) {
     scores.replaceChildren(
       ...view.players.map((player, number) => {
         let item = document.createElement("li");
+        item.className = "psynet-stage-pill";
         let swatch = document.createElement("span");
         swatch.className = "canvas-swatch";
-        swatch.style.background = rules.colors[number];
+        swatch.style.background = island.colors[number];
         // "You", or the player's pseudonym, as the group's other pages show them.
         let name = live.players[number]?.label ?? `Player ${number + 1}`;
         item.append(swatch, `${name}: ${player.coins}`);
@@ -253,30 +186,27 @@ export function activate({ root, config, psynet }) {
 
   live.showStatus(status, () => "Collect the coins!");
 
-  live.onTimeLeft((left) => setText(timer, String(Math.ceil(left))));
+  live.showTimeLeft(root.querySelector("#canvas-time"));
 
-  function frame(now) {
-    if (!running) {
-      return;
-    }
+  function frame(_, now) {
     let elapsed = lastFrame === null ? 0 : (now - lastFrame) / 1000;
     lastFrame = now;
     move(elapsed);
     shown = shownView();
     // The view is null before the first view.
     if (shown !== null) {
-      draw(context, rules, live.player, shown, live.interpolatedView() || shown);
+      // The player's own figure is where the page predicts it, and the others
+      // where the server had them a moment ago.
+      let others = live.interpolatedView() || shown;
+      let players = others.players.map((player, number) =>
+        number === live.player ? shown.players[number] : player
+      );
+      island.useColors(live.players, players.length);
+      island.show(players, live.player, shown.coins, elapsed);
       showScores(shown);
     }
-    if (live.ended) {
-      running = false;
-    } else {
-      requestAnimationFrame(frame);
-    }
   }
-  requestAnimationFrame(frame);
+  island.view.start(frame);
 
-  return () => {
-    running = false;
-  };
+  return () => island.view.stop();
 }

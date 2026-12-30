@@ -19,6 +19,28 @@ TIMINGS = {"blank_ms": 400, "fixation_ms": 500, "deadline_ms": 1500}
 ANSWERS = ("left", "right", "timeout")
 ARROWS = {"left": "←", "right": "→"}
 
+CSS = """
+.flanker-stimulus {
+    height: 9rem; display: flex; align-items: center; justify-content: center;
+    gap: clamp(0.4rem, 2vw, 1rem); color: #1f6feb;
+}
+.flanker-stimulus svg { width: clamp(3rem, 15vw, 5.5rem); fill: currentColor; }
+.flanker-stimulus .left { transform: scaleX(-1); }
+.flanker-fixation {
+    width: 2.5rem; height: 2.5rem;
+    background: linear-gradient(var(--psynet-text) 0 0) center / 100% 5px no-repeat,
+        linear-gradient(var(--psynet-text) 0 0) center / 5px 100% no-repeat;
+}
+.flanker-keys { display: flex; justify-content: center; gap: 1rem; margin-top: 3rem; }
+.flanker-keys .btn {
+    flex: 1 1 0; max-width: 13rem; padding: 1.1rem; border: 0; border-radius: 24px;
+    background: var(--psynet-tile); color: var(--psynet-text);
+    font-size: 1.75rem; line-height: 1.2;
+}
+.flanker-keys .btn:active { background: var(--psynet-tile-hover); }
+.flanker-keys kbd { display: table; margin: 0.4rem auto 0; font-size: 0.9rem; }
+"""
+
 
 def get_nodes():
     """One node per trial: each target direction, congruent and incongruent."""
@@ -49,15 +71,16 @@ class FlankerTrial(StaticTrial):
                 tags.div(
                     *[
                         tags.button(
-                            f"{ARROWS[side]} {key}",
+                            ARROWS[side],
+                            tags.kbd(key),
                             type="button",
-                            cls="btn btn-outline-secondary btn-lg",
+                            cls="btn",
                             data_response=side,
                             aria_label=side,
                         )
                         for side, key in (("left", "F"), ("right", "J"))
                     ],
-                    cls="d-flex justify-content-center gap-5 mt-4",
+                    cls="flanker-keys",
                 ),
                 cls="text-center",
             ),
@@ -68,11 +91,7 @@ class FlankerTrial(StaticTrial):
             },
             page_config={"flanker": {"timings": TIMINGS}},
             module="/static/flanker.js",
-            css=[
-                ".flanker-stimulus { height: 6rem; display: flex; "
-                "align-items: center; justify-content: center; "
-                "font: 3.5rem monospace; letter-spacing: 0.2em; }"
-            ],
+            css=[CSS],
             validate=validate_answer,
             bot_response=bot_response,
             time_estimate=self.time_estimate,

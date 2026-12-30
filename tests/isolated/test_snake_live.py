@@ -11,7 +11,7 @@ from psynet.live_game.testing import LocalGame
 from psynet.pytest_psynet import path_to_demo_experiment
 
 # Food that no snake in these games reaches.
-FAR_FOOD = [[0, 29], [1, 29]]
+FAR_FOOD = [[0, 19], [1, 19]]
 
 
 def _turn(game, direction):
@@ -50,24 +50,24 @@ class TestSnakeLive:
         game, state = game_with(
             [
                 ([[5, 5], [4, 5], [3, 5]], "right"),
-                ([[5, 20], [4, 20], [3, 20]], "right"),
+                ([[5, 17], [4, 17], [3, 17]], "right"),
             ],
-            food=[[6, 5], [29, 29]],
+            food=[[6, 5], [19, 19]],
         )
         game.tick(1)
         eater, other = state["snakes"][0], state["snakes"][1]
         assert eater["body"] == [[6, 5], [5, 5], [4, 5], [3, 5]]
         assert eater["food"] == 1
-        assert other["body"] == [[6, 20], [5, 20], [4, 20]]
+        assert other["body"] == [[6, 17], [5, 17], [4, 17]]
         assert other["food"] == 0
 
     def test_two_quick_turns_make_a_u_turn_but_a_snake_cant_reverse(self, game_with):
         game, state = game_with(
             [
                 ([[10, 10], [9, 10], [8, 10]], "right"),
-                ([[5, 20], [4, 20], [3, 20]], "right"),
+                ([[5, 17], [4, 17], [3, 17]], "right"),
             ],
-            food=[[29, 29], [29, 28]],
+            food=[[19, 19], [19, 18]],
         )
         assert [_turn(game, d) for d in ["left", "up", "left", "down"]] == [
             "A snake can't turn back on itself.",
@@ -84,8 +84,8 @@ class TestSnakeLive:
     def test_a_snake_that_hits_a_wall_comes_back_two_seconds_later(self, game_with):
         game, state = game_with(
             [
-                ([[29, 5], [28, 5], [27, 5]], "right"),
-                ([[5, 20], [4, 20], [3, 20]], "right"),
+                ([[19, 5], [18, 5], [17, 5]], "right"),
+                ([[5, 17], [4, 17], [3, 17]], "right"),
             ],
             food=FAR_FOOD,
         )
@@ -108,7 +108,7 @@ class TestSnakeLive:
             # The tail ahead moves on in the same tick.
             (FAR_FOOD, [[11, 10], [10, 10], [9, 10]], 0),
             # A snake that eats keeps its tail.
-            ([[14, 10], [1, 29]], [], 1),
+            ([[14, 10], [1, 19]], [], 1),
         ],
     )
     def test_a_snake_can_follow_a_tail_unless_the_snake_ahead_eats(
@@ -153,12 +153,12 @@ class TestSnakeLive:
                 squares.append(tuple(square))
             return squares
 
-        food = [[0, 0], [29, 29], [0, 29]]
+        food = [[0, 0], [19, 19], [0, 19]]
         random.seed(20261110)
         for attempt in range(200):
             # Two crashed snakes come back on the same tick as a long snake
             # moves.
-            long = [[x, 15] for x in range(20, 4, -1)]
+            long = [[x, 15] for x in range(17, 1, -1)]
             game, state = game_with(
                 [([], "right"), ([], "right"), (long, "right")],
                 food=food,

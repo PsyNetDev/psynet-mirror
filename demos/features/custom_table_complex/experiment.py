@@ -8,6 +8,7 @@
 # and understand the concept of class methods.
 
 from dallinger import db
+from markupsafe import Markup
 from sqlalchemy import Boolean, Column, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import relationship
 
@@ -42,7 +43,18 @@ class Pet(SQLBase, SQLMixin):
             ModularPage(
                 "pet_kind",
                 "What kind of pet would you like?",
-                PushButtonControl(["Cat", "Dog"]),
+                PushButtonControl(
+                    ["Cat", "Dog"],
+                    labels=[
+                        Markup('<span class="pet">🐈</span> Cat'),
+                        Markup('<span class="pet">🐕</span> Dog'),
+                    ],
+                    arrange_vertically=False,
+                ),
+                css=[
+                    ".push-button { border-radius: 28px !important; } "
+                    ".pet { display: block; font-size: 5rem; line-height: 1.3; }"
+                ],
                 time_estimate=5,
                 save_answer="temp__pet_kind",
             ),

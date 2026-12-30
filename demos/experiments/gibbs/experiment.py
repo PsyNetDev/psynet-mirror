@@ -27,6 +27,16 @@ TARGETS = ["tree", "rock", "carrot", "banana"]
 COLORS = ["red", "green", "blue"]
 
 
+def color_prompt(target):
+    """The target as a picture, which takes the color of the slider."""
+    return Markup(
+        '<div class="color-box-container"><div class="color-box" id="color-box" '
+        "style=\"--picture: url('/static/{}.svg')\"></div></div>"
+        '<p class="psynet-eyebrow">Match the color to this word</p>'
+        '<p class="psynet-question">{}</p>'
+    ).format(target, target)
+
+
 class ColorSliderPage(ModularPage):
     def __init__(
         self,
@@ -109,14 +119,9 @@ class CustomTrial(GibbsTrial):
 
     def show_trial(self, experiment, participant):
         target = self.context["target"]
-        prompt = Markup(
-            "<h3 id='participant-group'>Participant group = {}</h3>"
-            "<p>Adjust the slider to match the following word as well as possible: "
-            "<strong>{}</strong></p>"
-        ).format(participant.module_state.participant_group, target)
         page = ColorSliderPage(
             "color_trial",
-            prompt,
+            color_prompt(target),
             starting_values=self.initial_vector,
             selected_idx=self.active_index,
             reverse_scale=self.reverse_scale,

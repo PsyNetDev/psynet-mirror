@@ -127,7 +127,7 @@ class TestSharedCanvasLive:
                 "--input-type=module",
                 "-e",
                 PAGE_MOVES,
-                str(Path(DEMO) / "static" / "shared-canvas.js"),
+                str(Path(DEMO) / "static" / "moves.js"),
                 str(page_input),
             ],
             capture_output=True,

@@ -179,7 +179,9 @@ class PitchDiscriminationTrial(GeometricStaircaseTrial):
     def show_trial(self, experiment, participant):
         return ModularPage(
             "pitch_discrimination_trial",
-            AudioPrompt(self.assets["stimulus"], "Which pitch was higher?"),
+            AudioPrompt(
+                self.assets["stimulus"], "Which pitch was higher?", show_playing=True
+            ),
             PushButtonControl(
                 choices=["First", "Second"],
                 arrange_vertically=False,

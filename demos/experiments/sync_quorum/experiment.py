@@ -11,6 +11,8 @@ are present.
 import time
 from typing import List
 
+from markupsafe import Markup
+
 import psynet.experiment
 from psynet.bot import BotDriver
 from psynet.group_prompt import GroupPrompt
@@ -24,21 +26,32 @@ GROUP = "quorum"
 QUORUM = 3
 N_QUORATE_VISITS = 3
 
-nodes = [
-    StaticNode(
-        definition={"animal": animal},
-    )
-    for animal in ["cats", "dogs", "fish", "ponies", "zebras", "giraffes"]
-]
+PICTURES = {
+    "cats": "🐈",
+    "dogs": "🐕",
+    "fish": "🐟",
+    "ponies": "🐎",
+    "zebras": "🦓",
+    "giraffes": "🦒",
+}
+
+nodes = [StaticNode(definition={"animal": animal}) for animal in PICTURES]
 
 
 class AnimalTrial(StaticTrial):
     time_estimate = 3
 
     def show_trial(self, experiment, participant):
+        animal = self.definition["animal"]
         return ModularPage(
             "animal_trial",
-            f"While we are waiting for other participants, please tell us: How much do you like {self.definition['animal']}?",
+            Markup(
+                """
+                <p class="psynet-eyebrow">A question while we wait for other participants</p>
+                <div class="psynet-picture" aria-hidden="true">{picture}</div>
+                <p class="psynet-question">How much do you like {animal}?</p>
+                """
+            ).format(picture=PICTURES[animal], animal=animal),
             PushButtonControl(
                 ["Not at all", "A little", "Very much"],
             ),

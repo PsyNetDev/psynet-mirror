@@ -20,7 +20,9 @@ def get_timeline():
         ModularPage(
             "color",
             "What is your favorite color?",
-            PushButtonControl(choices=["red", "green", "blue"]),
+            PushButtonControl(
+                choices=["red", "green", "blue"], labels=["Red", "Green", "Blue"]
+            ),
             time_estimate=10,
             save_answer="favorite_color",
         ),
@@ -45,16 +47,19 @@ def get_timeline():
         ModularPage(
             "choose_page",
             "Which page do you want to see next?",
-            PushButtonControl(choices=["page_1", "page_2", "page_3"]),
+            PushButtonControl(
+                choices=["page_1", "page_2", "page_3"],
+                labels=["Page 1", "Page 2", "Page 3"],
+            ),
             save_answer="choose_page",
             time_estimate=5,
         ),
         switch(
             lambda participant: participant.var.choose_page,
             {
-                "page_1": InfoPage("page_1", time_estimate=5),
-                "page_2": InfoPage("page_2", time_estimate=5),
-                "page_3": InfoPage("page_3", time_estimate=5),
+                "page_1": InfoPage("This is page 1.", time_estimate=5),
+                "page_2": InfoPage("This is page 2.", time_estimate=5),
+                "page_3": InfoPage("This is page 3.", time_estimate=5),
             },
         ),
         while_loop(

@@ -1,11 +1,21 @@
-# Iterated tapping experiment, adapted from Jacoby & McDermott (2017)
+"""Iterated tapping, adapted from Jacoby & McDermott (2017).
+
+The participant hears a random rhythm of three beats, again and again, and taps
+along with it. PsyNet measures the taps in the recording, and they become the
+rhythm of the next trial. After a few trials the rhythm has drifted toward one
+that the participant's mind prefers.
+
+The trials show no picture of the rhythm, because people could then tap to what
+they see. The last page shows how the rhythm changed, as rings that also play.
+"""
+
 import json
 import re
 import warnings
 from statistics import mean
 
 import numpy as np
-from markupsafe import Markup
+from dominate import tags
 from repp.config import ConfigUpdater, sms_tapping
 
 with warnings.catch_warnings():
@@ -29,15 +39,15 @@ from scipy.io import wavfile
 import psynet.experiment
 from psynet.asset import Asset, LocalStorage, S3Storage  # noqa
 from psynet.bot import Bot
-from psynet.modular_page import AudioPrompt, AudioRecordControl, ModularPage
-from psynet.page import InfoPage
+from psynet.modular_page import AudioPrompt, AudioRecordControl, ModularPage, Prompt
+from psynet.page import InfoPage, wait_while
 from psynet.prescreen import (
     NumpySerializer,
     REPPMarkersTest,
     REPPTappingCalibration,
     REPPVolumeCalibrationMarkers,
 )
-from psynet.timeline import ProgressDisplay, ProgressStage, Timeline
+from psynet.timeline import PageMaker, ProgressDisplay, ProgressStage, Timeline
 from psynet.trial.audio import (
     AudioImitationChainNode,
     AudioImitationChainTrial,
@@ -74,9 +84,9 @@ PERCENT_BAD_TAPS = 50
 MIN_RAW_TAPS = 50
 MAX_RAW_TAPS = 200
 # within chains
-CHAINS_PER_PARTICIPANT = 2  # set to 4 for real experiments
+CHAINS_PER_PARTICIPANT = 1  # set to 4 for real experiments
 NUM_ITERATION_CHAIN = 5
-NUM_TRIALS_PARTICIPANT = 4
+NUM_TRIALS_PARTICIPANT = CHAINS_PER_PARTICIPANT * NUM_ITERATION_CHAIN
 TOTAL_NUM_PARTICIPANTS = 50
 
 
@@ -138,12 +148,10 @@ class CustomTrial(CustomTrialAnalysis):
             "tapping_page",
             AudioPrompt(
                 self.assets["stimulus"],
-                Markup(
-                    """
-                    <h3>Tap in time with the rhythm</h3>
-                    <i>Trial number {trial_number} out of {n_trials} trials.</i>
-                    """
-                ).format(trial_number=trial_number, n_trials=n_trials),
+                tags.div(
+                    tags.p("Tap in time with the rhythm", cls="psynet-question"),
+                    tags.p(f"Rhythm {trial_number} of {n_trials}", cls="psynet-hint"),
+                ),
             ),
             AudioRecordControl(
                 duration=duration_rec_sec,
@@ -158,17 +166,17 @@ class CustomTrial(CustomTrialAnalysis):
                 stages=[
                     ProgressStage(
                         3.5,
-                        "Wait in silence...",
+                        "Wait in silence",
                         "red",
                     ),
                     ProgressStage(
                         [3.5, (duration_rec_sec - 6)],
-                        "START TAPPING!",
+                        "Tap along",
                         "green",
                     ),
                     ProgressStage(
                         3.5,
-                        "Click next when you're ready to continue...",
+                        "Click Next when you are ready",
                         "red",
                         persistent=True,
                     ),
@@ -210,6 +218,55 @@ class CustomNode(AudioImitationChainNode):
         return random_seed
 
 
+def tapping_trials(participant):
+    return (
+        CustomTrial.query.filter_by(participant_id=participant.id, failed=False)
+        .order_by(CustomTrial.id)
+        .all()
+    )
+
+
+def result_page(participant):
+    """Show how the participant's first rhythm changed from trial to trial."""
+    trials = [trial for trial in tapping_trials(participant) if trial.analysis]
+    if not trials:
+        return InfoPage("Thank you for taking part.", time_estimate=5)
+    # The participant's first chain, from its random start.
+    trials = [trial for trial in trials if trial.network_id == trials[0].network_id]
+    rhythms = [trials[0].analysis["ioi_old_seed"]]
+    rhythms += [trial.analysis["ioi_new_seed"] for trial in trials]
+    return ModularPage(
+        "result",
+        Prompt(
+            tags.div(
+                tags.p("How your rhythm changed", cls="psynet-question"),
+                tags.p(
+                    "The inner ring is the rhythm you started with, and the outer "
+                    "ring is where your taps took it. Each dot is a beat.",
+                    cls="psynet-hint",
+                ),
+                tags.div(id="rings"),
+                tags.div(
+                    tags.button(
+                        "Play the start", type="button", cls="btn", data_ring="0"
+                    ),
+                    tags.button(
+                        "Play the end",
+                        type="button",
+                        cls="btn",
+                        data_ring=str(len(rhythms) - 1),
+                    ),
+                    id="ring-buttons",
+                ),
+            )
+        ),
+        js_page_modules=["/static/rings.js"],
+        css_links=["/static/rings.css"],
+        page_config={"rhythms": rhythms},
+        time_estimate=15,
+    )
+
+
 class Exp(psynet.experiment.Experiment):
     label = "Iterated tapping demo"
 
@@ -220,26 +277,19 @@ class Exp(psynet.experiment.Experiment):
         REPPTappingCalibration(),  # calibrate tapping
         REPPMarkersTest(),  # pre-screening filtering participants based on recording test (markers)
         InfoPage(
-            Markup(
-                """
-            <h3>Tapping in rhythm - Instructions</h3>
-            <hr>
-            You will take {n_trials} tapping trials. In each trial, you will hear a metronome sound
-            playing a rhythm.
-            <br><br>
-            <b><b>Your goal is to tap in time to the metronome click</b></b>
-            <br><br>
-            <b><b>ATTENTION: </b></b>
-            <ul><li>Make sure to always tap in synchrony with the metronome.</li>
-            <li>Start tapping as soon as the metronome starts and
-            continue tapping in each metronome click.</li>
-            <li>At the beginning and end of each rhythm, you will hear three consequtive beeps.
-                <b>Do not tap during these beeps, as they signal the beginning and end of each rhythm.</b></li>
-            </ul>
-            <hr>
-            Click <b>next</b> to start tapping in rhythm!
-            """
-            ).format(n_trials=NUM_TRIALS_PARTICIPANT),
+            tags.div(
+                tags.p(
+                    f"You will hear {NUM_TRIALS_PARTICIPANT} rhythms. Tap along with "
+                    "each one on the surface of your laptop."
+                ),
+                tags.ul(
+                    tags.li("Start as soon as the rhythm starts, and tap every beat."),
+                    tags.li(
+                        "Each rhythm begins and ends with three beeps. Do not tap "
+                        "while they sound."
+                    ),
+                ),
+            ),
             time_estimate=5,
         ),
         AudioImitationChainTrialMaker(
@@ -260,6 +310,16 @@ class Exp(psynet.experiment.Experiment):
             target_n_participants=TOTAL_NUM_PARTICIPANTS,
             wait_for_networks=True,
         ),
+        wait_while(
+            lambda participant: any(
+                not trial.finalized for trial in tapping_trials(participant)
+            ),
+            expected_wait=5,
+            max_wait_time=60,
+            # Then the last page leaves out what isn't measured yet.
+            fail_on_timeout=False,
+        ),
+        PageMaker(result_page, time_estimate=15),
     )
 
     def test_check_bot(self, bot: Bot, **kwargs):

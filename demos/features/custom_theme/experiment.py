@@ -28,7 +28,7 @@ Exp.css.append(
     specifications (e.g. Bootstrap defaults) are overridden.  */
 
     body {
-        background-color: powderblue !important;
+        background-color: #eef5f1 !important;
     }
 
     /* Note: In this demo, the next button's border-color attribute is specified both in css_links and css.

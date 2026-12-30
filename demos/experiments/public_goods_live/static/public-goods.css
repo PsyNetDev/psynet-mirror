@@ -9,40 +9,59 @@
   font-weight: 600;
 }
 
-.pg-clock {
-  flex: 1;
-  height: 0.5rem;
-  border-radius: 0.25rem;
-  background: var(--psynet-surface-sunken);
-  overflow: hidden;
+/* The pot, seen from above. */
+.pg-table {
+  position: relative;
+  width: min(17rem, 60vw, 34vh);
+  aspect-ratio: 1;
+  margin: 0.5rem auto 1.25rem;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 42%, #7a4e2f 0 55%, #5f3a20 72%);
+  box-shadow: 0 0 0 0.7rem #a9744a, 0 0 0 0.85rem #8a5a35,
+    0 1.2rem 1.6rem rgb(0 0 0 / 22%);
 }
 
-#pg-time-left {
-  height: 100%;
-  width: 100%;
-  background: var(--psynet-accent);
-  transition: width 0.25s linear;
+.pg-token {
+  --pg-size: 1.1rem;
+  display: inline-block;
+  flex: none;
+  width: var(--pg-size);
+  height: var(--pg-size);
+  border-radius: 50%;
+  background: var(--pg-color);
+  box-shadow: inset 0 0 0 calc(var(--pg-size) / 8) rgb(255 255 255 / 45%),
+    inset 0 calc(var(--pg-size) / -7) 0 rgb(0 0 0 / 18%);
+}
+
+.pg-table .pg-token {
+  --pg-size: min(2.6rem, 9vw);
+  position: absolute;
+  translate: -50% -50%;
+  box-shadow: inset 0 0 0 0.3rem rgb(255 255 255 / 45%),
+    0 0.2rem 0.3rem rgb(0 0 0 / 40%);
+  animation: pg-drop 0.35s cubic-bezier(0.3, 1.4, 0.6, 1) backwards;
+}
+
+@keyframes pg-drop {
+  from { opacity: 0; transform: translateY(-4rem) scale(1.4); }
 }
 
 .pg-rows {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
   gap: 0.5rem;
-  margin-bottom: 0.5rem;
+  margin-bottom: 0.75rem;
 }
 
 .pg-row {
-  display: grid;
-  grid-template-columns: 6rem 1fr 7rem;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.5rem 0.75rem;
-  border-radius: 0.75rem;
-  background: var(--psynet-surface);
+  padding: 0.6rem 0.75rem;
+  border-radius: 18px;
+  background: var(--psynet-tile);
+  text-align: center;
 }
 
 .pg-row-you {
-  box-shadow: 0 0 0 2px var(--psynet-accent);
+  box-shadow: inset 0 0 0 2px var(--psynet-accent);
 }
 
 .pg-row-absent {
@@ -50,33 +69,16 @@
 }
 
 .pg-name {
-  font-weight: 600;
-}
-
-.pg-slots {
   display: flex;
-  gap: 0.25rem;
-}
-
-.pg-token {
-  width: 1.4rem;
-  height: 1.4rem;
-  border-radius: 50%;
-  border: 2px dashed var(--psynet-text-muted);
-  opacity: 0.4;
-  transition: all 0.25s;
-}
-
-.pg-token-in {
-  border: none;
-  opacity: 1;
-  background: radial-gradient(circle at 35% 30%, #a8e6c1, #2e9e5e);
-  box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.2);
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  font-weight: 600;
 }
 
 .pg-count {
   color: var(--psynet-text-muted);
-  text-align: right;
+  font-size: 0.95rem;
 }
 
 #pg-tokens {
@@ -86,8 +88,9 @@
 
 .pg-summary {
   padding: 1rem;
-  border-radius: 1rem;
+  border-radius: 18px;
   background: var(--psynet-surface-sunken);
+  text-align: center;
 }
 
 .pg-pot {
@@ -104,36 +107,71 @@
   color: var(--psynet-danger);
 }
 
-/* Phones: each row has the name and count on one line and the tokens
-   below them, and everything is tighter, so the round fits the screen. */
+@media (prefers-reduced-motion: reduce) {
+  .pg-table .pg-token {
+    animation: none;
+  }
+}
+
+/* Wide screens: the pot is on the left, and what the player reads and moves
+   on the right, so the round fits a small laptop's screen. */
+@media (min-width: 45rem) {
+  #pg-game {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 2.75rem;
+    align-items: center;
+  }
+
+  .pg-header,
+  #pg-instructions,
+  .pg-rejection {
+    grid-column: 1 / -1;
+  }
+
+  .pg-table {
+    grid-row: 3 / span 3;
+    width: min(17rem, 40vh);
+    margin: 1rem 0.85rem 1.5rem;
+  }
+
+  .pg-rows {
+    grid-template-columns: 1fr;
+    margin: 0;
+  }
+
+  .pg-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.7rem 1rem;
+  }
+
+  .pg-rejection {
+    margin: 0.5rem 0 0;
+  }
+}
+
+/* Phones: everything is tighter, so the round fits the screen. */
 @media (max-width: 36rem) {
   .pg-header {
     margin-bottom: 0.5rem;
   }
 
   #pg-instructions {
-    font-size: 0.9rem;
-    margin-bottom: 0.5rem;
+    font-size: 0.95rem;
+    margin-bottom: 0.75rem;
   }
 
-  .pg-rows {
-    gap: 0.35rem;
+  .pg-table {
+    width: min(12.5rem, 24vh);
+    margin-bottom: 1.4rem;
   }
 
   .pg-row {
-    grid-template-columns: 1fr auto;
-    row-gap: 0.2rem;
-    padding: 0.35rem 0.6rem;
-  }
-
-  .pg-slots {
-    grid-row: 2;
-    grid-column: 1 / -1;
-  }
-
-  .pg-token {
-    width: 1.1rem;
-    height: 1.1rem;
+    padding: 0.5rem 0.3rem;
+    font-size: 0.95rem;
   }
 
   #pg-tokens {
@@ -141,12 +179,7 @@
   }
 
   .pg-summary {
-    padding: 0.6rem 0.75rem;
-    border-radius: 0.75rem;
-  }
-
-  .pg-pot {
-    font-size: 1.05rem;
+    padding: 0.8rem 1rem;
   }
 
   .pg-earn {

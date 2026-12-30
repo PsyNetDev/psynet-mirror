@@ -53,6 +53,7 @@ class CustomTrial(StaticTrial):
                 self.definition["audio_url"],
                 "Please rate the sound. You can replay it as many times as you like.",
                 controls="Play",
+                show_playing=True,
             ),
             MultiRatingControl(
                 RatingScale(

@@ -36,14 +36,14 @@ class TestExp(object):
             )
 
             # Experiment-supplied CSS must still win over the defaults.
-            # This attribute is set via static/theme.css
+            # The button takes its color from a token set in static/theme.css.
             button = driver.find_element(By.ID, "next-button")
-            col_rosybrown = "rgba(188, 143, 143, 1)"
-            assert button.value_of_css_property("background-color") == col_rosybrown
+            accent = "rgba(31, 107, 79, 1)"
+            assert button.value_of_css_property("background-color") == accent
 
             body = driver.find_element(By.TAG_NAME, "body")
-            col_powderblue = "rgba(176, 224, 230, 1)"
-            assert body.value_of_css_property("background-color") == col_powderblue
+            pale_green = "rgba(238, 245, 241, 1)"
+            assert body.value_of_css_property("background-color") == pale_green
 
             next_page(driver, "next-button")
             click_finish_button(driver)

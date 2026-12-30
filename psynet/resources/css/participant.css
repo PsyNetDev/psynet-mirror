@@ -476,6 +476,140 @@ body:has(#timeline-root > #media-download-progress-bar:not([hidden])) {
     }
 }
 
+/*
+ * A scene that fills the window above the footer, for games. The page holds a
+ * .psynet-stage with a .psynet-stage-scene, usually a canvas, and optionally
+ * .psynet-stage-top and .psynet-stage-bottom, whose .psynet-stage-pill elements
+ * lie on the scene. The timeline's progress lies on it as well.
+ */
+#main-body.psynet-surface:has(.psynet-stage) {
+    position: relative;
+    flex: 1 0 auto;
+    max-width: none;
+    min-height: 26rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.psynet-stage {
+    /* How far down the pills start: below the progress, if there is one. */
+    --psynet-stage-top: 1rem;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+}
+
+#timeline-root:has(#timeline-header > .progress) .psynet-stage {
+    --psynet-stage-top: 4rem;
+}
+
+.psynet-stage-scene {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.psynet-stage-top,
+.psynet-stage-bottom {
+    position: absolute;
+    left: 1rem;
+    right: 1rem;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.6rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    pointer-events: none;
+}
+
+.psynet-stage-top {
+    top: var(--psynet-stage-top);
+}
+
+.psynet-stage-bottom {
+    bottom: 1.25rem;
+}
+
+.psynet-stage-pill {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    margin: 0;
+    padding: 0.4rem 1.2rem;
+    border-radius: 1.4rem;
+    background-color: var(--psynet-surface);
+    box-shadow: 0 4px 18px rgb(0 0 0 / 12%);
+    color: var(--psynet-text);
+    font-size: 1rem;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: normal;
+    font-variant-numeric: tabular-nums;
+}
+
+.psynet-stage-pill:empty,
+.psynet-time-left:empty {
+    display: none;
+}
+
+/*
+ * A scene that fills the window behind the page, which becomes a card at the
+ * bottom with the question and its controls.
+ */
+.psynet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+body:has(#main-body .psynet-backdrop) {
+    background-color: var(--psynet-page-bg);
+}
+
+#main-body.psynet-surface:has(.psynet-backdrop) {
+    flex: none;
+    width: calc(100% - 1.5rem);
+    max-width: 34rem;
+    min-height: 0;
+    margin: auto auto 1.25rem;
+    padding: 1.5rem;
+    border: 0;
+    border-radius: var(--psynet-radius);
+    box-shadow: 0 20px 60px rgb(0 0 0 / 12%);
+}
+
+#timeline-root:has(.psynet-stage, .psynet-backdrop) > #timeline-header:has(> .progress) {
+    position: absolute;
+    top: 0.75rem;
+    left: 50%;
+    z-index: 1040;
+    display: flex;
+    align-items: center;
+    width: min(34rem, 100% - 1.5rem);
+    height: 2.5rem;
+    padding: 0 1.2rem;
+    border-radius: 1.25rem;
+    background-color: var(--psynet-surface);
+    box-shadow: 0 4px 18px rgb(0 0 0 / 12%);
+    transform: translateX(-50%);
+}
+
+#timeline-root:has(.psynet-stage, .psynet-backdrop) #timeline-header .progress {
+    max-width: none;
+    margin-inline: 0;
+}
+
 h1, h2, h3, h4, h5, h6,
 .h1, .h2, .h3, .h4, .h5, .h6 {
     letter-spacing: -0.015em;
