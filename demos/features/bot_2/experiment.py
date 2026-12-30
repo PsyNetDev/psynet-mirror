@@ -163,22 +163,10 @@ class Exp(psynet.experiment.Experiment):
         assert status.ram_usage_pct > 0
         assert status.disk_usage_pct > 0
 
-        # The below test is flakey, because summarize_resource_use skips variables that do not change
-        # during the testing period.
-        # It's therefore commented out for now.
-        #
-        # from psynet.dashboard.resources import summarize_resource_use
-        #
-        # data = summarize_resource_use()
-        # different_types = [
-        #     "CPU usage (%)",
-        #     "Median page loading time (%)",
-        #     "Number of page loads",
-        #     "RAM usage (%)",
-        #     "Used disk space compared to min (%)",
-        # ]
-        #
-        # reported_types = sorted(set([item["type"] for item in data]))
-        # assert (
-        #     reported_types == different_types
-        # ), f"Expected types: {different_types}, but got: {reported_types}"
+        # The dashboard's Resources page plots these reports.
+        from psynet.dashboard.resources import summarize_resource_use
+
+        data = summarize_resource_use()
+        assert len(data["time"]) >= len(all_status)
+        assert all(len(values) == len(data["time"]) for values in data.values())
+        assert data["memory"][-1] > 0

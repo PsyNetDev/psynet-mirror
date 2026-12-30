@@ -1,0 +1,143 @@
+{#
+  The Networks page. It replaces Dallinger's page of the same name and gets the
+  same variables from Dallinger's route. scripts/dashboard_networks.js draws the
+  networks, in place of Dallinger's scripts/network-monitor.js.
+
+  Audits keep a copy of this page as it stands in the browser and run the
+  script again when the copy is opened, so the script must cope with a page
+  that it has already filled in.
+#}
+{% extends "base/dashboard.html" %}
+{% block title %}Networks · {{ experiment.label or "PsyNet" }}{% endblock %}
+{% block stylesheets %}
+    <link href="{{ url_for('static', filename='vis@4.17.0/dist/vis-network.min.css') }}" rel="stylesheet" type="text/css">
+{% endblock %}
+{% block body %}
+    <div class="dashboard-title">
+        <h1>Networks</h1>
+        <div class="btn-group dashboard-segments" role="group" aria-label="View" id="view">
+            <input type="radio" class="btn-check" name="view" id="view-tiles" autocomplete="off" checked>
+            <label class="btn btn-secondary" for="view-tiles">Tiles</label>
+            <input type="radio" class="btn-check" name="view" id="view-iterations" autocomplete="off">
+            <label class="btn btn-secondary" for="view-iterations">Iterations</label>
+        </div>
+    </div>
+    <div class="network-toolbar">
+        <div class="dashboard-field network-search">
+            <label for="search">Search</label>
+            <input type="search" class="form-control" id="search" placeholder="ID, type, trial maker, …">
+        </div>
+        <div class="dashboard-field">
+            <label for="sortBy">Sort by</label>
+            <div class="input-group flex-nowrap">
+                <select class="form-select" id="sortBy">
+                    <option value="network_id">Network ID</option>
+                    <option value="finished_trials">Finished trials</option>
+                    <option value="unfinished_trials">Trials in progress</option>
+                    <option value="failed_trials">Failed trials</option>
+                    <option value="n_alive_nodes">Nodes</option>
+                    <option value="n_failed_nodes">Failed nodes</option>
+                </select>
+                <div class="btn-group" role="group" id="order" aria-label="Sort order">
+                    <input type="radio" class="btn-check" name="order" id="order-asc" autocomplete="off" checked>
+                    <label class="btn btn-secondary" for="order-asc" title="Lowest first"><span class="visually-hidden">Lowest first</span><span aria-hidden="true">↑</span></label>
+                    <input type="radio" class="btn-check" name="order" id="order-desc" autocomplete="off">
+                    <label class="btn btn-secondary" for="order-desc" title="Highest first"><span class="visually-hidden">Highest first</span><span aria-hidden="true">↓</span></label>
+                </div>
+            </div>
+        </div>
+        <div class="dashboard-field">
+            <label for="max-networks">Show at most</label>
+            <input type="number" min="1" class="form-control" id="max-networks" placeholder="All">
+        </div>
+        <div class="network-toolbar-buttons">
+            <button type="button" class="btn btn-secondary" data-bs-toggle="collapse" data-bs-target="#advanced-filter" aria-expanded="false" aria-controls="advanced-filter">Filter</button>
+            <button type="button" class="btn btn-secondary" data-bs-toggle="collapse" data-bs-target="#statistics" aria-expanded="false" aria-controls="statistics">Statistics</button>
+        </div>
+    </div>
+
+    <div class="collapse" id="statistics">
+        <div class="network-panel network-statistics">
+            {% for pane in panes %}
+                <div>
+                    <h2>{{ pane | capitalize }}</h2>
+                    {{ panes[pane] | safe }}
+                </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <div class="collapse" id="advanced-filter">
+        <div class="network-panel">
+            {% if net_roles | length > 1 %}
+                <fieldset>
+                    <legend>Roles</legend>
+                    <div class="network-choices">
+                        {% for val, count in net_roles %}
+                            <label><input class="form-check-input network-role" type="checkbox" value="{{ val }}" checked> {{ val }} <span class="text-muted">{{ count }}</span></label>
+                        {% endfor %}
+                    </div>
+                </fieldset>
+            {% endif %}
+            <fieldset>
+                <legend>Network IDs</legend>
+                <div class="network-choices network-ids">
+                    {% for val in net_ids %}
+                        <label><input class="form-check-input network-input" type="checkbox" value="{{ val }}" checked> {{ val }}</label>
+                    {% endfor %}
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="networks-all">Select all</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="networks-none">Select none</button>
+            </fieldset>
+            <form method="GET" id="network-contents">
+                <fieldset>
+                    <legend>Contents</legend>
+                    <div class="network-choices">
+                        <label><input class="form-check-input" name="collapsed" type="checkbox"{{ " checked" if request.args.get("collapsed") }}> Only networks and sources</label>
+                        <label><input class="form-check-input" name="transformations" type="checkbox"{{ " checked" if request.args.get("transformations") }}> Show transformations</label>
+                    </div>
+                </fieldset>
+            </form>
+        </div>
+    </div>
+
+    <div class="network-flags" id="network-flags" hidden></div>
+    <section class="network-frame" aria-label="Plot of the networks">
+        <div id="mynetwork"></div>
+        <div id="network-iterations" tabindex="0" role="region" aria-label="Networks by iteration"></div>
+        <p class="network-empty" id="network-empty" hidden></p>
+        <div class="network-zoom btn-group" role="group" aria-label="Zoom">
+            <button type="button" class="btn btn-secondary" id="zoom-out" aria-label="Zoom out">−</button>
+            <button type="button" class="btn btn-secondary" id="zoom-in" aria-label="Zoom in">+</button>
+            <button type="button" class="btn btn-secondary" id="zoom-fit">Fit all</button>
+        </div>
+        <aside id="network-details" aria-live="polite" hidden></aside>
+    </section>
+    <div class="network-legend">
+        <span id="network-count"></span>
+        <ul>
+            <li><span class="network-key network-key-node"></span>Node</li>
+            <li><span class="network-key network-key-trial"></span>Trial</li>
+            <li><span class="network-key network-key-failed"></span>Failed</li>
+            <li><span class="network-key network-key-one"></span>Colors show the participant</li>
+            <li><span class="network-key network-key-many"></span>Several participants</li>
+            <li class="network-key-iterations">Pale: as one iteration before</li>
+        </ul>
+    </div>
+{% endblock %}
+{% block libs %}
+    {{ super() }}
+    <script>
+        window.templateGlobals = function () {
+            // Values inscribed by Jinja2 when this template is rendered.
+            const network_structure = {{ network_structure | safe }};
+            const vis_options = {{ vis_options | safe }};
+            return {
+                network_structure: network_structure,
+                vis_options: vis_options
+            };
+        };
+    </script>
+    <script src="{{ url_for('static', filename='vis@4.17.0/dist/vis.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='scripts/dashboard_networks.js') }}"></script>
+{% endblock %}

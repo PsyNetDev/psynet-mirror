@@ -1,72 +1,39 @@
 {% extends "psynet_dashboard.html" %}
 
 {% block stylesheets %}
+    {{ super() }}
     <style>
-        #dashboard-participant {
-            margin-top: 20px;
-        }
-        /* Flex items default to min-width:auto, which lets wide tables overflow
-           and sit on top of the neighbouring column on small screens. */
-        #dashboard-participant > [class*="col-"] {
-            min-width: 0;
-        }
-        #lookup-table,
         #participant-detail-table {
-            border-collapse: collapse;
-            border: none;
+            max-width: 60rem;
         }
         #participant-detail-table td {
-            word-break: break-word;
             overflow-wrap: anywhere;
         }
-        @media (max-width: 991.98px) {
-            #participant-detail {
-                margin-bottom: 1.5rem;
-                padding-bottom: 1rem;
-                border-bottom: 1px solid #dee2e6;
-            }
-        }
-        #btn-copy-url {
-            display: inline-block;
-            margin-top: 0.5rem;
-        }
-        @media (min-width: 992px) {
-            #btn-copy-url {
-                margin-top: 0;
-                margin-left: 20px;
-            }
-        }
-        colgroup col.title {
-          font-weight: bold;
-        }
-        .btn-group-vertical form + form {
-            margin-top: 0.25rem;
-        }
-        #payment-review-actions form {
-            display: inline-block;
-            margin-right: 0.5rem;
-            margin-top: 0.5rem;
-        }
-        #payment-review-table tbody tr:hover {
-            background-color: rgba(0, 0, 0, 0.04);
-        }
-        #payment-review-table tbody a {
-            color: inherit;
+        #participant-detail-table td:first-child:not([colspan]) {
+            width: 13rem;
+            color: var(--psynet-text-muted);
+            overflow-wrap: normal;
         }
         #participant-detail-table .section-head th {
-            background-color: #f8f9fa;
-            border-top: 1px solid #dee2e6;
-            font-size: 0.95rem;
-            padding-top: 0.85rem;
-        }
-        #participant-detail-table tr:first-child.section-head th {
-            border-top: none;
+            padding-top: 2rem;
+            font-size: 1.0625rem;
+            font-weight: 700;
         }
         #participant-detail-table .section-head .btn {
-            font-size: 0.8rem;
-            font-weight: normal;
             margin-left: 0.5rem;
-            vertical-align: middle;
+        }
+        #btn-copy-url {
+            margin-top: 0.5rem;
+        }
+        #payment-review-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+        }
+        @media (max-width: 767.98px) {
+            #participant-detail-table td:first-child:not([colspan]) {
+                width: 8rem;
+            }
         }
     </style>
 {% endblock %}
@@ -75,25 +42,6 @@
     {{ super() }}
 
     <script>
-        function isValidAssignmentId(assignmentId) {
-            return assignmentId != "";
-        };
-
-        function selectParticipantByParticipantId() {
-            let participantId = $("#input-participant-id").get(0).value;
-            window.location.href = window.location.pathname + "?participant_id=" + participantId;
-        }
-
-        function selectParticipantByAssignmentId() {
-            let assignmentId = $("#input-assignment-id").get(0).value;
-            window.location.href = window.location.pathname + "?assignment_id=" + assignmentId;
-        }
-
-         function selectParticipantByWorkerId() {
-            let workerId = $("#input-worker-id").get(0).value;
-            window.location.href = window.location.pathname + "?worker_id=" + workerId;
-        }
-
         {% if participant is not none %}
             function copyURLForResumingSession() {
                 let url = {{ get_timeline_url(participant).unescape() | tojson }};
@@ -111,12 +59,12 @@
 
     {% if participants_needing_review %}
         <div class="alert alert-warning" role="alert">
-            <h2 class="h5">Needs payment review ({{ participants_needing_review | length }})</h2>
+            <h2 class="mt-0">Needs payment review ({{ participants_needing_review | length }})</h2>
             <p class="mb-3">
                 PsyNet could not confirm these bonuses. Prolific may already have paid them.
             </p>
             <div class="table-responsive">
-                <table class="table table-striped mb-0" id="payment-review-table">
+                <table class="table table-hover mb-0" id="payment-review-table">
                     <thead>
                         <tr>
                             <th>Participant ID</th>
@@ -147,57 +95,26 @@
         <p class="text-muted">No participants currently need payment review.</p>
     {% endif %}
 
-    <div class="row" id="dashboard-participant">
-        {% if participant is not none %}
-            <div class="col-12 col-lg-7 order-1 order-lg-2" id="participant-detail">
-                {{ summarize_participant(participant) }}
-            </div>
-        {% endif %}
-        <div class="col-12 {% if participant is not none %}col-lg-5 order-2 order-lg-1{% else %}col-lg-5{% endif %}" id="participant-lookup">
-            {{ message }}
-            <div class="table-responsive">
-                <table class="table" id="lookup-table">
-                    <colgroup>
-                        <col class="title"></col>
-                        <col></col>
-                    </colgroup>
-                    <tr>
-                        <th scope="row">Participant ID</th>
-                        <td>
-                            <div class="input-group">
-                                <input id="input-participant-id" class="form-control response" type="text" value=""/>
-                                <div class="input-group-append">
-                                    <button type="button" class="btn btn-primary" onclick="selectParticipantByParticipantId()">Go</button>
-                                </div>
-                            </div>
-                        </td>
-                    </tr>
-                    <tr>
-                        <th scope="row">Assignment ID</th>
-                        <td>
-                            <div class="input-group">
-                                <input id="input-assignment-id" class="form-control response" type="text" value=""/>
-                                <div class="input-group-append">
-                                    <button type="button" class="btn btn-primary" onclick="selectParticipantByAssignmentId()">Go</button>
-                                </div>
-                            </div>
-                        </td>
-                    </tr>
-                    <tr>
-                        <th scope="row">Worker ID</th>
-                        <td>
-                            <div class="input-group">
-                                <input id="input-worker-id" class="form-control response" type="text" value=""/>
-                                <div class="input-group-append">
-                                    <button type="button" class="btn btn-primary" onclick="selectParticipantByWorkerId()">Go</button>
-                                </div>
-                            </div>
-                        </td>
-                    </tr>
-                </table>
-            </div>
+    <div class="dashboard-tile" id="participant-lookup">
+        <div class="dashboard-fields">
+            {% for field, label in [("participant_id", "Participant ID"), ("assignment_id", "Assignment ID"), ("worker_id", "Worker ID")] %}
+                <form class="dashboard-field" method="get">
+                    <label for="input-{{ field }}">{{ label }}</label>
+                    <div class="input-group">
+                        <input id="input-{{ field }}" name="{{ field }}" class="form-control" type="text" value="{{ request.args.get(field, "") }}" required>
+                        <button type="submit" class="btn btn-secondary">Look up</button>
+                    </div>
+                </form>
+            {% endfor %}
         </div>
+        {% if message %}<p class="mt-3">{{ message }}</p>{% endif %}
     </div>
+
+    {% if participant is not none %}
+        <div id="participant-detail">
+            {{ summarize_participant(participant) }}
+        </div>
+    {% endif %}
 {% endblock %}
 
 {% macro summarize_participant(participant) %}
@@ -249,7 +166,7 @@
             <td>Link for resuming session</td>
             <td>
                 <a href="{{ get_timeline_url(participant) }}" target="_blank">{{ get_timeline_url(participant) }}</a>
-                <button type="button" class="btn btn-secondary" id="btn-copy-url" onclick="copyURLForResumingSession()">Copy</button>
+                <br><button type="button" class="btn btn-secondary btn-sm" id="btn-copy-url" onclick="copyURLForResumingSession()">Copy</button>
             </td>
         </tr>
         <tr class="section-head">
@@ -302,7 +219,7 @@
         <tr class="section-head">
             <th colspan="2">
                 Platform
-                <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('dashboard.dashboard_participants', participant_id=participant.id) }}">Refresh</a>
+                <a class="btn btn-secondary btn-sm" href="{{ url_for('dashboard.dashboard_participants', participant_id=participant.id) }}">Refresh</a>
             </th>
         </tr>
             <tr>
@@ -333,7 +250,7 @@
             </form>
             <form method="post" action="{{ url_for('dashboard.dashboard_dismiss_bonus') }}" onsubmit="return confirm('Dismiss without paying? PsyNet will not post this bonus, and will not try again automatically.');">
                 <input type="hidden" name="participant_id" value="{{ participant.id }}">
-                <button type="submit" class="btn btn-outline-secondary">Dismiss without paying</button>
+                <button type="submit" class="btn btn-secondary">Dismiss without paying</button>
             </form>
         </div>
     {% endif %}

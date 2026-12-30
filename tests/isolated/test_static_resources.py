@@ -323,9 +323,10 @@ def test_experiment_after_request_does_not_store_live_timeline_json(path):
     assert response.headers.get("Cache-Control") == "no-store"
 
 
-def test_participant_font_references_use_their_content_versions():
+@pytest.mark.parametrize("stylesheet", ["participant.css", "psynet_dashboard.css"])
+def test_font_references_use_their_content_versions(stylesheet):
     css_root = resources.files("psynet") / "resources/css"
-    css = css_root.joinpath("participant.css").read_text(encoding="utf-8")
+    css = css_root.joinpath(stylesheet).read_text(encoding="utf-8")
     references = re.findall(
         r'url\("fonts/font-files/([^"?]+)\?v=([0-9a-f]+)"\)',
         css,

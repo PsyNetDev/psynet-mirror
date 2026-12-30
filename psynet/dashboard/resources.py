@@ -1,130 +1,109 @@
+"""The dashboard's Resources page: how busy the server is.
+
+Every minute, the experiment's clock process stores an ``ExperimentStatus`` row.
+This module turns these rows into series for
+``resources/scripts/dashboard_resources.js``, which draws one plot for each
+measure. The page asks for newer rows (``?since=<milliseconds>``) once a minute,
+so that it can stay open while an experiment runs.
+"""
+
 import datetime
 
-import pandas as pd
-from flask import render_template
-from markupsafe import Markup
+import psutil
+from flask import jsonify, render_template, request
+
+from ..utils import get_config
+
+WINDOW = datetime.timedelta(hours=48)
+
+# The columns of ExperimentStatus to plot. ``disk_usage_pct`` holds the *free*
+# share of the disk, despite its name.
+SERIES = {
+    "cpu": "cpu_usage_pct",
+    "memory": "ram_usage_pct",
+    "disk": "disk_usage_pct",
+    "participants": "n_working_participants",
+    "requests": "requests_per_minute",
+    "response_time": "median_response_time",
+}
 
 
 def report_resource_use():
-    TEMPLATE_NAME = "dashboard_resources.html"
-    title = "Resource usage"
-    data = summarize_resource_use()
-    if data is None:
-        return render_template(
-            TEMPLATE_NAME,
-            title=title,
-            html=Markup(
-                """
-            <div class="alert alert-danger" role="alert">
-                Wait at least 1 minute to see the first data.
-            </div>
-            """
-            ),
-        )
-
+    since = request.args.get("since", type=int)
+    if since is not None:
+        return jsonify(summarize_resource_use(since))
     return render_template(
-        TEMPLATE_NAME,
-        title=title,
-        html="",
-        data=data,
+        "dashboard_resources.html",
+        title="Resources",
+        data=summarize_resource_use(),
+        limits=resource_limits(),
+        specs=server_specs(),
     )
 
 
-def summarize_resource_use():
-    from psynet.experiment import ExperimentStatus
+def summarize_resource_use(since=None):
+    """Return the recorded values of the last 48 hours, oldest first.
 
-    window_length = datetime.timedelta(hours=48)
-    data = (
-        ExperimentStatus.query.filter(
-            ExperimentStatus.creation_time > datetime.datetime.now() - window_length
-        )
-        .order_by(ExperimentStatus.id.desc())
+    ``since`` (milliseconds since 1970) leaves out the rows up to that time.
+    The result has a list for each measure, and the list ``time``.
+    """
+    from psynet.experiment import ExperimentStatus, db
+
+    start = datetime.datetime.now() - WINDOW
+    if since is not None:
+        # Times are rounded down to milliseconds, so skip the rest of that one.
+        newer = datetime.datetime.fromtimestamp((since + 1) / 1000)
+        start = max(start, newer)
+
+    columns = [getattr(ExperimentStatus, column) for column in SERIES.values()]
+    rows = (
+        db.session.query(ExperimentStatus.creation_time, *columns)
+        .filter(ExperimentStatus.creation_time >= start)
+        .order_by(ExperimentStatus.creation_time)
         .all()
     )
-
-    if len(data) == 0:
-        return None
-
-    df_raw = pd.DataFrame([row.to_dict() for row in data])
-    df_raw.drop(columns=["extra_info", "id"], inplace=True)
-
-    df_normalized = normalize_resource_use(df_raw)
-
-    df_plot = df_normalized.melt(id_vars="timestamp", var_name="type", value_name="y")
-    df_plot = add_raw_values(df_plot, df_raw)
-    df_plot["label"] = df_plot.apply(format_label, axis=1)
-    df_plot["timestamp"] = format_time_str(df_plot["timestamp"])
-    df_plot["type"] = format_unit(df_plot["type"])
-
-    return df_plot.to_dict(orient="records")
-
-
-def format_label(row):
-    match row.type:
-        case "cpu_usage_pct":
-            return f"{row.y_unit} % of total CPU usage"
-        case "ram_usage_pct":
-            return f"{row.y_unit} % of total RAM"
-        case "disk_usage_pct":
-            return f"{int(row.y_unit)} % of total disk space available"
-        case "median_response_time":
-            return f"{round(row.y_unit, 2)} s median response time"
-        case "requests_per_minute":
-            return f"{int(row.y_unit)} page loads per minute"
-        case "n_working_participants":
-            return f"{int(row.y_unit)} total working participants"
-        case _:
-            return row.y_unit
-
-
-def max_100(x):
-    return (x / x.max()) * 100
-
-
-def normalize_resource_use(_resources_df):
-    resources_df = _resources_df.copy()
-    resources_df["timestamp"] = resources_df.index
-    resources_df["median_response_time"] = max_100(resources_df["median_response_time"])
-    resources_df["requests_per_minute"] = max_100(resources_df["requests_per_minute"])
-    resources_df["n_working_participants"] = max_100(
-        resources_df["n_working_participants"]
-    )
-    return resources_df
-
-
-def add_raw_values(df_plot, df_raw):
-    df_raw_long = df_raw.melt(id_vars="timestamp", var_name="type", value_name="y")
-    df_plot["y_unit"] = df_raw_long["y"]
-    df_plot["x"] = df_plot["timestamp"].astype(int)
-    df_plot["timestamp"] = df_raw_long["timestamp"]
-    df_plot.dropna(inplace=True)
-    return df_plot
-
-
-def format_time_str(timestamp_series):
-    now = pd.to_datetime("now")
-    earliest = timestamp_series.min()
-
-    if now.day == earliest.day:
-        date_format = "%H:%M"
-    elif now.year == earliest.year:
-        date_format = "%m-%d %H:%M"
-    else:
-        date_format = "%Y-%m-%d %H:%M"
-
-    return [
-        str(ts)
-        for ts in pd.to_datetime(timestamp_series, unit="s").dt.strftime(date_format)
+    data = {"time": [int(row[0].timestamp() * 1000) for row in rows]}
+    for i, name in enumerate(SERIES, start=1):
+        data[name] = [None if row[i] is None else round(row[i], 3) for row in rows]
+    # Without page loads, the recorded loading time is 0.
+    data["response_time"] = [
+        time if n_requests else None
+        for time, n_requests in zip(data["response_time"], data["requests"])
     ]
+    return data
 
 
-def format_unit(type_list: list):
-    replacement_dict = {
-        "cpu_usage_pct": "CPU usage (%)",
-        "ram_usage_pct": "RAM usage (%)",
-        "disk_usage_pct": "Disk space usage (%)",
-        "median_response_time": "Median page loading time (%)",
-        "requests_per_minute": "Number of page loads",
-        "n_working_participants": "Total working participants",
+def resource_limits():
+    """Return when PsyNet warns about each resource, as percentages.
+
+    These are the limits of the notifications, see
+    ``Experiment.get_hardware_status``.
+    """
+    config = get_config()
+    usage = {
+        "warning": config.get("resource_warning_pct") * 100,
+        "danger": config.get("resource_danger_pct") * 100,
     }
-    return [replacement_dict.get(item, item) for item in type_list]
+    disk = psutil.disk_usage("/")
+    gb = 100 * 1024**3 / (disk.used + disk.free)
+    return {
+        "cpu": usage,
+        "memory": usage,
+        "disk": {
+            "warning": config.get("minimal_disk_space_warning_gb") * gb,
+            "danger": config.get("minimal_disk_space_danger_gb") * gb,
+        },
+    }
+
+
+def server_specs():
+    """Return the size of the server, as the experiment recorded it."""
+    from psynet.experiment import ExperimentStatus
+
+    status = ExperimentStatus.query.order_by(ExperimentStatus.id.desc()).first()
+    info = (status.extra_info or {}) if status else {}
+    return {
+        "cpu": info.get("cpu_specs"),
+        "memory": info.get("ram_specs"),
+        "disk": info.get("disk_specs"),
+    }

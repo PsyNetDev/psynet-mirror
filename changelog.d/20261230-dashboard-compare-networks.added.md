@@ -1,0 +1,1 @@
+The dashboard's **Networks** page has a new **Iterations** view, which compares how far networks have grown and shows what changes from one iteration to the next. The page also flags unusual networks: slow growth compared to similar networks, several failed nodes or trials, and trials that were left open.

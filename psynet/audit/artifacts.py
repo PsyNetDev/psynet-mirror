@@ -20,6 +20,11 @@ ARTIFACT_URL_PREFIX_ENV = "PSYNET_AUDIT_ARTIFACT_URL_PREFIX"
 LEGACY_ARTIFACT_URL_PREFIX_ENV = "PSYNETSK_ARTIFACT_URL_PREFIX"
 LEGACY_ATTEMPT_ARTIFACTS_DIR = "artifacts/challenges"
 STATIC_REF_RE = re.compile(r'(?:href|src)="/static/(?P<path>[^"]+)"')
+# Files of the monitor page that come from PsyNet rather than from Dallinger.
+PSYNET_MONITOR_STATIC_REFS = {
+    "css/psynet_dashboard.css",
+    "scripts/dashboard_networks.js",
+}
 # Large shared assets are published once under MONITOR_STATIC_ARTIFACTS_DIR.
 CENTRAL_MONITOR_STATIC_REFS = {"vis@4.17.0/dist/vis.min.js"}
 CREDENTIAL_REDACTIONS = (
@@ -75,6 +80,15 @@ def monitor_static_root() -> Path:
             "Install Dallinger (comes with PsyNet) to publish monitor snapshots."
         )
     return root.resolve()
+
+
+def monitor_static_source(ref: str) -> Path | None:
+    """Return the packaged file behind ``/static/<ref>``, or None if unknown."""
+    from importlib import resources
+
+    if ref in PSYNET_MONITOR_STATIC_REFS:
+        return Path(resources.files("psynet") / "resources" / ref)
+    return contained_path(monitor_static_root(), ref)
 
 
 def contained_path(root: Path, relative: str) -> Path | None:
@@ -183,6 +197,7 @@ def sanitize_html_artifact(path: Path) -> None:
           }
           .container { max-width: none; }
           #dashboard-navigation, #logout { display: none; }
+          .dashboard-sidebar, .dashboard-topbar { display: none; }
           #monitor-wrapper { display: flex; gap: 1rem; align-items: flex-start; }
           #sidebar { flex: 0 0 18rem; }
           #timeline-wrapper, #timeline, main { flex: 1 1 auto; min-width: 0; }
@@ -208,14 +223,13 @@ def sanitize_html_artifact(path: Path) -> None:
 
 
 def copy_monitor_static_assets(html_dir: Path, static_refs: list[str]) -> None:
-    """Copy Dallinger monitor assets next to a copied HTML artifact."""
+    """Copy the monitor page's assets next to a copied HTML artifact."""
 
-    root = monitor_static_root()
     html_root = html_dir.resolve()
     for ref in static_refs:
         if ref in CENTRAL_MONITOR_STATIC_REFS:
             continue
-        source = contained_path(root, ref)
+        source = monitor_static_source(ref)
         if source is None or not source.is_file():
             continue
         destination = contained_path(html_root, f"static/{ref}")
@@ -223,7 +237,7 @@ def copy_monitor_static_assets(html_dir: Path, static_refs: list[str]) -> None:
             continue
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
-        if ref == "scripts/network-monitor.js":
+        if ref in {"scripts/dashboard_networks.js", "scripts/network-monitor.js"}:
             disable_live_node_details(destination)
 
 
@@ -231,6 +245,8 @@ def disable_live_node_details(script_path: Path) -> None:
     """Avoid live dashboard fetches while preserving embedded JSON click details."""
 
     text = script_path.read_text(encoding="utf-8")
+    text = text.replace("const hasServer = true;", "const hasServer = false;")
+    # Snapshots from before PsyNet had its own page use Dallinger's script.
     text = text.replace(
         "$(custom_node).load('/dashboard/node_details/' + "
         "node.options.data.object_type + '/' + String(node.options.data.id));",

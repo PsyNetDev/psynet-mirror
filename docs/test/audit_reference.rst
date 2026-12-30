@@ -285,5 +285,5 @@ Monitor snapshots
 -----------------
 
 ``monitor.html`` snapshots are rewritten for static viewing and their
-``/static/...`` assets are copied from the installed Dallinger frontend. PsyNet
-does not vendor a second copy of those files.
+``/static/...`` assets are copied from the installed PsyNet and Dallinger
+packages.

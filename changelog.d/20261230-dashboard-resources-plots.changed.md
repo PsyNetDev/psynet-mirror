@@ -1,0 +1,1 @@
+The dashboard's **Resources** page has a plot in its own unit for each of CPU, memory, free disk space, working participants, page loads and page loading time, instead of one plot for all. It updates while it is open and marks values beyond PsyNet's warning limits.

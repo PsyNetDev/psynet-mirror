@@ -120,6 +120,17 @@ def test_sanitize_html_artifact_rewrites_monitor_snapshot(tmp_path: Path) -> Non
     )
 
 
+def test_monitor_snapshot_takes_psynet_files(tmp_path: Path) -> None:
+    from psynet.audit.artifacts import copy_monitor_static_assets
+
+    copy_monitor_static_assets(
+        tmp_path, ["css/psynet_dashboard.css", "scripts/dashboard_networks.js"]
+    )
+    assert (tmp_path / "static/css/psynet_dashboard.css").is_file()
+    script = tmp_path / "static/scripts/dashboard_networks.js"
+    assert "const hasServer = false;" in script.read_text(encoding="utf-8")
+
+
 def test_contained_path_rejects_traversal(tmp_path: Path) -> None:
     from psynet.audit.artifacts import contained_path
 

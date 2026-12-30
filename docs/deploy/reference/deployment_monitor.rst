@@ -12,17 +12,29 @@ running. The deploy or debug command prints its URL and user name (see
 :doc:`/deploy/running_a_study`). For SSH deployments, the password is saved in
 ``launch-info.json`` rather than printed (see :ref:`ssh_server_launch_info`).
 
+The menu on the left lists the dashboard's pages. On a phone, open it with the
+**Menu** button. The dashboard is light or dark, following your device's
+setting.
+
 Key features:
 
-- **Home page:** The experiment configuration, including the
+- **Config (home page):** The experiment configuration, including the
   **auto_recruit** switch, which turns automatic recruitment on or off
   while the experiment runs.
-- **Monitor > Networks:** View networks, nodes, parameters, and participant
-  answers. Click shapes for details.
+- **Monitor > Networks:** A plot of the networks. Each network is a tile with
+  its nodes in the order in which they grew. The dashed lines lead to each
+  node's trials and say which participant took them. Drag the plot to move it
+  and scroll to zoom. Select a network, node, trial, participant or arrow for
+  its details, such as the participant's answer and the trial's page.
+  You can search, sort and filter the networks. In very large experiments,
+  **Fit all** gives an overview in which failed trials are red; click a place
+  in it to zoom in there. See :ref:`dashboard_networks` for the comparison of
+  networks and for the flags.
 - **Monitor > Timeline:** Track participant counts, completions, and
-  failures. See all the modules in your experiment and their completion
-  percentages, the amount spent, and the spending limits, which you can
-  change here (see :doc:`/code/participants/payment`).
+  failures. See how many participants started, finished and left each module;
+  select a module for its details. The page also shows the amount spent and
+  the spending limits, which you can change here (see
+  :doc:`/code/participants/payment`).
 - **Monitor > Participants:** Look up a participant by their recruiter ID in
   the Worker ID field. The participant page shows their status and
   payments and a **Link for resuming session**. Participants whose bonus
@@ -31,8 +43,13 @@ Key features:
 - **Monitor > Errors:** Every recorded error with its stack trace; see
   :doc:`Error logging </deploy/reference/errors>`.
 - **Monitor > Logger:** A live stream of log output.
-- **Monitor > Resources:** The server's CPU, memory and disk usage.
-- **Database:** Browse the database tables.
+- **Monitor > Resources:** The server's CPU, memory and free disk space, the
+  number of working participants, and how many pages load and how fast. The
+  page updates every minute and marks values beyond the limits at which PsyNet
+  sends a warning (see :doc:`/reference/configuration`). Point at a plot to
+  read the values of that time in all of them, or drag across it to zoom in.
+- **Database:** Browse the database tables. Long values are cut short; select
+  a row to see them in full.
 - **Basic data:** A preview of the experiment's basic data, if
   ``get_basic_data`` is implemented.
 - **Export:** Export the data. See
@@ -42,6 +59,44 @@ Key features:
 
 This single-experiment dashboard is different from the deployment
 monitor described below, which shows *all* of your deployments at once.
+
+.. _dashboard_networks:
+
+Comparing networks
+^^^^^^^^^^^^^^^^^^
+
+The **Networks** page has two views, which you choose at the top right.
+**Tiles** shows how nodes, trials and participants are connected.
+**Iterations** is a table with a row for each network and a column for each
+iteration, to compare networks and iterations:
+
+- A bar next to each network shows how far it has come, so networks that grow
+  slowly have short bars. Without iterations, the bar counts finished trials.
+- The heading of each kind of network says how many of them have reached each
+  iteration.
+- Next to each node is its definition. Values that are the same as in the
+  iteration before are pale. Lists of numbers, such as those of Gibbs sampling,
+  are drawn as bars; point at the node to read the numbers.
+- Below each node are its trials, with the participants' IDs.
+
+Above the plot, the page lists unusual networks. Click a flag to see only
+these networks, and click a network for the reason. A network is flagged for:
+
+- **Slow growth:** It is far behind the median of the networks of the same kind
+  (trial maker, role, block and participant group): by a third of the median,
+  and by 1.5 times its square root, because small numbers vary by chance. For
+  example, a chain is flagged at iteration 1 if the median is 4. This needs at
+  least four networks. Networks that are full are never flagged, and those of a
+  single participant are compared once the participant is approved. Without
+  iterations, finished trials are compared.
+- **Failed nodes:** At least two of its nodes, and a fifth of them, failed.
+- **Failed trials:** At least three of its trials, and a third of them, failed.
+- **Abandoned trials:** A trial is still open, but its participant no longer
+  takes part.
+
+Failed nodes and trials do not count in networks of a single participant who
+failed. A flag is a hint, not an error: a slow network can also be the result of
+chance.
 
 The deployment monitor
 ----------------------

@@ -39,7 +39,6 @@ def app(db_session, deployment_info, monkeypatch):
                 {
                     "base/layout.html": layout,
                     "base/consent.html": layout,
-                    "base/dashboard.html": layout,
                     "layout.html": layout,
                 }
             ),

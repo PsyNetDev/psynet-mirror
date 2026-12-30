@@ -10,7 +10,7 @@
 {% block stylesheets %}
     {{ super() }}
     <link rel="stylesheet" href="/static/css/d3-tip.css">
-    <link rel="stylesheet" href="/static/css/bootstrap-select.min.css"></script>
+    <link rel="stylesheet" href="/static/css/bootstrap-select.min.css">
 {% endblock %}
 {% block body %}
     <h1>{{ title }}</h1>
@@ -77,6 +77,7 @@
         {{ make_card(params.lucid_responent_activity) }}
         {{ make_card(params.lucid_client_codes) }}
         {{ make_card(params.lucid_market_place_codes) }}
+        </div>
     {% endif %}
     {% if params.display_status_cards %}
         <h3>Metrics</h3>

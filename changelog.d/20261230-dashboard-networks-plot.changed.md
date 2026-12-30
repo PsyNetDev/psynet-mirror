@@ -1,0 +1,1 @@
+The dashboard's **Networks** page shows each network as a tile, with readable labels for nodes, trials and participants. Long chains and nodes with many trials take several columns, and the plot stays fast with thousands of networks. The details of a node or trial open next to the plot.

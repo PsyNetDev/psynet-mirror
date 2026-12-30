@@ -1,109 +1,63 @@
+{# scripts/dashboard_resources.js draws the plots and asks for newer data. #}
 {% extends "psynet_dashboard.html" %}
-{% block scripts %}
-    <script src="/static/scripts/d3.v4.js"></script>
-    <script src="/static/scripts/d3-tip.min.js"></script>
-    <script src="/static/scripts/d3-visualizations.js"></script>
-{% endblock %}
-{% block stylesheets %}
-    {{ super() }}
-    <link rel="stylesheet" href="/static/css/d3-tip.css">
-{% endblock %}
+{% macro plot(name, label, spec=none) %}
+<section class="resource-plot" data-measure="{{ name }}" aria-labelledby="{{ name }}-label">
+    <div class="resource-heading">
+        <h3 id="{{ name }}-label">{{ label }}</h3>
+        {% if spec %}<span>{{ spec }}</span>{% endif %}
+    </div>
+    <p class="resource-value"><strong></strong> <span class="resource-warning" hidden></span></p>
+    <p class="resource-note"></p>
+    <svg tabindex="0" role="img" aria-labelledby="{{ name }}-label"></svg>
+</section>
+{% endmacro %}
 {% block body %}
-    <style>
-        /* Bootstrap makes labels inline-block, which would size the inputs
-           relative to their label instead of the row. */
-        .selector label {
-            display: inline;
-        }
-
-        .selector input[type="range"] {
-            width: 35%;
-        }
-    </style>
     <h1>{{ title }}</h1>
+    <p class="resource-status" id="resource-status" role="status"></p>
 
-    {{ html }}
-    {% if data | length > 0 %}
-        <div class="selector">
-            <div>
-                <label>From <input type="range" id="range-from" step="1"></label>
-                <label>To <input type="range" id="range-to" step="1"></label>
-                <span id="min"></span>
-                <span class="seperator">-</span>
-                <span id="max"></span>
+    <div id="resource-monitor" hidden>
+        <div class="resource-toolbar">
+            <div class="btn-group dashboard-segments" role="group" aria-label="Time shown" id="time-range">
+                {% for minutes, label in [(30, "30 min"), (120, "2 h"), (720, "12 h"), (2880, "48 h")] %}
+                    <input type="radio" class="btn-check" name="time-range" id="range-{{ minutes }}" value="{{ minutes }}" autocomplete="off"{{ " checked" if minutes == 120 }}>
+                    <label class="btn btn-secondary" for="range-{{ minutes }}">{{ label }}</label>
+                {% endfor %}
             </div>
+            <span id="time-shown"></span>
+            <span class="resource-hint">Drag across a plot to zoom in.</span>
         </div>
-        <div id="lineplot"></div>
-        <script>
-            var data = {{ data | tojson }};
-            let x2timestamp = {};
-            data.forEach(function (d) {
-                x2timestamp[d.x] = d.timestamp;
-            });
-            const plotTimeWindow = 2 * 60;  // 2 hours, status recorded every minute
-            const max = Object.keys(x2timestamp).length - 1;
-            const value = max > plotTimeWindow ? plotTimeWindow : max;
-            const min = 0;
-            const margin = {"top": 10, "right": 30, "bottom": 30, "left": 40},
-                xLabel = "Time",
-                yLabel = "Usage",
-                height = 500,
-                yLimits = [0, 150];
 
+        <h2>Server</h2>
+        <div class="resource-grid">
+            {{ plot("cpu", "CPU in use", specs.cpu) }}
+            {{ plot("memory", "Memory in use", specs.memory) }}
+            {{ plot("disk", "Free disk space", "of " ~ specs.disk if specs.disk) }}
+        </div>
+        <h2>Participants</h2>
+        <div class="resource-grid">
+            {{ plot("participants", "Working participants") }}
+            {{ plot("requests", "Page loads per minute") }}
+            {{ plot("response_time", "Page loading time", "median") }}
+        </div>
 
-            function draw(start = min, end = max) {
-                $("#lineplot").empty();
-                let filteredData = data.filter(function (d) {
-                    return d.x >= start && d.x <= end;
-                });
-                let type2color = {};
-                const uniqueTypes = [...new Set(data.map(d => d.type))]
-                uniqueTypes.forEach(function (type, i) {
-                    type2color[type] = d3.schemeCategory10[i];
-                });
-
-                let tooltip = d3.tip().attr('class', 'd3-tip')
-                    .html(function (d) {
-                        let out = '<strong>' + d.timestamp + '</strong>';
-                        let color = d.type in type2color ? type2color[d.type] : 'black';
-                        out += '<br><span style="color:' + color + '; font-weight: bold">' + d.type + '</span> ';
-                        out += d.label;
-                        return out;
-                    });
-
-                linePlot('lineplot', filteredData, margin, xLabel, yLabel, tooltip, height, yLimits, type2color, x2timestamp);
-            }
-
-            // x counts back from the newest status, so the inputs run from -max
-            // (oldest) to 0 (newest).
-            function createSlider() {
-                const inputs = [document.getElementById("range-from"), document.getElementById("range-to")];
-                inputs.forEach(function (input) {
-                    input.min = -max;
-                    input.max = -min;
-                });
-                inputs[0].value = -value;
-                inputs[1].value = -min;
-
-                function update() {
-                    const values = inputs.map(input => input.valueAsNumber);
-                    const start = -Math.max(...values);
-                    const end = -Math.min(...values);
-                    $("#max").text(x2timestamp[start]);
-                    $("#min").text(x2timestamp[end]);
-                    draw(start, end);
-                }
-
-                inputs.forEach(input => input.addEventListener("input", update));
-                update();
-            }
-
-            document.addEventListener("DOMContentLoaded", createSlider);
-        </script>
-    {% endif %}
-
+        <details id="resource-table">
+            <summary>Show as a table</summary>
+            <div class="table-responsive">
+                <table class="table">
+                    <thead>
+                        <tr><th>Time</th><th>CPU</th><th>Memory</th><th>Free disk</th><th>Participants</th><th>Page loads</th><th>Loading time</th></tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+        </details>
+    </div>
 {% endblock %}
-{% block libs %}
-    {{ super() }}
-
+{% block scripts %}
+    <script>
+        window.resourceData = {{ data | tojson }};
+        window.resourceLimits = {{ limits | tojson }};
+    </script>
+    <script src="/static/scripts/d3.v4.js"></script>
+    <script src="/static/scripts/dashboard_resources.js"></script>
 {% endblock %}

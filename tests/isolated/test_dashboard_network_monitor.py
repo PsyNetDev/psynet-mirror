@@ -42,10 +42,27 @@ def test_dashboard_monitoring_includes_trials_as_infos(launched_experiment, tria
     response = session.get(f"{launched_experiment.base_url}/dashboard/monitoring")
     assert response.status_code == 200
     assert "KeyError" not in response.text
-    assert "Experiment Monitoring" in response.text
+    assert "<h1>Networks</h1>" in response.text
 
     page_structure = _network_structure_from_monitoring_html(response.text)
     page_matched = [row for row in page_structure["infos"] if row.get("id") == trial.id]
     assert len(page_matched) == 1
     assert page_matched[0]["origin_id"] == trial.node_id
     assert page_matched[0]["object_type"] == "Trial"
+
+    # "Only networks and sources" leaves out everything but the first nodes.
+    response = session.get(
+        f"{launched_experiment.base_url}/dashboard/monitoring?collapsed=on"
+    )
+    assert response.status_code == 200
+    collapsed = _network_structure_from_monitoring_html(response.text)
+    assert len(collapsed["networks"]) == len(page_structure["networks"])
+    assert {node["degree"] for node in collapsed["nodes"]} == {0}
+    assert collapsed["infos"] == []
+
+    # The page asks for a trial's preview under the type that its row gives.
+    preview = session.get(
+        f"{launched_experiment.base_url}/dashboard/node_details/Trial/{trial.id}"
+    )
+    assert preview.status_code == 200
+    assert "Prompt" in preview.text

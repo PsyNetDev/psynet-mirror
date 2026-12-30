@@ -1,0 +1,1909 @@
+/*
+ * The experimenter dashboard, in PsyNet's own look: Inter, neutral grays and
+ * soft tiles without outlines, the same as participant pages, audit reports
+ * and the documentation. Color is left for plots and for what needs attention.
+ *
+ * Most pages come from Dallinger or from experimenters and use Bootstrap's
+ * classes, so the colors are set through Bootstrap's own variables wherever it
+ * has one. Such a page then follows without changes. base/dashboard.html sets
+ * data-bs-theme from the reader's light or dark setting.
+ *
+ * The --psynet-* names and values follow participant.css.
+ */
+@font-face {
+    font-family: Inter;
+    font-weight: 400;
+    font-display: swap;
+    src: url("fonts/font-files/Inter-Regular.woff2?v=e06f6b1bc553")
+        format("woff2");
+}
+
+@font-face {
+    font-family: Inter;
+    font-weight: 500;
+    font-display: swap;
+    src: url("fonts/font-files/Inter-Medium.woff2?v=0ff3e94614e1")
+        format("woff2");
+}
+
+@font-face {
+    font-family: Inter;
+    font-weight: 700;
+    font-display: swap;
+    src: url("fonts/font-files/Inter-Bold.woff2?v=fa888127b6da")
+        format("woff2");
+}
+
+:root {
+    color-scheme: light;
+    --psynet-surface: #ffffff;
+    --psynet-surface-rgb: 255, 255, 255;
+    --psynet-surface-sunken: #f7f7f8;
+    --psynet-tile: #f3f3f4;
+    --psynet-tile-rgb: 243, 243, 244;
+    --psynet-tile-hover: #e6e6e8;
+    --psynet-tile-hover-rgb: 230, 230, 232;
+    --psynet-border: #e6e6e8;
+    --psynet-control-border: #85858a;
+    --psynet-text: #1b1b1d;
+    --psynet-text-rgb: 27, 27, 29;
+    --psynet-text-muted: #626266;
+    --psynet-text-muted-rgb: 98, 98, 102;
+    --psynet-accent-solid: #1b1b1d;
+    --psynet-accent-solid-contrast: #ffffff;
+    --psynet-accent-hover: #3f3f44;
+    --psynet-danger: #c0454c;
+    --psynet-danger-rgb: 192, 69, 76;
+    --psynet-danger-soft: #fbeff0;
+    --psynet-warning: #9a6700;
+    --psynet-warning-rgb: 154, 103, 0;
+    --psynet-warning-soft: #fbf3e2;
+    --psynet-success: #2f7d5b;
+    --psynet-success-soft: #e9f4ee;
+    --psynet-success-rgb: 47, 125, 91;
+    --psynet-radius: 20px;
+    --psynet-radius-sm: 12px;
+    --psynet-radius-button: 2rem;
+    --psynet-font-sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    --psynet-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+        "Liberation Mono", monospace;
+}
+
+[data-bs-theme="dark"] {
+    color-scheme: dark;
+    --psynet-surface: #111112;
+    --psynet-surface-rgb: 17, 17, 18;
+    --psynet-surface-sunken: #161618;
+    --psynet-tile: #1c1c1e;
+    --psynet-tile-rgb: 28, 28, 30;
+    --psynet-tile-hover: #2c2c30;
+    --psynet-tile-hover-rgb: 44, 44, 48;
+    --psynet-border: #2c2c30;
+    --psynet-control-border: #85858a;
+    --psynet-text: #f2f2f3;
+    --psynet-text-rgb: 242, 242, 243;
+    --psynet-text-muted: #a9a9ae;
+    --psynet-text-muted-rgb: 169, 169, 174;
+    --psynet-accent-solid: #d5d5d8;
+    --psynet-accent-solid-contrast: #1b1b1d;
+    --psynet-accent-hover: #f2f2f3;
+    --psynet-danger: #e08084;
+    --psynet-danger-rgb: 224, 128, 132;
+    --psynet-danger-soft: #33242a;
+    --psynet-warning: #d0a14a;
+    --psynet-warning-rgb: 208, 161, 74;
+    --psynet-warning-soft: #302818;
+    --psynet-success: #5aaa84;
+    --psynet-success-soft: #1a2b23;
+    --psynet-success-rgb: 90, 170, 132;
+}
+
+/* Bootstrap's variables. Its dark theme sets them again, hence both selectors. */
+:root,
+[data-bs-theme="dark"] {
+    --bs-font-monospace: var(--psynet-font-mono);
+    --bs-body-font-family: var(--psynet-font-sans);
+    --bs-body-font-size: 0.9375rem;
+    --bs-body-line-height: 1.55;
+    --bs-body-bg: var(--psynet-surface);
+    --bs-body-bg-rgb: var(--psynet-surface-rgb);
+    --bs-body-color: var(--psynet-text);
+    --bs-body-color-rgb: var(--psynet-text-rgb);
+    --bs-heading-color: var(--psynet-text);
+    --bs-emphasis-color: var(--psynet-text);
+    --bs-emphasis-color-rgb: var(--psynet-text-rgb);
+    --bs-secondary-color: var(--psynet-text-muted);
+    --bs-tertiary-bg: var(--psynet-tile);
+    --bs-tertiary-bg-rgb: var(--psynet-tile-rgb);
+    --bs-light-rgb: var(--psynet-tile-rgb);
+    --bs-secondary-rgb: var(--psynet-text-muted-rgb);
+    --bs-primary-rgb: var(--psynet-text-rgb);
+    --bs-danger-rgb: var(--psynet-danger-rgb);
+    --bs-warning-rgb: var(--psynet-warning-rgb);
+    --bs-success-rgb: var(--psynet-success-rgb);
+    --bs-border-color: var(--psynet-border);
+    --bs-border-radius: var(--psynet-radius-sm);
+    --bs-link-color-rgb: var(--psynet-text-rgb);
+    --bs-link-hover-color-rgb: var(--psynet-text-muted-rgb);
+    --bs-code-color: inherit;
+}
+
+body {
+    letter-spacing: -0.006em;
+}
+
+/* ------------------------------------------------------------------ */
+/* Frame: menu and page                                                */
+/* ------------------------------------------------------------------ */
+
+.dashboard-content {
+    max-width: 1440px;
+    min-width: 0;
+    padding: 1.5rem 1.25rem 4rem;
+}
+
+.dashboard-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.75rem 1.25rem;
+    background: var(--psynet-surface-sunken);
+}
+
+.dashboard-topbar-title,
+.dashboard-brand span {
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+
+.dashboard-sidebar {
+    --bs-offcanvas-width: 17rem;
+    --bs-offcanvas-bg: var(--psynet-surface-sunken);
+    --bs-offcanvas-border-width: 0;
+}
+
+.dashboard-sidebar-inner {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    padding: 1.25rem 0.75rem;
+    overflow-y: auto;
+    background: var(--psynet-surface-sunken);
+}
+
+.dashboard-brand {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0 0.75rem 1.25rem;
+    line-height: 1.35;
+}
+
+.dashboard-brand-link {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.625rem;
+    color: inherit;
+    text-decoration: none;
+}
+
+.dashboard-brand img {
+    flex: none;
+}
+
+.dashboard-nav-link,
+.dashboard-nav-group > summary {
+    display: block;
+    padding: 0.4rem 0.75rem;
+    border-radius: var(--psynet-radius-button);
+    color: var(--psynet-text-muted);
+    font-size: 0.875rem;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+    text-decoration: none;
+}
+
+.dashboard-nav-link:hover,
+.dashboard-nav-group > summary:hover {
+    background: var(--psynet-tile);
+    color: var(--psynet-text);
+}
+
+.dashboard-nav-link[aria-current="page"] {
+    background: var(--psynet-tile-hover);
+    color: var(--psynet-text);
+}
+
+.dashboard-nav-group {
+    margin: 0.5rem 0;
+}
+
+.dashboard-nav-group > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--psynet-text);
+    cursor: pointer;
+    list-style: none;
+}
+
+.dashboard-nav-group > summary::-webkit-details-marker {
+    display: none;
+}
+
+.dashboard-nav-group > summary::after {
+    content: "";
+    width: 0.4rem;
+    height: 0.4rem;
+    margin-right: 0.25rem;
+    border: solid var(--psynet-text-muted);
+    border-width: 0 1.5px 1.5px 0;
+    rotate: -45deg;
+}
+
+.dashboard-nav-group[open] > summary::after {
+    rotate: 45deg;
+}
+
+.dashboard-nav-group > .dashboard-nav-link {
+    margin-left: 0.75rem;
+}
+
+.dashboard-logout {
+    align-self: flex-start;
+    margin: 1.5rem 0.75rem 0;
+}
+
+@media (min-width: 992px) {
+    .psynet-dashboard {
+        display: flex;
+    }
+
+    .dashboard-sidebar {
+        flex: 0 0 15rem;
+    }
+
+    .dashboard-sidebar-inner {
+        position: sticky;
+        top: 0;
+        height: 100vh;
+    }
+
+    .dashboard-content {
+        flex: 1;
+        padding: 2.25rem 2.5rem 5rem;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Text                                                                */
+/* ------------------------------------------------------------------ */
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+    letter-spacing: -0.02em;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+
+h1 {
+    margin: 0 0 1rem;
+    font-size: 1.75rem;
+}
+
+h2 {
+    margin: 2rem 0 0.75rem;
+    font-size: 1.1875rem;
+}
+
+h3 {
+    margin: 1.75rem 0 0.75rem;
+    font-size: 1.0625rem;
+}
+
+h4,
+h5,
+h6 {
+    font-size: 1rem;
+}
+
+.dashboard-content > p {
+    max-width: 48rem;
+}
+
+.dashboard-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    margin-bottom: 1rem;
+}
+
+.dashboard-title > * {
+    margin: 0;
+}
+
+/* A choice between a few options, as one pill. */
+.dashboard-segments {
+    border-radius: var(--psynet-radius-button);
+    background: var(--psynet-tile-hover);
+}
+
+.dashboard-segments > .btn {
+    margin-left: 0;
+    border-radius: var(--psynet-radius-button) !important;
+}
+
+code,
+pre {
+    font-size: 0.8125rem;
+}
+
+:not(pre) > code {
+    padding: 0.1em 0.4em;
+    border-radius: 6px;
+    background: rgb(120 120 128 / 14%);
+    overflow-wrap: anywhere;
+}
+
+.dashboard-content pre {
+    margin: 0;
+    padding: 0.875rem 1rem;
+    overflow: auto;
+    border-radius: var(--psynet-radius-sm);
+    background: var(--psynet-tile);
+    color: var(--psynet-text);
+}
+
+/* Highlighted code: its library assumes a light page. */
+.psynet-dashboard :is(pre, code)[class*="language-"] {
+    color: inherit;
+    font-family: var(--psynet-font-mono);
+    font-size: 0.8125rem;
+    text-shadow: none;
+}
+
+.psynet-dashboard pre[class*="language-"] {
+    margin: 0;
+    background: var(--psynet-tile);
+}
+
+.psynet-dashboard pre .token {
+    background: none;
+    color: inherit;
+}
+
+.psynet-dashboard pre .token.comment {
+    color: var(--psynet-text-muted);
+}
+
+.psynet-dashboard pre .token:is(.string, .triple-quoted-string) {
+    color: var(--psynet-success);
+}
+
+.psynet-dashboard pre .token.keyword {
+    font-weight: 700;
+}
+
+/* ------------------------------------------------------------------ */
+/* Controls                                                            */
+/* ------------------------------------------------------------------ */
+
+.btn {
+    --bs-btn-border-radius: var(--psynet-radius-button);
+    --bs-btn-border-radius-sm: var(--psynet-radius-button);
+    --bs-btn-padding-x: 1.1rem;
+    --bs-btn-border-width: 0;
+    --bs-btn-font-size: 0.875rem;
+    font-weight: 500;
+}
+
+.btn-sm {
+    --bs-btn-padding-y: 0.3rem;
+    --bs-btn-padding-x: 0.85rem;
+    --bs-btn-font-size: 0.8125rem;
+}
+
+.btn-primary {
+    --bs-btn-bg: var(--psynet-accent-solid);
+    --bs-btn-color: var(--psynet-accent-solid-contrast);
+    --bs-btn-hover-bg: var(--psynet-accent-hover);
+    --bs-btn-hover-color: var(--psynet-accent-solid-contrast);
+    --bs-btn-active-bg: var(--psynet-accent-hover);
+    --bs-btn-active-color: var(--psynet-accent-solid-contrast);
+    --bs-btn-disabled-bg: var(--psynet-accent-solid);
+    --bs-btn-disabled-color: var(--psynet-accent-solid-contrast);
+}
+
+/* The other colors carried no meaning of their own; only danger does. */
+.btn-secondary,
+.btn-outline-secondary,
+.btn-light,
+.btn-subtle,
+.btn-success,
+.btn-info,
+.btn-warning,
+.btn-danger {
+    --bs-btn-bg: var(--psynet-tile-hover);
+    --bs-btn-color: var(--psynet-text);
+    --bs-btn-hover-bg: var(--psynet-border);
+    --bs-btn-hover-color: var(--psynet-text-muted);
+    --bs-btn-active-bg: var(--psynet-accent-solid);
+    --bs-btn-active-color: var(--psynet-accent-solid-contrast);
+    --bs-btn-disabled-bg: var(--psynet-tile-hover);
+    --bs-btn-disabled-color: var(--psynet-text);
+}
+
+.btn-danger {
+    --bs-btn-bg: var(--psynet-danger-soft);
+    --bs-btn-color: var(--psynet-danger);
+    --bs-btn-hover-bg: var(--psynet-danger);
+    --bs-btn-hover-color: var(--psynet-surface);
+    --bs-btn-active-bg: var(--psynet-danger);
+    --bs-btn-active-color: var(--psynet-surface);
+    --bs-btn-disabled-bg: var(--psynet-danger-soft);
+    --bs-btn-disabled-color: var(--psynet-danger);
+}
+
+.btn-link {
+    --bs-btn-color: var(--psynet-text);
+    --bs-btn-hover-color: var(--psynet-text-muted);
+    --bs-btn-active-color: var(--psynet-text-muted);
+}
+
+/* Dallinger's login page: a plain form without Bootstrap's classes. */
+.dashboard-login .dashboard-content {
+    max-width: 24rem;
+    margin: 12vh auto 0;
+}
+
+.dashboard-login label {
+    color: var(--psynet-text-muted);
+    font-size: 0.875rem;
+}
+
+.dashboard-login input:is([type="text"], [type="password"]) {
+    width: 100%;
+    margin-top: 0.35rem;
+    padding: 0.6rem 1rem;
+    border: 0;
+    border-radius: 14px;
+    background: var(--psynet-tile);
+    color: var(--psynet-text);
+}
+
+.dashboard-login input[type="submit"] {
+    padding: 0.55rem 1.4rem;
+    border: 0;
+    border-radius: var(--psynet-radius-button);
+    background: var(--psynet-accent-solid);
+    color: var(--psynet-accent-solid-contrast);
+    font-weight: 500;
+}
+
+.dashboard-login input[type="submit"]:hover {
+    background: var(--psynet-accent-hover);
+}
+
+.btn:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+input:not(.form-control):focus-visible {
+    outline: 2px solid var(--psynet-control-border);
+    outline-offset: 2px;
+    box-shadow: none;
+}
+
+.form-label,
+.dashboard-field > label {
+    margin-bottom: 0.35rem;
+    color: var(--psynet-text-muted);
+    font-size: 0.8125rem;
+    font-weight: 500;
+}
+
+.form-control,
+.form-select {
+    padding: 0.5rem 1rem;
+    border: 0;
+    border-radius: 14px;
+    background-color: var(--psynet-tile);
+    font-size: 0.9375rem;
+}
+
+.form-select {
+    padding-right: 2.25rem;
+}
+
+.form-control:focus,
+.form-select:focus {
+    background-color: var(--psynet-tile);
+    box-shadow: inset 0 0 0 2px var(--psynet-control-border);
+}
+
+.form-control::placeholder {
+    color: var(--psynet-text-muted);
+}
+
+.input-group {
+    gap: 0.5rem;
+}
+
+/* Bootstrap joins the parts of a group; here they stand apart. */
+.input-group > :is(.form-control, .form-select, .btn, .btn-group),
+.input-group > .btn-group > .btn {
+    margin-left: 0 !important;
+    border-radius: 14px !important;
+}
+
+.input-group > .btn-group {
+    gap: 0.25rem;
+}
+
+input[type="checkbox"],
+input[type="radio"],
+input[type="range"] {
+    accent-color: var(--psynet-accent-solid);
+}
+
+.form-check-input {
+    border-color: var(--psynet-control-border);
+    background-color: var(--psynet-surface);
+}
+
+.form-check-input:checked {
+    border-color: var(--psynet-success);
+    background-color: var(--psynet-success);
+}
+
+.form-check-input[type="radio"]:checked {
+    border-color: var(--psynet-accent-solid);
+    background-color: var(--psynet-accent-solid);
+}
+
+.form-check-input:focus {
+    border-color: var(--psynet-control-border);
+    box-shadow: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tables                                                              */
+/* ------------------------------------------------------------------ */
+
+.table,
+.table-dark {
+    --bs-table-bg: transparent;
+    --bs-table-striped-bg: transparent;
+    --bs-table-hover-bg: var(--psynet-tile);
+    --bs-table-active-bg: var(--psynet-tile);
+    --bs-table-border-color: var(--psynet-border);
+    font-size: 0.875rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.table > :not(caption) > * > * {
+    padding: 0.625rem 0.75rem;
+    border-bottom-color: var(--psynet-border);
+}
+
+.table > thead {
+    --bs-table-color: var(--psynet-text-muted);
+    vertical-align: bottom;
+}
+
+.table > thead th {
+    color: var(--psynet-text-muted);
+    font-size: 0.8125rem;
+    font-weight: 500;
+}
+
+.table > :is(tbody, :not(thead)) th {
+    font-weight: 500;
+}
+
+.table-warning {
+    --bs-table-bg: var(--psynet-warning-soft);
+    --bs-table-color: var(--psynet-text);
+}
+
+/* Names in a table break between words, not inside them. */
+td > code {
+    overflow-wrap: break-word;
+}
+
+/* A table's text lines up with the headings above it. */
+.table > :not(caption) > * > :first-child {
+    padding-left: 0;
+}
+
+.table-hover > tbody > tr > :first-child,
+.table-warning > :first-child {
+    padding-left: 0.75rem;
+}
+
+.table-hover > thead > tr > :first-child {
+    padding-left: 0.75rem;
+}
+
+.table-responsive {
+    margin-bottom: 1rem;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tiles, messages, dialogs                                            */
+/* ------------------------------------------------------------------ */
+
+.dashboard-tile,
+.card {
+    border: 0;
+    border-radius: var(--psynet-radius);
+    background: var(--psynet-tile);
+}
+
+.dashboard-tile {
+    margin-bottom: 1rem;
+    padding: 1.125rem 1.25rem;
+}
+
+.dashboard-tile > :first-child {
+    margin-top: 0;
+}
+
+.dashboard-tile > :last-child {
+    margin-bottom: 0;
+}
+
+.dashboard-tile pre,
+.dashboard-tile .form-control,
+.card pre,
+.bg-light .card,
+.accordion-body pre {
+    background-color: var(--psynet-surface);
+}
+
+.card {
+    --bs-card-spacer-x: 1.25rem;
+    --bs-card-spacer-y: 1.125rem;
+}
+
+.card > .list-group {
+    --bs-list-group-bg: transparent;
+}
+
+
+/* Cards next to each other are equally tall. */
+.row > [class*="col"]:has(> .card) {
+    display: flex;
+}
+
+/* Colored cards keep readable text; the color is in the value and its tint. */
+.card:is(.bg-success, .bg-warning, .bg-danger) {
+    background: var(--psynet-card-tint) !important;
+    color: var(--psynet-text) !important;
+}
+
+.card:is(.bg-success, .bg-warning, .bg-danger) .card-text {
+    color: var(--psynet-card-ink);
+    font-size: 1.25rem;
+    font-weight: 600;
+}
+
+.card.bg-success {
+    --psynet-card-tint: var(--psynet-success-soft);
+    --psynet-card-ink: var(--psynet-success);
+}
+
+.card.bg-warning {
+    --psynet-card-tint: var(--psynet-warning-soft);
+    --psynet-card-ink: var(--psynet-warning);
+}
+
+.card.bg-danger {
+    --psynet-card-tint: var(--psynet-danger-soft);
+    --psynet-card-ink: var(--psynet-danger);
+}
+
+.list-group-item {
+    --bs-list-group-item-padding-x: 1.25rem;
+}
+
+.collapse.bg-light {
+    margin-bottom: 1rem;
+    border-radius: var(--psynet-radius);
+}
+
+.alert {
+    padding: 1rem 1.25rem;
+    border: 0;
+    border-radius: var(--psynet-radius);
+    background: var(--psynet-tile);
+    color: var(--psynet-text);
+}
+
+.alert-warning {
+    background: var(--psynet-warning-soft);
+}
+
+.alert-warning .table {
+    --bs-table-hover-bg: rgb(120 120 128 / 12%);
+    --bs-table-active-bg: rgb(120 120 128 / 12%);
+}
+
+.alert-danger {
+    background: var(--psynet-danger-soft);
+}
+
+.alert > :last-child {
+    margin-bottom: 0;
+}
+
+.accordion {
+    --bs-accordion-border-width: 0;
+    --bs-accordion-bg: var(--psynet-tile);
+    --bs-accordion-active-bg: var(--psynet-tile);
+    --bs-accordion-active-color: var(--psynet-text);
+    --bs-accordion-btn-focus-box-shadow: inset 0 0 0 2px var(--psynet-control-border);
+    --bs-accordion-border-radius: var(--psynet-radius);
+    --bs-accordion-inner-border-radius: var(--psynet-radius);
+}
+
+.accordion-item {
+    margin-bottom: 0.5rem;
+    border-radius: var(--psynet-radius) !important;
+}
+
+.accordion-header {
+    margin: 0;
+}
+
+.accordion-button {
+    border-radius: var(--psynet-radius) !important;
+    font-weight: 500;
+    box-shadow: none !important;
+}
+
+.accordion-button::after,
+.accordion-button:not(.collapsed)::after {
+    background-image: none;
+    width: 0.5rem;
+    height: 0.5rem;
+    margin-right: 0.25rem;
+    border: solid var(--psynet-text-muted);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+}
+
+.accordion-button:not(.collapsed)::after {
+    transform: rotate(225deg);
+}
+
+.accordion-body {
+    padding-top: 0;
+}
+
+.modal {
+    --bs-modal-bg: var(--psynet-surface);
+    --bs-modal-border-width: 0;
+    --bs-modal-border-radius: var(--psynet-radius);
+    --bs-modal-header-border-width: 0;
+    --bs-modal-footer-border-width: 0;
+}
+
+.modal-header h5,
+.modal-header h2 {
+    margin: 0;
+    font-size: 1.0625rem;
+}
+
+.dropdown-menu,
+.popover {
+    --bs-dropdown-border-width: 0;
+    --bs-dropdown-border-radius: var(--psynet-radius-sm);
+    --bs-dropdown-link-active-bg: var(--psynet-tile-hover);
+    --bs-dropdown-link-active-color: var(--psynet-text);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 14px 40px -12px rgb(0 0 0 / 30%);
+}
+
+.badge {
+    --bs-badge-font-weight: 500;
+}
+
+/* A state in words, with a dot for what is going on now. */
+.dashboard-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    white-space: nowrap;
+}
+
+.dashboard-status::before {
+    content: "";
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--psynet-border);
+    box-shadow: inset 0 0 0 1px var(--psynet-control-border);
+}
+
+.dashboard-status-active::before {
+    background: var(--psynet-success);
+    box-shadow: none;
+}
+
+.dashboard-status-done::before {
+    background: var(--psynet-text);
+    box-shadow: none;
+}
+
+/* A row of labelled fields, each with its own button. */
+.dashboard-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+    gap: 1rem;
+}
+
+.dashboard-field {
+    margin: 0;
+}
+
+/* Statistics from Dallinger: color only for failures. */
+.statistics-key {
+    font-family: inherit;
+}
+
+.statistics-value {
+    font-weight: 500;
+}
+
+.dashboard-tile .nowrap,
+.card .nowrap {
+    white-space: normal;
+}
+
+.no-failures {
+    color: inherit;
+}
+
+.some-failures {
+    color: var(--psynet-warning);
+}
+
+.all-failures {
+    color: var(--psynet-danger);
+}
+
+/* The details of the module that is selected in the timeline. */
+#element-details {
+    min-height: 0;
+    max-height: none;
+    margin-top: 1rem;
+    padding: 1.125rem 1.25rem;
+    border: 0;
+    border-radius: var(--psynet-radius);
+    background: var(--psynet-tile);
+    overflow: auto;
+}
+
+/* Nothing is selected yet. */
+#element-details:not(:has(*)) {
+    display: none;
+}
+
+#element-details pre {
+    background: var(--psynet-surface);
+}
+
+#element-details .node-details {
+    padding: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Networks                                                            */
+/* ------------------------------------------------------------------ */
+
+.network-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.75rem 1rem;
+    margin-bottom: 1rem;
+}
+
+.network-search {
+    flex: 1 1 14rem;
+    max-width: 24rem;
+}
+
+#max-networks {
+    width: 6.5rem;
+}
+
+.network-toolbar .btn-group > .btn {
+    min-width: 2.5rem;
+}
+
+.network-toolbar-buttons {
+    display: flex;
+    align-self: stretch;
+    align-items: flex-end;
+    gap: 0.5rem;
+}
+
+.network-toolbar-buttons .btn {
+    height: 2.4375rem;
+}
+
+.network-toolbar-buttons [aria-expanded="true"] {
+    background: var(--psynet-accent-solid);
+    color: var(--psynet-accent-solid-contrast);
+}
+
+.network-panel {
+    margin-bottom: 1rem;
+    padding: 1.125rem 1.25rem;
+    border-radius: var(--psynet-radius);
+    background: var(--psynet-tile);
+}
+
+.network-panel h2,
+.network-panel legend {
+    float: none;
+    margin: 0 0 0.5rem;
+    font-size: 0.875rem;
+    font-weight: 700;
+}
+
+.network-panel fieldset + fieldset,
+.network-panel fieldset + form {
+    margin-top: 1.25rem;
+}
+
+.network-statistics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    gap: 1.25rem 2rem;
+}
+
+.network-statistics ul {
+    margin: 0;
+}
+
+.network-choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.25rem;
+}
+
+.network-choices label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.network-choices .form-check-input {
+    margin: 0;
+}
+
+.network-ids {
+    max-height: 11rem;
+    margin-bottom: 0.75rem;
+    overflow: auto;
+}
+
+.network-ids label {
+    min-width: 3.5rem;
+}
+
+.network-flags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+    color: var(--psynet-text-muted);
+    font-size: 0.875rem;
+}
+
+.network-flags[hidden] {
+    display: none;
+}
+
+.network-flag {
+    padding: 0.2rem 0.75rem;
+    border: 0;
+    border-radius: var(--psynet-radius-button);
+    background: var(--psynet-warning-soft);
+    color: var(--psynet-warning);
+}
+
+.network-flag:hover {
+    box-shadow: inset 0 0 0 1px currentcolor;
+}
+
+.network-flag[aria-pressed="true"] {
+    background: var(--psynet-warning);
+    color: var(--psynet-surface);
+}
+
+.network-reasons {
+    margin: 0 0 1rem;
+    padding: 0.75rem 1rem;
+    border-radius: var(--psynet-radius-sm);
+    background: var(--psynet-warning-soft);
+    color: var(--psynet-warning);
+    font-size: 0.875rem;
+    list-style: none;
+}
+
+.network-frame {
+    position: relative;
+    height: max(26rem, calc(100vh - 20.5rem));
+    border: 1px solid var(--psynet-border);
+    border-radius: var(--psynet-radius);
+    background: var(--psynet-surface);
+    overflow: hidden;
+}
+
+#mynetwork {
+    height: 100%;
+    border: 0;
+    cursor: grab;
+}
+
+#mynetwork:active {
+    cursor: grabbing;
+}
+
+#mynetwork .vis-network:focus {
+    outline: none;
+}
+
+.psynet-dashboard div.vis-network-tooltip {
+    padding: 0.4rem 0.7rem;
+    border: 0;
+    border-radius: 10px;
+    background: var(--psynet-accent-solid);
+    box-shadow: none;
+    color: var(--psynet-accent-solid-contrast);
+    font-family: var(--psynet-font-sans);
+    font-size: 0.8125rem;
+}
+
+.network-empty {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    margin: 0;
+    color: var(--psynet-text-muted);
+}
+
+.network-empty[hidden] {
+    display: none;
+}
+
+/* Next to the plot's headings, where there are no tiles. */
+.network-zoom {
+    position: absolute;
+    top: 1rem;
+    right: 1rem;
+}
+
+.network-zoom:has(~ #network-details:not([hidden])) {
+    right: calc(min(23rem, 45%) + 1.5rem);
+}
+
+/* The table of the iterations. It scrolls in both directions, while the names
+   and the numbers of the iterations stay. */
+#network-iterations {
+    display: none;
+    height: 100%;
+    overflow: auto;
+    overscroll-behavior-x: contain;
+}
+
+.has-iterations #network-iterations {
+    display: block;
+}
+
+.has-iterations :is(#mynetwork, .network-zoom),
+.network-frame:not(.has-iterations)
+    ~ .network-legend
+    :is(.network-key-iterations) {
+    display: none;
+}
+
+.iterations-page {
+    position: relative;
+    min-width: 100%;
+}
+
+.iterations-axis {
+    position: sticky;
+    z-index: 2;
+    top: 0;
+    height: 36px;
+    border-bottom: 1px solid var(--psynet-border);
+    background: var(--psynet-surface);
+    color: var(--psynet-text-muted);
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 35px;
+}
+
+.iterations-axis > span,
+.iterations-count,
+.iterations-cell {
+    position: absolute;
+    top: 0;
+    width: var(--column);
+    padding: 0 0.5rem;
+}
+
+.iterations-row {
+    position: absolute;
+    right: 0;
+    left: 0;
+    border-bottom: 1px solid var(--psynet-border);
+}
+
+.iterations-name {
+    position: sticky;
+    z-index: 1;
+    left: 0;
+    width: var(--names);
+    height: 100%;
+    padding: 0.45rem 1rem 0;
+    background: var(--psynet-surface);
+    font-size: 0.8125rem;
+    line-height: 1.35;
+}
+
+.iterations-axis .iterations-name {
+    padding-block: 0;
+    line-height: 35px;
+}
+
+.iterations-title {
+    display: flex;
+    justify-content: space-between;
+    color: var(--psynet-text-muted);
+    font-size: 0.75rem;
+}
+
+.iterations-group,
+.iterations-group .iterations-name {
+    background: var(--psynet-tile);
+}
+
+.iterations-group .iterations-name > * {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.iterations-group .iterations-name span,
+.iterations-count {
+    color: var(--psynet-text-muted);
+}
+
+.iterations-count {
+    padding-block: 0.55rem 0;
+    font-size: 0.75rem;
+}
+
+.iterations-count .iterations-bar {
+    max-width: 5rem;
+}
+
+.iterations-bar {
+    display: block;
+    height: 6px;
+    margin-top: 0.3rem;
+    border-radius: 3px;
+    background: var(--psynet-tile-hover);
+    overflow: hidden;
+}
+
+.iterations-bar > span {
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+    background: var(--psynet-accent-solid);
+}
+
+.is-flagged .iterations-bar > span {
+    background: var(--psynet-warning);
+}
+
+.iterations-flags {
+    display: block;
+    margin-top: 0.25rem;
+    overflow: hidden;
+    color: var(--psynet-warning);
+    font-size: 0.75rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#network-iterations button {
+    border: 0;
+    font-size: 0.75rem;
+    white-space: nowrap;
+}
+
+#network-iterations button:hover,
+#network-iterations .is-selected {
+    outline: 2px solid var(--psynet-text);
+    outline-offset: 1px;
+}
+
+#network-iterations .iterations-network {
+    padding: 0;
+    border-radius: 4px;
+    background: none;
+    color: var(--psynet-text);
+    font-size: 0.8125rem;
+}
+
+.iterations-cell {
+    padding-top: 0.45rem;
+}
+
+.iteration-node {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-content: start;
+    gap: 0.3rem 0.4rem;
+    height: 50px;
+}
+
+.iteration-id {
+    padding: 0 0.5rem;
+    border-radius: 1rem;
+    line-height: 1.25rem;
+}
+
+.iteration-content {
+    align-self: center;
+    overflow: hidden;
+    font-size: 0.8125rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.iteration-content .is-same {
+    color: var(--psynet-text-muted);
+    opacity: 0.6;
+}
+
+.iteration-content.is-numeric {
+    display: flex;
+    justify-self: start;
+    align-items: flex-end;
+    gap: 2px;
+    height: 1.25rem;
+    border-bottom: 1px solid var(--psynet-border);
+}
+
+.is-numeric > span {
+    width: 8px;
+    min-width: 1px;
+    border-radius: 2px 2px 0 0;
+    background: var(--psynet-text);
+}
+
+.is-numeric > .is-same {
+    background: var(--psynet-control-border);
+    opacity: 0.45;
+}
+
+.iteration-trials {
+    display: flex;
+    grid-column: 1 / -1;
+    gap: 0.25rem;
+    color: var(--psynet-text-muted);
+    font-size: 0.75rem;
+    line-height: 1.125rem;
+}
+
+.iteration-trial {
+    min-width: 1.5rem;
+    padding: 0 0.35rem;
+    border-radius: 0.6rem;
+    background: color-mix(in srgb, var(--color) 24%, var(--psynet-surface));
+    color: var(--psynet-text);
+}
+
+.iteration-trial.is-open {
+    background: none;
+    box-shadow: inset 0 0 0 1.5px var(--color);
+}
+
+.network-legend {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.25rem 1.5rem;
+    margin-top: 0.75rem;
+    color: var(--psynet-text-muted);
+    font-size: 0.8125rem;
+}
+
+.network-legend ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.network-legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.network-key {
+    width: 0.8rem;
+    height: 0.8rem;
+    border-radius: 50%;
+    background: var(--psynet-control-border);
+}
+
+.network-key-trial {
+    width: 1.5rem;
+    border-radius: 1rem;
+    background: rgb(133 133 138 / 30%);
+}
+
+.network-key-failed {
+    background: var(--psynet-danger);
+}
+
+.network-key-one {
+    width: 1.5rem;
+    border-radius: 1rem;
+    background: linear-gradient(
+        90deg,
+        #257de0 33%,
+        #f2a600 33% 66%,
+        #00b894 66%
+    );
+}
+
+.network-key-many {
+    background: var(--psynet-accent-solid);
+}
+
+#network-details {
+    position: absolute;
+    inset: 0.75rem 0.75rem 0.75rem auto;
+    width: min(23rem, 45%);
+    min-height: 0;
+    max-height: none;
+    margin: 0;
+    padding: 1.125rem 1.25rem;
+    border: 0;
+    border-radius: var(--psynet-radius);
+    background: var(--psynet-surface);
+    box-shadow: 0 0 0 1px var(--psynet-border), 0 18px 50px -18px rgb(0 0 0 / 35%);
+    overflow: auto;
+}
+
+#network-details[hidden] {
+    display: none;
+}
+
+/* The table makes room for the details. */
+#network-iterations:has(~ #network-details:not([hidden])) {
+    width: calc(100% - min(23rem, 45%) - 1.5rem);
+}
+
+#network-details header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+}
+
+#network-details h2 {
+    margin: 0 0 0.75rem;
+    font-size: 1.125rem;
+    overflow-wrap: anywhere;
+}
+
+#network-details h3 {
+    margin: 1.25rem 0 0.25rem;
+    font-size: 0.875rem;
+}
+
+#network-details dl {
+    display: grid;
+    grid-template-columns: minmax(6rem, auto) 1fr;
+    gap: 0.35rem 1rem;
+    margin: 0 0 1rem;
+    font-size: 0.875rem;
+}
+
+#network-details dt {
+    color: var(--psynet-text-muted);
+    font-weight: 400;
+}
+
+#network-details dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+#network-details summary {
+    padding: 0.35rem 0;
+    font-size: 0.875rem;
+    font-weight: 500;
+}
+
+#network-details pre {
+    margin: 0 0 0.5rem;
+    background: var(--psynet-tile);
+    font-size: 0.75rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+#network-details .node-details:not(:empty) {
+    margin-bottom: 0.75rem;
+    padding: 0.875rem 1rem;
+    border-radius: var(--psynet-radius-sm);
+    background: var(--psynet-tile);
+    font-size: 0.875rem;
+    overflow: auto;
+}
+
+#network-details .node-details:empty {
+    display: none;
+}
+
+/* ModularPage.visualize gives these a white background and a black border. */
+.dashboard-content :is(#prompt-visualization, #response-visualization) {
+    border-color: var(--psynet-border) !important;
+    border-radius: var(--psynet-radius-sm);
+    background-color: var(--psynet-surface) !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Resources                                                           */
+/* ------------------------------------------------------------------ */
+
+.resource-status {
+    margin-bottom: 1.25rem;
+    color: var(--psynet-text-muted);
+}
+
+.resource-late {
+    color: var(--psynet-danger);
+    font-weight: 500;
+}
+
+.resource-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.25rem;
+}
+
+.resource-hint,
+.resource-heading span,
+.resource-note {
+    color: var(--psynet-text-muted);
+    font-size: 0.8125rem;
+}
+
+.resource-hint {
+    margin-left: auto;
+}
+
+#resource-monitor > h2 {
+    margin: 1.75rem 0 0.75rem;
+    font-size: 1.125rem;
+}
+
+.resource-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.5rem), 1fr));
+    gap: 1rem;
+}
+
+.resource-plot {
+    --resource-color: #257de0;
+    min-width: 0;
+    padding: 1rem 1.125rem 0.75rem;
+    border-radius: var(--psynet-radius);
+    background: var(--psynet-tile);
+}
+
+[data-bs-theme="dark"] .resource-plot {
+    --resource-color: #338ced;
+}
+
+.resource-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+}
+
+.resource-heading h3 {
+    margin: 0;
+    line-height: 1.5rem;
+    font-size: 0.9375rem;
+    font-weight: 500;
+}
+
+.resource-value {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.75rem;
+    margin: 0.25rem 0 0;
+    font-size: 1.875rem;
+    line-height: 1.2;
+}
+
+.resource-value strong {
+    font-weight: 700;
+}
+
+.resource-warning {
+    padding: 0.2rem 0.65rem;
+    border-radius: 1rem;
+    background: var(--psynet-warning-soft);
+    color: var(--psynet-warning);
+    font-size: 0.8125rem;
+    font-weight: 500;
+}
+
+[data-level="danger"] .resource-warning {
+    background: var(--psynet-danger-soft);
+    color: var(--psynet-danger);
+}
+
+.resource-warning[hidden] {
+    display: none;
+}
+
+.resource-note {
+    margin: 0 0 0.5rem;
+}
+
+.resource-plot svg {
+    display: block;
+    width: 100%;
+    height: 150px;
+    border-radius: 6px;
+    cursor: crosshair;
+    touch-action: pan-y;
+    user-select: none;
+}
+
+.resource-grid-lines line {
+    stroke: var(--psynet-tile-hover);
+}
+
+.resource-grid-lines text {
+    fill: var(--psynet-text-muted);
+    font-size: 0.6875rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.resource-line {
+    fill: none;
+    stroke: var(--resource-color);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.resource-area {
+    fill: var(--resource-color);
+    fill-opacity: 0.12;
+}
+
+.resource-dot {
+    fill: var(--resource-color);
+    stroke: var(--psynet-tile);
+    stroke-width: 2;
+}
+
+.resource-limit {
+    stroke: var(--psynet-text-muted);
+    stroke-width: 1.5;
+    stroke-dasharray: 6 4;
+}
+
+.resource-cursor {
+    stroke: var(--psynet-text-muted);
+    pointer-events: none;
+}
+
+.dashboard-content .resource-plot svg .resource-selection {
+    fill: var(--resource-color);
+    fill-opacity: 0.18;
+}
+
+#resource-table {
+    margin-top: 1.75rem;
+}
+
+#resource-table .table-responsive {
+    max-height: 28rem;
+}
+
+#resource-table td,
+#resource-table th {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ */
+/* Pages that come with Dallinger                                      */
+/* ------------------------------------------------------------------ */
+
+.dashboard-content #log-container {
+    height: calc(100vh - 17rem);
+    min-height: 20rem;
+    margin-top: 0.75rem;
+    border-radius: var(--psynet-radius);
+    background: var(--psynet-tile);
+    color: var(--psynet-text);
+}
+
+.dashboard-content #log td {
+    padding: 0.1rem 0.75rem 0.1rem 0;
+}
+
+.dashboard-content #log tr.highlight {
+    background: var(--psynet-warning-soft);
+}
+
+.dashboard-content #log .line_number {
+    color: var(--psynet-text-muted);
+}
+
+/* Dallinger writes the level's color on the level and the message. Only the
+   level needs it, and in a shade that is readable on the page. */
+.dashboard-content #log td[style] {
+    color: var(--psynet-text-muted) !important;
+}
+
+.dashboard-content #log td > span[style] {
+    color: inherit !important;
+}
+
+.dashboard-content #log .status-success td[style] {
+    color: var(--psynet-success) !important;
+}
+
+.dashboard-content #log .status-warning td[style] {
+    color: var(--psynet-warning) !important;
+}
+
+.dashboard-content #log :is(.status-error, .status-critical) td[style] {
+    color: var(--psynet-danger) !important;
+}
+
+.level-checkbox {
+    color: var(--psynet-text) !important;
+    font-size: 0.8125rem;
+    font-weight: 500 !important;
+}
+
+#info-text {
+    display: block;
+    max-width: 48rem;
+    margin-bottom: 1rem;
+}
+
+/* The database table is as wide as it needs, so it scrolls in a box of its own
+   with the column names in view. DataTables sets the width on the element. */
+#database-wrapper #database-table {
+    display: block;
+    width: 100% !important;
+    max-height: calc(100vh - 16rem);
+    margin: 0.75rem 0 !important;
+    border: 0;
+    overflow: auto;
+}
+
+#database-table > * > tr,
+#database-table > * > tr > * {
+    border-width: 0 0 1px;
+}
+
+#database-table > thead > tr > th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--psynet-surface);
+    white-space: nowrap;
+}
+
+/* One line for each row, so that a long value does not stretch the others.
+   Selecting a row shows its values in full. */
+#database-table > tbody td {
+    max-width: 22rem;
+    overflow: hidden;
+    cursor: pointer;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#database-table > tbody > tr.selected > td {
+    overflow-wrap: break-word;
+    white-space: normal;
+}
+
+#database-table td > code {
+    padding: 0;
+    background: none;
+    overflow-wrap: inherit;
+}
+
+#database-table_info::after {
+    content: " Select a row to see its long values in full.";
+}
+
+/* DataTables colors its rows through these; a stripe in the page's own color
+   does not show. */
+.psynet-dashboard {
+    --dt-row-selected: var(--psynet-tile-hover-rgb);
+    --dt-row-selected-text: var(--psynet-text-rgb);
+    --dt-row-stripe: var(--psynet-surface-rgb);
+}
+
+.dataTables_processing > div > div {
+    background: var(--psynet-text-muted) !important;
+}
+
+.dataTables_wrapper .dataTables_filter label {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.dataTables_wrapper :is(.dataTables_filter, .dataTables_length, .dataTables_info) {
+    color: var(--psynet-text-muted);
+    font-size: 0.875rem;
+}
+
+.dataTables_wrapper .dataTables_filter .form-control {
+    margin: 0;
+}
+
+.pagination {
+    --bs-pagination-border-width: 0;
+    --bs-pagination-border-radius: var(--psynet-radius-button);
+    --bs-pagination-color: var(--psynet-text-muted);
+    --bs-pagination-bg: transparent;
+    --bs-pagination-hover-bg: var(--psynet-tile);
+    --bs-pagination-hover-color: var(--psynet-text);
+    --bs-pagination-focus-bg: var(--psynet-tile);
+    --bs-pagination-focus-color: var(--psynet-text);
+    --bs-pagination-active-bg: var(--psynet-tile-hover);
+    --bs-pagination-active-color: var(--psynet-text);
+    --bs-pagination-disabled-bg: transparent;
+    --bs-pagination-disabled-color: var(--psynet-text-muted);
+}
+
+.page-link {
+    border-radius: var(--psynet-radius-button) !important;
+}
+
+.dt-buttons.btn-group {
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.dt-buttons.btn-group > .btn,
+.dt-buttons.btn-group > .btn-group > .btn {
+    margin-left: 0;
+    border-radius: var(--psynet-radius-button) !important;
+}
+
+.psynet-dashboard .dtsp-searchPane .dataTables_scrollBody {
+    border: 0;
+    border-radius: var(--psynet-radius-sm);
+    background: var(--psynet-tile) !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Plots: PsyNet's d3 plots are drawn in black                         */
+/* ------------------------------------------------------------------ */
+
+.dashboard-content svg text {
+    fill: var(--psynet-text-muted);
+    font-family: var(--psynet-font-sans);
+}
+
+.dashboard-content svg rect:not([fill]) {
+    fill: var(--psynet-text-muted);
+}
+
+.dashboard-content svg rect[style*="black"] {
+    fill: var(--psynet-text-muted) !important;
+}
+
+.dashboard-content svg [stroke="black"] {
+    stroke: var(--psynet-text-muted);
+}
+
+.dashboard-content svg .domain,
+.dashboard-content svg .tick line {
+    stroke: var(--psynet-border);
+}
+
+.psynet-dashboard .d3-tip {
+    padding: 0.625rem 0.875rem;
+    border: 0;
+    border-radius: var(--psynet-radius-sm);
+    background: var(--psynet-surface);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 14px 40px -12px rgb(0 0 0 / 30%);
+    color: var(--psynet-text);
+    font-size: 0.8125rem;
+}
+
+@media (max-width: 767.98px) {
+    .dashboard-content > .table {
+        overflow-wrap: anywhere;
+    }
+
+    .dashboard-content > .table th:first-child {
+        width: 45%;
+    }
+
+    .dashboard-content .row > .col-4 {
+        width: 100%;
+    }
+
+    /* The details follow the plot instead of covering it. */
+    .network-frame {
+        height: auto;
+    }
+
+    #mynetwork,
+    #network-iterations {
+        height: 60vh;
+    }
+
+    #network-iterations:has(~ #network-details:not([hidden])) {
+        width: auto;
+    }
+
+    .iterations-title > span {
+        display: none;
+    }
+
+    .network-empty,
+    .network-zoom:has(~ #network-details:not([hidden])) {
+        right: 1rem;
+    }
+
+    #network-details {
+        position: static;
+        width: auto;
+        border-top: 1px solid var(--psynet-border);
+        border-radius: 0;
+        box-shadow: none;
+    }
+}

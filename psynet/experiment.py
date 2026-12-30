@@ -1510,7 +1510,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             if key in route_names:
                 tabs[route_names.index(key)].title = title
 
-        _rename("monitoring", "Networks")
+        _rename("dashboard.dashboard_monitoring", "Networks")
         return tabs
 
     @classmethod
@@ -5535,7 +5535,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         files.extend(
             [
                 (
-                    # Warning: this won't affect templates that already exist in Dallinger
+                    # These win over Dallinger's templates of the same name, such as
+                    # base/dashboard.html.
                     resources.files("psynet") / "templates",
                     "/templates",
                 ),
@@ -5568,6 +5569,16 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                     resources.files("psynet")
                     / "resources/scripts/dashboard_timeline.js",
                     "/static/scripts/dashboard_timeline.js",
+                ),
+                (
+                    resources.files("psynet")
+                    / "resources/scripts/dashboard_resources.js",
+                    "/static/scripts/dashboard_resources.js",
+                ),
+                (
+                    resources.files("psynet")
+                    / "resources/scripts/dashboard_networks.js",
+                    "/static/scripts/dashboard_networks.js",
                 ),
                 (
                     resources.files("psynet")
@@ -5669,6 +5680,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 (
                     resources.files("psynet") / "resources/css/participant.css",
                     "/static/css/participant.css",
+                ),
+                (
+                    resources.files("psynet") / "resources/css/psynet_dashboard.css",
+                    "/static/css/psynet_dashboard.css",
                 ),
                 (
                     resources.files("psynet") / "resources/css/dashboard_timeline.css",
@@ -9000,16 +9015,27 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         Dallinger's network monitor still expects an ``infos`` list linked to
         nodes via ``origin_id``. PsyNet trials live in the ``trial`` table and
         use ``node_id``, so we substitute trial rows and alias ``origin_id``.
+
+        ``collapsed`` returns only the networks and their first nodes. Dallinger
+        looks for its own ``Source`` class there, which PsyNet's nodes do not use,
+        and fails if it finds none.
         """
+        if collapsed:
+            nodes = self.summarize_table("node", network_roles, network_ids)
+            return {
+                "networks": self.summarize_table("network", network_roles, network_ids),
+                "nodes": [node for node in nodes if node["type"] == "TrialSource"],
+                "vectors": [],
+                "infos": [],
+                "participants": [],
+                "trans": [],
+            }
+
         structure = super().network_structure(
             network_roles=network_roles,
             network_ids=network_ids,
-            collapsed=collapsed,
             transformations=transformations,
         )
-        if collapsed:
-            return structure
-
         trials = self.summarize_table("trial", network_roles, network_ids)
         structure["infos"] = _trials_as_network_monitor_infos(trials)
         return structure

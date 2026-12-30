@@ -1,64 +1,62 @@
 {% extends "psynet_dashboard.html" %}
-{% block scripts %}
-
-{% endblock %}
 {% block stylesheets %}
 {{ super() }}
+<style>
+    .dashboard-error > summary {
+        cursor: pointer;
+    }
+    .dashboard-error + .dashboard-error {
+        margin-top: 0.75rem;
+    }
+    .dashboard-error[open] > * + * {
+        margin-top: 0.75rem;
+    }
+    .dashboard-error dl {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 0.25rem 1rem;
+        margin-bottom: 0;
+    }
+    .dashboard-error dt {
+        color: var(--psynet-text-muted);
+        font-weight: 400;
+    }
+    .dashboard-error dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+    }
+</style>
 {% endblock %}
 {% block body %}
-
-{% macro print_errors(errors) %}
-    <table class="table table-striped">
-        <thead>
-            <tr>
-                <th>Token</th>
-                <th>Time</th>
-                <th>Traceback</th>
-                <th>Additional information</th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for error in errors %}
-                <tr>
-                    <td>
-                        <code>{{ error.token }}</code>
-                        {% if error.log_line_number %}
-                        <a class="btn btn-primary mt-3" href="{{ url_for('dashboard.dashboard_logger', start=[error.log_line_number - 10, 0]|max, end=error.log_line_number + 10, highlight=error.log_line_number) }}">
-                            View in logs
-                        </a>
-                        {% endif %}
-                    </td>
-                    <td>{{ error.creation_time }}</td>
-                    <td><pre>{{ error.traceback }}</pre></td>
-                    <td>
-                        <div style="overflow-y: scroll; height: 100%">
-                            <code>{{ error.ids }}</code>
-                        </div>
-                    </td>
-                </tr>
-            {% endfor %}
-        </tbody>
-    </table>
-{% endmacro %}
-
-
 <h1>{{ title }}</h1>
-{% if error_summary | length == 0 %}
-    <p>No errors found</p>
+{% if not error_summary %}
+    <p class="text-muted">No errors so far.</p>
 {% else %}
-    {% for error_kind, error_msg_summary in error_summary.items() %}
-        <h4>{{ error_kind }}</h4>
-        {% for error_msg, errors in error_msg_summary.items() %}
-            <h5>{{ error_msg }}</h5>
-            <span class="text-muted">{{errors | length}} error(s)</span>
-            {{print_errors(errors)}}
-        {% endfor %}
-    {% endfor %}
+    <p class="text-muted">Every error since the experiment was launched, grouped by type and message.</p>
 {% endif %}
-
-
-{% endblock %}
-{% block libs %}
-{{ super() }}
-
+{% for error_kind, errors_by_message in error_summary.items() %}
+    <h2>{{ error_kind }}</h2>
+    {% for message, errors in errors_by_message.items() %}
+        <section class="dashboard-tile">
+            <h3>{{ message or "No message" }}</h3>
+            {% for error in errors %}
+                <details class="dashboard-error"{% if loop.first %} open{% endif %}>
+                    <summary>{{ error.creation_time }}</summary>
+                    <pre>{{ error.traceback }}</pre>
+                    <dl>
+                        <dt>Token</dt>
+                        <dd><code>{{ error.token }}</code></dd>
+                        {% for name, value in error.ids.items() if value is not none %}
+                            <dt>{{ name }}</dt>
+                            <dd><code>{{ value }}</code></dd>
+                        {% endfor %}
+                    </dl>
+                    {% if error.log_line_number %}
+                        <p class="mb-0"><a class="btn btn-secondary btn-sm" href="{{ url_for('dashboard.dashboard_logger', start=[error.log_line_number - 10, 0]|max, end=error.log_line_number + 10, highlight=error.log_line_number) }}">View in logs</a></p>
+                    {% endif %}
+                </details>
+            {% endfor %}
+        </section>
+    {% endfor %}
+{% endfor %}
 {% endblock %}

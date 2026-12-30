@@ -42,10 +42,10 @@ async function failSyncGroupParticipant(button) {
 <h1>{{ title }}</h1>
 
 {% if grouper_progress and grouper_progress | length > 0 %}
-<h2 class="h5 mt-3">Grouper progress</h2>
+<h2>Grouper progress</h2>
 <p class="text-muted">Participants currently waiting at each grouper; groups form when the required number is reached.</p>
 <div class="table-responsive mb-4">
-    <table class="table table-sm table-striped">
+    <table class="table">
         <thead>
             <tr>
                 <th>Grouper</th>
@@ -71,6 +71,7 @@ async function failSyncGroupParticipant(button) {
 </div>
 {% endif %}
 
+<h2>Groups</h2>
 {% if groups | length == 0 %}
     <p class="text-muted">No sync groups found.</p>
 {% else %}
@@ -80,7 +81,7 @@ async function failSyncGroupParticipant(button) {
         Hover over a member to see why.
     </p>
     <div class="table-responsive">
-        <table class="table table-striped table-hover">
+        <table class="table">
             <thead>
                 <tr>
                     <th>ID</th>
@@ -103,23 +104,23 @@ async function failSyncGroupParticipant(button) {
                     <td>{{ g.group_type }}</td>
                     <td>
                         {% if g.status == "active" %}
-                        <span class="badge bg-success">Active</span>
+                        <span class="dashboard-status dashboard-status-active">Active</span>
                         {% elif g.status == "finished" %}
-                        <span class="badge bg-info text-dark" title="Every member still in the group has reached the end of the experiment.">Finished</span>
+                        <span class="dashboard-status dashboard-status-done" title="Every member still in the group has reached the end of the experiment.">Finished</span>
                         {% else %}
-                        <span class="badge bg-secondary">Closed</span>
+                        <span class="dashboard-status">Closed</span>
                         {% endif %}
                     </td>
                     <td>
                         <strong>{{ g.n_active_participants }}</strong>
                         <span class="text-muted">(</span>{% for p in g.participants %}{% if p.can_fail_manually %}<button
                             type="button"
-                            class="btn btn-link btn-sm p-0 align-baseline text-success"
+                            class="btn btn-link btn-sm p-0 align-baseline"
                             data-fail-url="{{ url_for('dashboard.manual_fail_sync_group_participant', sync_group_id=g.id, participant_id=p.id) }}"
                             data-participant-id="{{ p.id }}"
                             title="Status: {{ p.status }}"
                             onclick="showParticipantActionModal(this)"
-                        >{{ p.id }}</button>{% else %}<span class="{% if not p.active_in_group %}text-decoration-line-through {% endif %}{% if p.failed %}text-danger{% elif not p.active_in_group %}text-muted{% else %}text-success{% endif %}" title="{% if not p.active_in_group %}Left group{% if p.removal_reason %}: {{ p.removal_reason }}{% endif %}. {% endif %}Status: {{ p.status }}{% if p.failed_reason %}. Failed: {{ p.failed_reason }}{% endif %}">{{ p.id }}</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}<span class="text-muted">)</span>
+                        >{{ p.id }}</button>{% else %}<span class="{% if not p.active_in_group %}text-decoration-line-through {% endif %}{% if p.failed %}text-danger{% elif not p.active_in_group %}text-muted{% endif %}" title="{% if not p.active_in_group %}Left group{% if p.removal_reason %}: {{ p.removal_reason }}{% endif %}. {% endif %}Status: {{ p.status }}{% if p.failed_reason %}. Failed: {{ p.failed_reason }}{% endif %}">{{ p.id }}</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}<span class="text-muted">)</span>
                     </td>
                     <td>
                         {% if g.leader_id is not none %}

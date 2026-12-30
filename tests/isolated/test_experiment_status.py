@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 import pytest
 from dallinger import db
 
-from psynet.experiment import Experiment, Request, get_experiment
+from psynet.dashboard.resources import summarize_resource_use
+from psynet.experiment import Experiment, ExperimentStatus, Request, get_experiment
 from psynet.participant import Participant
 from psynet.pytest_psynet import path_to_test_experiment
 
@@ -110,3 +111,29 @@ def test_request_statistics_cover_only_the_lookback_window(db_session):
         "median_response_time": pytest.approx(0.3),
         "requests_per_minute": 2,
     }
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_resource_summary_covers_two_days_and_can_continue(db_session):
+    now = datetime.datetime.now()
+    for hours_ago, cpu, requests in [(60, 1, 1), (2, 20, 0), (1, 30, 5)]:
+        status = ExperimentStatus(
+            cpu_usage_pct=cpu, requests_per_minute=requests, median_response_time=0.2
+        )
+        status.creation_time = now - datetime.timedelta(hours=hours_ago)
+        db.session.add(status)
+    db.session.flush()
+
+    data = summarize_resource_use()
+    assert data["cpu"] == [20, 30]
+    assert data["memory"] == [None, None]
+    # A minute without page loads has no loading time.
+    assert data["response_time"] == [None, 0.2]
+
+    # The page asks for what came after the last value that it has.
+    first, last = data["time"]
+    assert summarize_resource_use(since=first)["cpu"] == [30]
+    assert summarize_resource_use(since=last)["time"] == []

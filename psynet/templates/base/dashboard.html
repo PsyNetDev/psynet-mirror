@@ -1,0 +1,112 @@
+{#
+  The frame of every dashboard page, PsyNet's and Dallinger's.
+
+  Deployments copy PsyNet's templates before Dallinger's and keep the first
+  copy, so this file replaces Dallinger's base/dashboard.html. Keep the same
+  blocks as the original: Dallinger's own pages (configuration, networks,
+  database, logger, development, sign-in) extend this template too, and so do
+  tabs written by experimenters.
+
+  The colors are in resources/css/psynet_dashboard.css.
+#}
+{% macro nav_link(tab, current) %}
+<a class="dashboard-nav-link" href="{{ tab.url() }}"{% if current %} aria-current="page"{% endif %}>{{ tab.title }}</a>
+{% endmacro %}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>{% block title %}{% if title %}{{ title }} · {% endif %}{{ experiment.label or "PsyNet" }}{% endblock %}</title>
+    <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}">
+    <script>
+      // Before the stylesheets, so that a dark page never flashes white.
+      (function () {
+        const dark = window.matchMedia("(prefers-color-scheme: dark)");
+        const apply = () => document.documentElement.setAttribute("data-bs-theme", dark.matches ? "dark" : "light");
+        apply();
+        dark.addEventListener("change", apply);
+      })();
+    </script>
+    {% block replace_stylesheets %}
+      <link rel="stylesheet" href="{{ url_for('static', filename='css/bootstrap.min.css') }}" type="text/css">
+      <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}" type="text/css">
+      <link rel="stylesheet" href="{{ url_for('static', filename='css/psynet_dashboard.css') }}" type="text/css">
+      {% block stylesheets %}
+      {% endblock %}
+    {% endblock %}
+    {% block head %}
+    {% endblock %}
+  </head>
+  <body class="psynet-dashboard{% if request.endpoint == "dashboard.login" %} dashboard-login{% endif %}">
+    {% block navigation %}
+    {% if request.endpoint != "dashboard.login" %}
+    <header class="dashboard-topbar d-lg-none">
+      <span class="dashboard-topbar-title">{{ experiment.label or "Dashboard" }}</span>
+      <button type="button" class="btn btn-secondary btn-sm" data-bs-toggle="offcanvas" data-bs-target="#dashboard-sidebar" aria-controls="dashboard-sidebar">Menu</button>
+    </header>
+    <aside class="dashboard-sidebar offcanvas-lg offcanvas-start" id="dashboard-sidebar" tabindex="-1" aria-label="Dashboard menu">
+      <div class="dashboard-sidebar-inner">
+        <div class="dashboard-brand">
+          <a class="dashboard-brand-link" href="{{ url_for('dashboard.dashboard_index') }}">
+            <img src="{{ url_for('static', filename='favicon.svg') }}" alt="" width="26" height="24">
+            <span>{{ experiment.label or "Dashboard" }}</span>
+          </a>
+          <button type="button" class="btn-close d-lg-none" data-bs-dismiss="offcanvas" data-bs-target="#dashboard-sidebar" aria-label="Close menu"></button>
+        </div>
+        <nav id="dashboard-navigation" aria-label="Dashboard">
+          {% for tab in config.get('dashboard_tabs', ()) %}
+            {% if tab.has_children %}
+              {# Children can share a route and differ in their query, as the database tables do. #}
+              {% set state = namespace(current=none) %}
+              {% set children = tab | list %}
+              {% for child in children %}
+                {% if child.route_name == request.endpoint and (not child.params or child.url() == request.full_path) %}
+                  {% set state.current = child.url() %}
+                {% endif %}
+              {% endfor %}
+              {# The database has an entry for each table, so it starts folded. #}
+              <details class="dashboard-nav-group"{% if tab.route_name != "dashboard.dashboard_database" or tab.route_name == request.endpoint %} open{% endif %}>
+                <summary>{{ tab.title }}</summary>
+                {% for child in children %}
+                  {{ nav_link(child, child.url() == state.current) }}
+                {% endfor %}
+              </details>
+            {% else %}
+              {{ nav_link(tab, tab.route_name == request.endpoint) }}
+            {% endif %}
+          {% endfor %}
+        </nav>
+        <script>
+          // The database's menu is long; keep the current table in view.
+          document.querySelector("#dashboard-navigation [aria-current]")?.scrollIntoView({ block: "nearest" });
+        </script>
+        {% if not request.headers.get('AUTHORIZATION') %}
+        <a class="btn btn-secondary btn-sm dashboard-logout" href="{{ url_for('dashboard.logout') }}">Log out</a>
+        {% endif %}
+      </div>
+    </aside>
+    {% endif %}
+    {% endblock %}
+    <div class="dashboard-content">
+      {% block messages %}
+        {% for category, message in get_flashed_messages(with_categories=true) %}
+        <div class="alert alert-{{ category }}" role="alert">{{ message }}</div>
+        {% endfor %}
+      {% endblock %}
+      {% block body %}
+      {% endblock %}
+      <footer>
+        {% block footer %}
+        {% endblock %}
+      </footer>
+    </div>
+    {% block libs %}
+    <script src="{{ url_for('static', filename='scripts/jquery-4.0.0.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='scripts/bootstrap.bundle.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='scripts/clipboard.min.js') }}"></script>
+    {% endblock %}
+    {% block scripts %}
+    {% endblock %}
+  </body>
+</html>
