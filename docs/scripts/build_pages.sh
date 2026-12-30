@@ -29,7 +29,6 @@ STABLE_TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 PRERELEASE_TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+(rc|a)[0-9]+$'
 
 pip install -e '.[dev]'
-pip install furo pydata-sphinx-theme
 
 git fetch --tags --force origin "$ALPHA_REF"
 python "$SCRIPT" --default-branch "$ALPHA_REF" --output "$SWITCHER_JSON"

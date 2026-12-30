@@ -1,0 +1,89 @@
+{#- The page around the docs. Its navigation comes from docs/_ext/site_theme.py. -#}
+{%- macro branch(groups) -%}
+  {%- for group in groups if group["items"] -%}
+    {%- if group.caption %}<p class="caption">{{ group.caption }}</p>{% endif -%}
+    <ul>
+    {%- for item in group["items"] %}
+      <li{% if item.groups %} class="open"{% endif %}><a href="{{ item.name if item.external else pathto(item.name) }}"{% if item.current %} aria-current="page"{% endif %}>{{ item.title }}</a>{{ branch(item.groups) }}</li>
+    {%- endfor -%}
+    </ul>
+  {%- endfor -%}
+{%- endmacro -%}
+{%- set wide = not (tree and tree[0]["items"]) -%}
+{%- set titlesuffix = " | " ~ docstitle -%}
+<!DOCTYPE html>
+<html lang="{{ language or "en" }}" data-content_root="{{ content_root }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+{{ metatags }}
+{%- block htmltitle %}
+<title>{{ title | striptags | e }}{{ titlesuffix }}</title>
+{%- endblock %}
+{% include "site_head.html" %}
+{%- if favicon_url %}
+<link rel="icon" href="{{ favicon_url | e }}">
+{%- endif %}
+{%- block css %}
+{%- for css in css_files %}
+{{ css_tag(css) if css.filename else "" }}
+{%- endfor %}
+{%- endblock %}
+{%- block scripts %}
+{%- for js in script_files %}
+{{ js_tag(js) }}
+{%- endfor %}
+<script src="{{ pathto("_static/site.js", 1) }}" defer></script>
+<script src="{{ pathto("_static/docs.js", 1) }}" defer></script>
+{%- endblock %}
+{%- block linktags %}
+{%- if hasdoc("genindex") %}
+<link rel="index" title="Index" href="{{ pathto("genindex") }}">
+{%- endif %}
+<link rel="search" title="Search" href="{{ pathto("search") }}">
+{%- if next %}
+<link rel="next" title="{{ next.title | striptags | e }}" href="{{ next.link | e }}">
+{%- endif %}
+{%- if prev %}
+<link rel="prev" title="{{ prev.title | striptags | e }}" href="{{ prev.link | e }}">
+{%- endif %}
+{%- endblock %}
+{%- block extrahead %}{% endblock %}
+</head>
+<body>
+{% include "site_header.html" %}
+<div class="page frame{% if wide %} wide{% endif %}">
+{%- if not wide %}
+<aside class="side" id="side">
+  <button type="button" aria-expanded="false" aria-controls="sidelist">{{ section.title }}<svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4"/></svg></button>
+  <nav id="sidelist" aria-label="{{ section.title }}"><a class="top" href="{{ pathto(section.name) }}"{% if section.name == pagename %} aria-current="page"{% endif %}>{{ section.title }}</a>{{ branch(tree) }}</nav>
+</aside>
+{%- endif %}
+<div class="middle" id="main">
+  {%- if crumbs %}
+  <nav class="crumbs" aria-label="Breadcrumbs">
+    {%- for crumb in crumbs %}<a href="{{ pathto(crumb.name) }}">{{ crumb.title }}</a>{% if not loop.last %}<span aria-hidden="true">/</span>{% endif %}{% endfor -%}
+  </nav>
+  {%- endif %}
+  <article class="doc" role="main">{% block body %}{% endblock %}</article>
+  {%- if (prev or next) and pagename not in (root_doc, "search", "genindex") %}
+  <nav class="onward" aria-label="Previous and next page">
+    {%- if prev %}<a class="back" href="{{ prev.link | e }}" rel="prev"><span>Previous</span><b>{{ prev.title }}</b></a>{% endif -%}
+    {%- if next %}<a class="next" href="{{ next.link | e }}" rel="next"><span>Next</span><b>{{ next.title }}</b></a>{% endif -%}
+  </nav>
+  {%- endif %}
+</div>
+{%- if page_toc or edit_url %}
+<aside class="onpage">
+  {%- if page_toc %}
+  <nav aria-label="On this page"><p>On this page</p>{{ page_toc }}</nav>
+  {%- endif %}
+  {%- if edit_url %}
+  <a class="edit" href="{{ edit_url }}">Edit this page</a>
+  {%- endif %}
+</aside>
+{%- endif %}
+</div>
+{% include "site_footer.html" %}
+</body>
+</html>

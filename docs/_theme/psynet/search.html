@@ -1,0 +1,7 @@
+{%- extends "basic/search.html" %}
+{%- block scriptwarning %}<noscript><p>Search needs JavaScript.</p></noscript>{% endblock %}
+{%- block searchtext %}{% endblock %}
+{%- block searchbox %}
+<form class="searchform" action="" method="get"><input type="search" name="q" aria-labelledby="search-documentation" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn">Search</button></form>
+<span id="search-progress"></span>
+{%- endblock %}

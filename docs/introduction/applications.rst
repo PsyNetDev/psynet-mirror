@@ -5,222 +5,133 @@ What's PsyNet for?
 
 PsyNet supports a great range of experiments, from simple to complex.
 
-.. card:: Rating large stimulus sets
-   :class-card: sd-mb-4 sd-shadow-sm
-   :class-title: sd-fs-5
+Rating large stimulus sets
+--------------------------
 
-   .. grid:: 1 1 2 2
-      :gutter: 4
+Participants rate or compare sounds, images or videos, each seeing a different subset of a stimulus set that can run to thousands of items.
 
-      .. grid-item::
-         :columns: 12 12 4 4
+**PsyNet handles:** spreading ratings evenly across stimuli, serving media files, and screening out inattentive participants.
 
-         .. demo-carousel::
+**Docs:** :doc:`/design/trials`
 
-            pipelines/simple_rating
-            pipelines/similarity
+.. example-publications:: rating
 
-      .. grid-item::
-         :columns: 12 12 8 8
+.. demo-carousel::
 
-         Participants rate or compare sounds, images or videos, each seeing a different subset of a stimulus set that can run to thousands of items.
+   pipelines/simple_rating
+   pipelines/similarity
 
-         **PsyNet handles:** spreading ratings evenly across stimuli, serving media files, and screening out inattentive participants.
+Adaptive procedures
+-------------------
 
-         **Docs:** :doc:`/design/trials`
+Each trial is chosen based on the participant's earlier answers, for example making a discrimination task harder after correct responses.
 
-         .. example-publications:: rating
+**PsyNet handles:** running the adaptive logic on the server between trials, and recording each decision alongside the responses.
 
+**Docs:** :doc:`/design/chains`
 
-.. card:: Adaptive procedures
-   :class-card: sd-mb-4 sd-shadow-sm
-   :class-title: sd-fs-5
+.. example-publications:: adaptive
 
-   .. grid:: 1 1 2 2
-      :gutter: 4
+.. demo-carousel::
 
-      .. grid-item::
-         :columns: 12 12 4 4
+   experiments/staircase_pitch_discrimination
+   features/trial_cue_adaptive
 
-         .. demo-carousel::
+Sampling with people
+--------------------
 
-            experiments/staircase_pitch_discrimination
-            features/trial_cue_adaptive
+Participants adjust a slider or choose between two stimuli, and each answer moves a shared chain toward the stimulus that best fits a description, such as "happy" or "beautiful".
 
-      .. grid-item::
-         :columns: 12 12 8 8
+**PsyNet handles:** Gibbs sampling and Markov chain Monte Carlo with people, including creating each new stimulus from the chain's current state.
 
-         Each trial is chosen based on the participant's earlier answers, for example making a discrimination task harder after correct responses.
+**Docs:** :doc:`/design/chains`
 
-         **PsyNet handles:** running the adaptive logic on the server between trials, and recording each decision alongside the responses.
+.. example-publications:: sampling
 
-         **Docs:** :doc:`/design/chains`
+.. demo-carousel::
 
-         .. example-publications:: adaptive
+   experiments/gibbs
+   experiments/mcmcp
 
+Chains and cultural transmission
+--------------------------------
 
-.. card:: Sampling with people
-   :class-card: sd-mb-4 sd-shadow-sm
-   :class-title: sd-fs-5
+Participants reproduce what the previous participant produced: a story, a melody or a rhythm. Over many generations, the chains reveal the biases people bring to memory and perception.
 
-   .. grid:: 1 1 2 2
-      :gutter: 4
+**PsyNet handles:** assigning participants to chains, creating each new stimulus from the previous response, and keeping every chain's history in the export.
 
-      .. grid-item::
-         :columns: 12 12 4 4
+**Docs:** :doc:`/design/chains`
 
-         .. demo-carousel::
+.. example-publications:: chains
 
-            experiments/gibbs
-            experiments/mcmcp
+.. demo-carousel::
 
-      .. grid-item::
-         :columns: 12 12 8 8
+   experiments/chain_trial_maker
+   experiments/tapping_iterated
+   experiments/imitation_chain
 
-         Participants adjust a slider or choose between two stimuli, and each answer moves a shared chain toward the stimulus that best fits a description, such as "happy" or "beautiful".
+Recording and production
+------------------------
 
-         **PsyNet handles:** Gibbs sampling and Markov chain Monte Carlo with people, including creating each new stimulus from the chain's current state.
+Participants sing, speak or tap into their microphone or camera. The recording is analyzed as soon as it arrives, so the result can drive feedback, scoring or the next stimulus.
 
-         **Docs:** :doc:`/design/chains`
+**PsyNet handles:** capturing and uploading recordings, running your analysis on the server, and exporting the files with the data.
 
-         .. example-publications:: sampling
+**Docs:** :doc:`/design/stimuli`
 
+.. example-publications:: recording
 
-.. card:: Chains and cultural transmission
-   :class-card: sd-mb-4 sd-shadow-sm
-   :class-title: sd-fs-5
+.. demo-carousel::
 
-   .. grid:: 1 1 2 2
-      :gutter: 4
+   pipelines/tapping
+   experiments/vertical_processing
 
-      .. grid-item::
-         :columns: 12 12 4 4
+Create and rate
+---------------
 
-         .. demo-carousel::
+Some participants create stimuli, such as recordings or descriptions, and others rate them or pick the best. The winners can seed the next round of creation.
 
-            experiments/chain_trial_maker
-            experiments/imitation_chain
-            experiments/tapping_iterated
+**PsyNet handles:** matching creators with raters, collecting enough ratings per creation, and passing the selected creations on.
 
-      .. grid-item::
-         :columns: 12 12 8 8
+**Docs:** :doc:`/code/trials/create_and_rate`
 
-         Participants reproduce what the previous participant produced: a story, a melody or a rhythm. Over many generations, the chains reveal the biases people bring to memory and perception.
+.. example-publications:: create-and-rate
 
-         **PsyNet handles:** assigning participants to chains, creating each new stimulus from the previous response, and keeping every chain's history in the export.
+.. demo-carousel::
 
-         **Docs:** :doc:`/design/chains`
+   experiments/create_and_rate/basic
+   experiments/create_and_rate/robot_voice
+   experiments/create_and_rate/picnic
 
-         .. example-publications:: chains
+Groups and interaction
+----------------------
 
+Participants join the same session and interact in real time, by chatting, playing a game, or waiting for each other before moving on together.
 
-.. card:: Recording and production
-   :class-card: sd-mb-4 sd-shadow-sm
-   :class-title: sd-fs-5
+**PsyNet handles:** forming groups as participants arrive, keeping them in step, and passing messages between their browsers.
 
-   .. grid:: 1 1 2 2
-      :gutter: 4
+**Docs:** :doc:`/code/multiplayer/synchronization`
 
-      .. grid-item::
-         :columns: 12 12 4 4
+.. demo-carousel::
 
-         .. demo-carousel::
+   experiments/chatroom_simple
+   experiments/unity_autoplay
 
-            pipelines/tapping
-            experiments/vertical_processing
+Across languages and countries
+------------------------------
 
-      .. grid-item::
-         :columns: 12 12 8 8
+Participants take the same experiment in their own language, recruited from many countries at once.
 
-         Participants sing, speak or tap into their microphone or camera. The recording is analyzed as soon as it arrives, so the result can drive feedback, scoring or the next stimulus.
+**PsyNet handles:** translating participant-facing text, checking language proficiency, and recruiting through international panels.
 
-         **PsyNet handles:** capturing and uploading recordings, running your analysis on the server, and exporting the files with the data.
+**Docs:** :doc:`/code/participants/internationalization`
 
-         **Docs:** :doc:`/design/stimuli`
+.. example-publications:: languages
 
-         .. example-publications:: recording
+.. demo-carousel::
 
-
-.. card:: Create and rate
-   :class-card: sd-mb-4 sd-shadow-sm
-   :class-title: sd-fs-5
-
-   .. grid:: 1 1 2 2
-      :gutter: 4
-
-      .. grid-item::
-         :columns: 12 12 4 4
-
-         .. demo-carousel::
-
-            experiments/create_and_rate/basic
-            experiments/create_and_rate/robot_voice
-            experiments/create_and_rate/picnic
-
-      .. grid-item::
-         :columns: 12 12 8 8
-
-         Some participants create stimuli, such as recordings or descriptions, and others rate them or pick the best. The winners can seed the next round of creation.
-
-         **PsyNet handles:** matching creators with raters, collecting enough ratings per creation, and passing the selected creations on.
-
-         **Docs:** :doc:`/code/trials/create_and_rate`
-
-         .. example-publications:: create-and-rate
-
-
-.. card:: Groups and interaction
-   :class-card: sd-mb-4 sd-shadow-sm
-   :class-title: sd-fs-5
-
-   .. grid:: 1 1 2 2
-      :gutter: 4
-
-      .. grid-item::
-         :columns: 12 12 4 4
-
-         .. demo-carousel::
-
-            experiments/chatroom_simple
-            experiments/rock_paper_scissors
-            experiments/unity_autoplay
-
-      .. grid-item::
-         :columns: 12 12 8 8
-
-         Participants join the same session and interact in real time, by chatting, playing a game, or waiting for each other before moving on together.
-
-         **PsyNet handles:** forming groups as participants arrive, keeping them in step, and passing messages between their browsers.
-
-         **Docs:** :doc:`/code/multiplayer/synchronization`
-
-
-.. card:: Across languages and countries
-   :class-card: sd-mb-4 sd-shadow-sm
-   :class-title: sd-fs-5
-
-   .. grid:: 1 1 2 2
-      :gutter: 4
-
-      .. grid-item::
-         :columns: 12 12 4 4
-
-         .. demo-carousel::
-
-            experiments/translation
-            experiments/language_tests
-
-      .. grid-item::
-         :columns: 12 12 8 8
-
-         Participants take the same experiment in their own language, recruited from many countries at once.
-
-         **PsyNet handles:** translating participant-facing text, checking language proficiency, and recruiting through international panels.
-
-         **Docs:** :doc:`/code/participants/internationalization`
-
-         .. example-publications:: languages
-
+   experiments/translation
+   experiments/language_tests
 
 When PsyNet isn't the right tool
 --------------------------------

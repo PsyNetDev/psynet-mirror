@@ -3,6 +3,6 @@
 Research using PsyNet
 =====================
 
-Here are various example papers published from research projects using PsyNet:
+These papers come from research projects that used PsyNet, grouped by technique:
 
 .. research-list:: research.bib

@@ -36,6 +36,7 @@ experiments.
    :maxdepth: 1
 
    updating_documentation
+   page_blocks
    translating_psynet
    /dashboards/translation
 
