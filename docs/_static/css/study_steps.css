@@ -1,0 +1,38 @@
+/* The steps of a study and their animations (js/study_steps.js), on the homepage
+   and on docs pages with the `step-animation` directive. */
+#steps{margin-top:clamp(48px,6vw,88px)}
+.steps{position:relative;--walk:0px;--from:0px;--to:100%}
+.steps::before,.steps::after{content:"";position:absolute;left:14px;top:calc(var(--from) + 14px);height:calc(var(--to) - var(--from) - 14px);width:2px;background:var(--rule)}.steps::after{height:var(--walk);background:var(--ink)}
+.walker{position:absolute;z-index:2;left:-3px;top:calc(var(--from) - 11px);transform:translateY(var(--walk));width:36px}.walker svg{width:36px;overflow:visible}
+.step{position:relative;display:grid;grid-template-columns:minmax(0,4fr) minmax(0,7fr);gap:28px clamp(32px,5vw,80px);padding:0 0 clamp(80px,10vw,150px) 64px}
+.step::before,.study-step::before{content:"";position:absolute;left:7px;top:7px;width:16px;height:16px;border-radius:50%;background:var(--page);border:2px solid var(--line);transition:background .3s,border-color .3s,transform .25s;z-index:1}.done::before{background:var(--ink);border-color:var(--ink)}
+.here::before{transform:scale(0)}
+.step p{color:var(--soft);margin-top:12px;max-width:25em}.vis{align-self:start}
+.step:last-child{padding-bottom:0}
+@media(max-width:860px){.step{grid-template-columns:minmax(0,1fr);padding-left:48px}}
+.code{background:var(--pale);color:var(--ink);border-radius:12px;padding:clamp(20px,2.6vw,34px);overflow-x:auto}.code pre{margin:0;font:clamp(13px,1.2vw,16px)/1.7 var(--mono)}.code span{display:block}.code b{font-weight:600}.code em{font-style:normal;color:var(--string)}
+.on .code span{animation:in .5s calc(var(--i)*60ms) both}@keyframes in{from{opacity:0;transform:translateX(-10px)}}
+.vis svg,.audits svg{width:100%}.vis text,.audits text{font:500 15px Inter,sans-serif;fill:var(--ink)}.vis .q,.audits .q{fill:var(--soft);font-weight:400}
+.b{transform:translate(var(--bx),var(--by))}.on .b{animation:go 3.4s calc(var(--i)*40ms) cubic-bezier(.5,0,.2,1) both}@keyframes go{from{transform:translate(var(--ax),var(--ay))}45%,54%{transform:translate(var(--gx),var(--gy))}}
+.on .pt{animation:drop .6s calc(var(--i)*28ms) both}@keyframes drop{from{opacity:0;transform:translateY(-22px)}}
+.ship .code{font:clamp(14px,1.35vw,18px)/1.5 var(--mono);overflow-wrap:anywhere}.ship .code i{font-style:normal;color:var(--faint)}
+.ship dl{margin-top:22px}.ship dl div,.audits dl div{display:flex;justify-content:space-between;gap:20px;padding:13px 0;border-bottom:1px solid var(--rule)}.ship dt,.audits dt{color:var(--soft)}.ship dd,.audits dd{font-weight:500;text-align:right}
+
+.desk{position:relative;min-height:290px}.ask{font-size:clamp(23px,2.7vw,38px);font-weight:500;line-height:1.3;letter-spacing:-.026em}.vis .ask{color:var(--ink);margin:0;max-width:none}.ask mark{background:linear-gradient(var(--mark),var(--mark)) no-repeat 0 92%/0 38%;color:inherit;transition:background-size .45s}.ask .lit{background-size:100% 38%}
+.typing .w{opacity:0}.typing .on{opacity:1;transition:opacity .22s}.ask.gone{opacity:0;transition:opacity .3s}#dust{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2}
+#sheet{position:absolute;left:calc(50% - 79px);top:12px;width:158px;height:206px;background:var(--raised);border-radius:8px;box-shadow:0 0 0 1px var(--rule),0 18px 40px -16px rgba(0,0,0,.3);padding:18px 16px;opacity:0;transform:translateY(-150px) rotate(11deg)}#sheet b{display:block;font-size:13.5px;line-height:1.2;letter-spacing:-.01em;font-weight:600;margin-bottom:12px}#sheet i{display:block;height:4px;border-radius:2px;background:var(--rule);margin-bottom:6px}#sheet .s{width:60%}#sheet u{display:block;height:44px;border-radius:4px;margin:11px 0;background:linear-gradient(90deg,#312783,#be1622 48%,#f9b233)}.drop #sheet{opacity:1;transform:none;transition:transform .9s cubic-bezier(.3,1.5,.5,1),opacity .25s}
+#agents{width:100%;height:clamp(400px,34vw,460px)}#means{width:100%;height:clamp(270px,25vw,330px)}
+#script{margin:18px 0 0;font:clamp(10.5px,1.1vw,15px)/1.75 var(--mono);background:var(--pale);border-radius:12px;padding:16px 18px;overflow-x:auto}#script span{display:block;color:var(--faint);transition:color .3s}#script .now{color:var(--ink);font-weight:600}
+
+/* rate a chord on a phone */
+.phone-try{display:grid;justify-items:center;gap:18px;width:min(300px,100%);margin-inline:auto;padding:34px 20px 24px;background:var(--page);border-radius:34px;box-shadow:0 0 0 6px #1b1b1d,0 18px 40px #0002;text-align:center}[data-theme=dark] .phone-try{box-shadow:0 0 0 6px #3a3a3e}
+.phone-try canvas{width:100%;height:120px}.phone-try b{font-size:19px;line-height:1.3;font-weight:600;letter-spacing:-.015em}.vis .phone-try p{display:flex;justify-content:space-between;width:100%;margin:-10px 0 0;color:var(--soft);font-size:14px}
+.rate{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;width:100%}.rate button{padding:0;text-align:center;height:44px;border-radius:12px;background:var(--button);color:var(--ink);font-size:15px;font-weight:500}.rate button:hover{background:var(--button-hover)}.rate [aria-pressed=true]{background:var(--ink)!important;color:var(--on-ink)}
+
+/* on a docs page: the text above its animation, in one column */
+.doc .study-step:first-of-type{margin-top:44px}.doc .study-step{position:relative;padding:0 0 72px 52px}.doc .study-step:last-of-type{padding-bottom:12px}.doc .study-step>h2{margin-top:0;font-size:24px}
+.doc .vis{margin-top:28px}.doc .vis .code pre{padding:0;background:none;border:0;border-radius:0}.doc .vis p{max-width:none}.doc .vis dl,.doc .vis dd,.doc .vis dt{margin:0}.doc .vis dl{margin-top:14px}.doc .vis dt{font-weight:400}
+.doc .vis .ask{font-size:clamp(22px,2.3vw,30px)}.doc .desk{min-height:250px}.doc #flow{display:block;width:100%;height:340px;background:var(--pale);border-radius:18px}.doc #agents{height:400px}.doc #script{font-size:14px}
+.vis-note{color:var(--soft);font-size:14px}
+@media(max-width:900px){.doc #flow{height:560px}}
+@media(max-width:600px){.doc .study-step{padding-left:44px}}

@@ -11,7 +11,8 @@ Gallery cards use a shorter form::
 
     .. example-publications:: rating
 
-which renders author–year links to each paper. Papers are tagged with the
+which renders author–year links to a few of its papers, and to the rest of
+them on the research page. Papers are tagged with the
 BibTeX ``keywords`` field and may carry several tags, so the same paper can
 appear in more than one section. Entries on the research page are formatted
 with the official APA style file in ``csl/apa.csl`` and listed newest first.
@@ -50,12 +51,28 @@ TECHNIQUES = {
 
 APA_STYLE = Path(__file__).parent / "csl" / "apa.csl"
 DEFAULT_BIB = "research.bib"
+MAX_EXAMPLES = 3
 
 
 class _BibTeX(BibTeX):
-    """BibTeX reader that also keeps the ``url`` and ``keywords`` fields."""
+    """BibTeX reader that also keeps the fields these docs add or link with.
 
-    fields = {**BibTeX.fields, "url": "URL", "keywords": "keyword"}
+    ``school`` and ``type`` describe a thesis.
+
+    ``venue``, ``disciplines`` and ``highlight`` are for the homepage
+    (``home_page.py``); ``highlight`` also puts a paper first on gallery cards.
+    """
+
+    fields = {
+        **BibTeX.fields,
+        "url": "URL",
+        "keywords": "keyword",
+        "venue": "venue",
+        "disciplines": "disciplines",
+        "highlight": "highlight",
+        "school": "publisher",
+        "type": "genre",
+    }
 
 
 def _tags(reference):
@@ -112,12 +129,27 @@ def _cite_label(reference):
     return f"{label} ({year})"
 
 
+def _highlight(reference):
+    """Return a paper's ``highlight`` number, or infinity if it has none."""
+    return int(str(reference.get("highlight") or 0)) or float("inf")
+
+
 def _newest_first(source):
     return sorted(source, key=lambda key: (-int(source[key]["issued"]["year"]), key))
 
 
 def _keys_for_tag(source, tag):
     return [key for key in _newest_first(source) if tag in _tags(source[key])]
+
+
+def _examples_for_tag(source, tag):
+    """Return the papers to show on a gallery card.
+
+    Highlighted papers come first and theses last.
+    """
+    keys = _keys_for_tag(source, tag)
+    keys.sort(key=lambda key: (_highlight(source[key]), source[key].type == "thesis"))
+    return keys[:MAX_EXAMPLES]
 
 
 def _format(source, keys):
@@ -127,7 +159,13 @@ def _format(source, keys):
     )
     for key in keys:
         bibliography.register(Citation([CitationItem(key)]))
-    items = "".join(f"<li>{_linkify(str(e))}</li>" for e in bibliography.bibliography())
+    # citeproc-py adds a full stop after titles that end in a question mark, and
+    # "(Publication)" after the titles of theses.
+    entries = [
+        str(entry).replace("?.", "?").replace(" (Publication) [", " [")
+        for entry in bibliography.bibliography()
+    ]
+    items = "".join(f"<li>{_linkify(entry)}</li>" for entry in entries)
     return f'<ul class="research-list">{items}</ul>'
 
 
@@ -193,7 +231,8 @@ class ExamplePublications(SphinxDirective):
             raise self.error(f"No papers in {rel_path} are tagged {tag!r}.")
 
         links = []
-        for key in keys:
+        shown = _examples_for_tag(source, tag)
+        for key in shown:
             reference = source[key]
             label = _cite_label(reference)
             url = _paper_url(reference)
@@ -206,6 +245,8 @@ class ExamplePublications(SphinxDirective):
                 )
                 links.append(label)
         rst = "**Example publications:** " + ", ".join(links)
+        if len(keys) > len(shown):
+            rst += f" and :ref:`{len(keys) - len(shown)} more <research-{tag}>`"
         container = nodes.container()
         nested_parse_with_titles(self.state, StringList([rst], rel_path), container)
         return container.children

@@ -1,0 +1,3 @@
+{#- Set the light or dark mode before anything is drawn. Older versions of the
+    docs keep the choice in the same place, under "mode". -#}
+<script>(() => { let mode; try { mode = localStorage.getItem("mode"); } catch {} document.documentElement.dataset.theme = mode === "dark" || mode === "light" ? mode : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; })();</script>

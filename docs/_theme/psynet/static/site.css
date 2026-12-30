@@ -1,0 +1,505 @@
+/* What every page shares: colours, type, buttons, header, menu and footer.
+   Black, white and grey. Colour belongs to participants and what they make. */
+:root {
+  color-scheme: light;
+  --ink: #1b1b1d;
+  --ink-hover: #3a3a3e;
+  --on-ink: #fff;
+  --soft: #626266;
+  --faint: #8a8a8f;
+  --line: #c9c9cd;
+  --rule: #e2e2e4;
+  --button: #ececee;
+  --button-hover: #dfdfe2;
+  --pale: #f5f5f5;
+  --page: #fff;
+  --raised: #fff;
+  --underline: #a5a5aa;
+  --night: #161617;
+  --night-box: #222224;
+  --string: #007a35;
+  --number: #a14a00;
+  --mark: #fde3b0;
+  --warn: #fff1d6;
+  --danger: #fde8e6;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --x: max(24px, calc((100vw - 1240px) / 2));
+  --bar: 68px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #f2f2f3;
+  --ink-hover: #d5d5d8;
+  --on-ink: #1b1b1d;
+  --soft: #a9a9ae;
+  --faint: #8f8f95;
+  --line: #5c5c62;
+  --rule: #38383c;
+  --button: #333337;
+  --button-hover: #45454a;
+  --pale: #232326;
+  --page: #18181a;
+  --raised: #2e2e32;
+  --underline: #77777d;
+  --night: #0c0c0d;
+  --night-box: #1d1d1f;
+  --string: #74cf97;
+  --number: #f0ab6d;
+  --mark: #63491a;
+  --warn: #3a2f1a;
+  --danger: #41211f;
+}
+
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+* {
+  min-width: 0;
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: calc(var(--bar) + 24px);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 18px/1.5 Inter, system-ui, sans-serif;
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  font-weight: 600;
+  text-wrap: balance;
+}
+
+a {
+  color: inherit;
+  text-underline-offset: 0.22em;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--underline);
+}
+
+a:hover {
+  text-decoration-color: currentcolor;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+:focus-visible {
+  outline: 3px solid #009fe3;
+  outline-offset: 3px;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.page {
+  padding-inline: var(--x);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  padding: 0 22px;
+  border-radius: 23px;
+  background: var(--ink);
+  color: var(--on-ink);
+  text-decoration: none;
+  font-weight: 500;
+  font-size: 17px;
+  white-space: nowrap;
+  transition: background 0.2s;
+}
+
+.btn:hover {
+  background: var(--ink-hover);
+}
+
+.btn.soft {
+  background: var(--button);
+  color: var(--ink);
+}
+
+.btn.soft:hover {
+  background: var(--button-hover);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+}
+
+.ic {
+  display: block;
+  width: 34px;
+  height: 34px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.skip {
+  position: fixed;
+  z-index: 50;
+  left: 12px;
+  top: -80px;
+}
+
+.skip:focus {
+  top: 12px;
+}
+
+/* Header */
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  height: var(--bar);
+  padding-inline: var(--x);
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  background: var(--page);
+}
+
+.bar.past {
+  box-shadow: 0 1px 0 var(--rule);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.022em;
+  text-decoration: none;
+}
+
+.brand svg {
+  display: block;
+  width: 36px;
+  height: 34px;
+  fill: currentColor;
+}
+
+.places {
+  display: flex;
+  gap: 2px;
+  margin-right: auto;
+}
+
+.places a {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 13px;
+  border-radius: 20px;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--soft);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.places a:hover {
+  color: var(--ink);
+}
+
+.places [aria-current] {
+  color: var(--ink);
+  background: var(--button);
+}
+
+.tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tool {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+
+.tool:hover {
+  background: var(--button);
+}
+
+.tool .ic {
+  width: 23px;
+  height: 23px;
+  stroke-width: 1.9;
+}
+
+.mode .sun,
+[data-theme="dark"] .mode .moon {
+  display: none;
+}
+
+[data-theme="dark"] .mode .sun {
+  display: block;
+}
+
+.versions {
+  position: relative;
+}
+
+.versions > button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 20px;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--soft);
+  white-space: nowrap;
+}
+
+.versions > button:hover,
+.versions > [aria-expanded="true"] {
+  color: var(--ink);
+  background: var(--button);
+}
+
+.versions > button svg {
+  width: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+
+.versions ul {
+  position: absolute;
+  right: 0;
+  top: 48px;
+  min-width: 190px;
+  max-height: min(420px, calc(100vh - 100px));
+  overflow: auto;
+  margin: 0;
+  padding: 8px;
+  list-style: none;
+  border-radius: 18px;
+  background: var(--page);
+  box-shadow: 0 0 0 1px var(--rule), 0 18px 40px -16px rgb(0 0 0 / 35%);
+}
+
+.versions ul a {
+  display: flex;
+  align-items: center;
+  min-height: 42px;
+  padding: 0 14px;
+  border-radius: 12px;
+  font-size: 16px;
+  text-decoration: none;
+}
+
+.versions ul a:hover,
+.versions ul [aria-current] {
+  background: var(--button);
+}
+
+#burger {
+  display: none;
+  position: relative;
+  width: 46px;
+  height: 46px;
+  margin-right: -10px;
+}
+
+#burger i {
+  position: absolute;
+  left: 11px;
+  right: 11px;
+  top: 18px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--ink);
+  transition: transform 0.3s;
+}
+
+#burger i + i {
+  top: 26px;
+}
+
+#burger[aria-expanded="true"] i {
+  transform: translateY(4px) rotate(45deg);
+}
+
+#burger[aria-expanded="true"] i + i {
+  transform: translateY(-4px) rotate(-45deg);
+}
+
+/* Menu on phones and tablets */
+#menu {
+  position: fixed;
+  inset: var(--bar) 0 0;
+  z-index: 29;
+  padding: 20px var(--x) 48px;
+  display: grid;
+  gap: 32px;
+  align-content: start;
+  overflow: auto;
+  background: var(--page);
+  animation: menu 0.3s both;
+}
+
+@keyframes menu {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+}
+
+#menu a {
+  display: block;
+  padding: 9px 0;
+  font-size: 19px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+
+#menu div:first-child a {
+  font-size: clamp(27px, 3.6vw, 44px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+}
+
+#menu a:hover {
+  color: var(--soft);
+}
+
+.locked {
+  overflow: hidden;
+}
+
+/* Search */
+#find {
+  width: min(620px, calc(100vw - 32px));
+  margin: 14vh auto auto;
+  padding: 10px;
+  border: 0;
+  border-radius: 34px;
+  background: var(--page);
+  color: var(--ink);
+  box-shadow: 0 30px 80px -20px rgb(0 0 0 / 45%);
+}
+
+#find::backdrop {
+  background: rgb(20 20 22 / 45%);
+}
+
+.searchform {
+  display: flex;
+  gap: 10px;
+}
+
+.searchform input {
+  flex: 1;
+  min-height: 48px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 24px;
+  background: var(--pale);
+  color: var(--ink);
+  font: inherit;
+  appearance: none;
+}
+
+.searchform input::placeholder {
+  color: var(--soft);
+  opacity: 1;
+}
+
+/* Footer */
+footer.page {
+  padding-block: 36px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 16px 40px;
+  font-size: 16px;
+  color: var(--soft);
+}
+
+footer.page nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}
+
+@media (max-width: 1080px) {
+  .places,
+  .bar .btn {
+    display: none;
+  }
+
+  .tools {
+    margin-left: auto;
+  }
+
+  #burger {
+    display: block;
+  }
+}
+
+@media (min-width: 1081px) {
+  #menu {
+    display: none;
+  }
+}
+
+@media (max-width: 420px) {
+  .versions {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  .bar,
+  footer.page {
+    display: none;
+  }
+}
