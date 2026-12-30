@@ -791,17 +791,14 @@ class VocabTest(StaticTrialMaker):
             + fake
             + "</li>"
             + "</ul>"
-            + "<br>"
             + _("Familiarize yourself with the two keys on your keyboard.")
             + " "
             + _("If you press them, they will light up in the keyboard on the right.")
             + " "
             + "<strong>"
-            + "<font size='4.5', color='#ff4633'>"
             + _(
                 "You need to press both keys at least once to progress to the next page."
             )
-            + "</font>"
             + "</strong>"
             + " "
             + _("In case you forget the keys, they will be printed on every page.")

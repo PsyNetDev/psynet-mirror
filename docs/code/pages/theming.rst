@@ -2,9 +2,10 @@ Theming
 =======
 
 Every participant-facing page (ad, consent, timeline, waiting and error pages)
-shares a default theme. Page content sits on a white surface over a lightly
-tinted page background. The accent color is used only for the primary action,
-the progress indicator and selected options. Below 720px wide the surface
+shares a default theme. Page content sits on a white surface over a light
+gray page background. The theme itself is black, white and gray, so that color
+on a page belongs to the stimuli. Its accent, a near-black ink, marks the
+primary action, the progress indicator and selected options. Below 720px wide the surface
 padding tightens so that pages fit a phone without horizontal overflow.
 
 Design tokens
@@ -23,20 +24,21 @@ few tokens rather than overriding rules.
      - Default
      - Purpose
    * - ``--psynet-page-bg``
-     - ``#eef1f6``
+     - ``#f3f3f4``
      - Page background behind the content surface.
    * - ``--psynet-surface``
      - ``#ffffff``
      - Content surface that holds page content.
    * - ``--psynet-surface-sunken``
-     - ``#f7f9fc``
+     - ``#f7f7f8``
      - Panels that group response options.
    * - ``--psynet-chrome-bg``
-     - ``#d8e3f4``
-     - The progress rail above the content and the footer below it.
+     - ``#e6e6e8``
+     - The progress rail above the content.
    * - ``--psynet-footer-bg``
-     - ``var(--psynet-chrome-bg)``
-     - The footer alone, so it can be retinted without the rail.
+     - ``var(--psynet-page-bg)``
+     - The footer below the content. On phones, it has the color of
+       ``--psynet-surface``, like the rest of the page.
    * - ``--psynet-rail-fill``
      - ``var(--psynet-accent)``
      - Filled portion of the timeline progress rail and the media-download
@@ -46,29 +48,33 @@ few tokens rather than overriding rules.
      - Fill for solid buttons, with ``--psynet-accent-solid-contrast`` for
        their labels.
    * - ``--psynet-border``
-     - ``#dfe5ee``
+     - ``#e2e2e4``
      - Default border color for surfaces and controls.
+   * - ``--psynet-control-border``
+     - ``#85858a``
+     - Outline of response buttons, dark enough to mark a control that has no
+       fill.
    * - ``--psynet-text``
-     - ``#1f2733``
+     - ``#1b1b1d``
      - Body text.
    * - ``--psynet-text-muted``
-     - ``#5c6b7f``
+     - ``#626266``
      - Secondary text, for example the reward footer.
    * - ``--psynet-accent``
-     - ``#3070c8``
+     - ``#1b1b1d``
      - Primary action, progress fill, selected states, focus ring.
    * - ``--psynet-accent-rgb``
-     - ``48, 112, 200``
+     - ``27, 27, 29``
      - Comma-separated channels of the accent. Bootstrap links and
        utilities such as ``text-primary`` read this, not the hex token.
    * - ``--psynet-accent-hover``
-     - ``#275ba4``
+     - ``#3f3f44``
      - Hover state for primary actions and links.
    * - ``--psynet-accent-hover-rgb``
-     - ``39, 91, 164``
+     - ``63, 63, 68``
      - Comma-separated channels of the hover color, for Bootstrap.
    * - ``--psynet-accent-soft``
-     - ``#eaf1fb``
+     - ``#ececee``
      - Light tint behind selected and hovered response options.
    * - ``--psynet-accent-contrast``
      - ``#ffffff``
@@ -87,6 +93,12 @@ few tokens rather than overriding rules.
    * - ``--psynet-warning``
      - ``#9a6700``
      - Get-ready stages. The named color ``orange`` resolves here.
+   * - ``--psynet-info``
+     - ``#2f6fc4``
+     - Neutral notices and stages. The named color ``blue`` resolves here.
+   * - ``--psynet-radius-button``
+     - ``2rem``
+     - Corner radius of buttons.
    * - ``--psynet-content-width``
      - ``900px``
      - Maximum width of the content surface.
@@ -163,28 +175,22 @@ lengthen lines of text.
 Color and stimuli
 -----------------
 
-When color is part of the measurement, set the accent, its hover and tint
-tokens, and the blue-tinted page and chrome backgrounds to neutral grays so
-that no saturated color appears near the stimuli:
+The default theme has no saturated color near the stimuli, in light or dark
+mode. The exceptions carry a meaning: errors, warnings, recording and the
+footer's **Leave** button. If black buttons are too strong next to pale or
+low-contrast stimuli, soften the accent:
 
 .. code-block:: python
 
     Exp.css.append(
         ":root {"
-        " --psynet-accent: #44556b; --psynet-accent-rgb: 68, 85, 107;"
-        " --psynet-accent-hover: #333f50; --psynet-accent-hover-rgb: 51, 63, 80;"
-        " --psynet-accent-soft: #eceef1;"
-        " --psynet-page-bg: #f0f1f2; --psynet-chrome-bg: #e0e1e3;"
+        " --psynet-accent: #55555a; --psynet-accent-rgb: 85, 85, 90;"
+        " --psynet-accent-hover: #44444a; --psynet-accent-hover-rgb: 68, 68, 74;"
         " }"
     )
 
-With ``color_mode`` set to ``dark`` or ``auto``, also override the dark
-palette, as described in the next section, and set gray
-``--psynet-page-bg`` and ``--psynet-chrome-bg`` there too: the dark
-backgrounds are blue-tinted as well.
-
 Named colors on trial progress stages (``red``, ``green``, ``blue``)
-follow ``--psynet-danger``, ``--psynet-success``, and ``--psynet-accent``
+follow ``--psynet-danger``, ``--psynet-success``, and ``--psynet-info``
 rather than the browser's primary colors. Override those tokens the same
 way, or pass a hex value to :class:`~psynet.timeline.ProgressStage`.
 ``white`` is left as CSS white so that a caption stays visible in dark mode.
@@ -196,7 +202,7 @@ Setting ``color_mode`` to ``dark`` or ``auto`` in ``config.txt`` switches the
 tokens to a dark palette (see :doc:`/reference/configuration`). If you
 override tokens and support dark mode, define your overrides for both
 schemes. The dark palette sets ``--psynet-accent-solid`` (solid buttons) and
-``--psynet-rail-fill`` (the progress rail) to fixed blues instead of deriving
+``--psynet-rail-fill`` (the progress rail) to fixed grays instead of deriving
 them from the accent, so override those too:
 
 .. code-block:: css
@@ -241,8 +247,9 @@ To restyle options, target ``.psynet-option`` and ``.psynet-option-label``.
 
 :class:`~psynet.modular_page.PushButtonControl` groups choices in
 ``.push-button-container``. Vertical lists (``arrange_vertically=True``)
-stay in a single column. The buttons sit directly on the content surface with
-no panel behind them, and the list grows with them in the same way as
+stay in a single column. The buttons are outlined, which leaves the solid fill
+to the button that moves on; a button on its own is solid. They sit directly on
+the content surface with no panel behind them, and the list grows with them in the same way as
 ``.psynet-options``.
 
 The Next and Reset buttons sit in ``.psynet-actions``.

@@ -148,8 +148,15 @@ export async function activate({root, config}) {
         var feed    = root.querySelector("#chatroom-messages");
         var p       = document.createElement("p");
         var label   = senderLabel(msg.sender, msg.sender_pseudonym);
-        label.appendChild(document.createTextNode(": "));
-        var content = document.createTextNode(msg.content || "");
+        var colon = document.createElement("span");
+        colon.className = "visually-hidden";
+        colon.textContent = ": ";
+        label.appendChild(colon);
+        var content = document.createElement("span");
+        content.className = "chatroom-text";
+        content.textContent = msg.content || "";
+        p.className = "chatroom-message";
+        if (String(msg.sender) === MY_ID) p.classList.add("chatroom-message--mine");
         p.appendChild(label);
         p.appendChild(content);
         feed.appendChild(p);

@@ -6,8 +6,8 @@
 
 {% macro keyboard() %}
     <div id="keyboard"></div>
-        {{ gettext("Select a keyboard layout:") }}
-        <select class="form-control" id="keyboardIDs"></select>
+    <label class="mt-3 mb-2" for="keyboardIDs">{{ gettext("Select a keyboard layout:") }}</label>
+    <select class="form-control" id="keyboardIDs"></select>
 {% endmacro %}
 
 
@@ -102,7 +102,9 @@
     });
 </script>
 
-<button type="button" id="next-button" class="btn btn-primary btn-lg submit" disabled>
-    {{ gettext("Next") }}
-</button>
+<div class="psynet-actions">
+    <button type="button" id="next-button" class="btn btn-primary btn-lg submit" disabled>
+        {{ gettext("Next") }}
+    </button>
+</div>
 {% endblock %}

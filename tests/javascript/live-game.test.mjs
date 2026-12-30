@@ -77,6 +77,7 @@ let leavePage;
 let context;
 let session;
 let liveGame;
+let pageContext;
 let pageReady;
 let nextPages;
 let events;
@@ -138,6 +139,7 @@ beforeEach(() => {
   Object.defineProperty(context, "Date", { get: () => Date });
   context.window = context;
   vm.createContext(context);
+  pageContext = context;
   vm.runInContext(SOURCE, context);
   liveGame = context.PsyNetLiveGame.create(
     () => session,
@@ -447,6 +449,33 @@ describe("psynet.liveGame", () => {
     leavePage();
     mock.timers.tick(1000);
     assert.deepEqual(left, [15, 14.5, 0]);
+  });
+
+  it("shows the time left as a bar with the seconds, from the first view", () => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    const fakeElement = () => {
+      const properties = {};
+      const element = {
+        attributes: {},
+        children: [],
+        classList: { add: (name) => (element.className = name) },
+        className: "",
+        replaceChildren: (...children) => (element.children = children),
+        setAttribute: (name, value) => (element.attributes[name] = value),
+        style: { properties, setProperty: (name, value) => (properties[name] = value) },
+        textContent: ""
+      };
+      return element;
+    };
+    pageContext.document = { createElement: fakeElement };
+    const element = fakeElement();
+    assert.equal(liveGame.showTimeLeft(element), liveGame);
+    assert.deepEqual(element.children, []);
+    sockets[0].time = 34.5;
+    sockets[0].view(view(5, [], 45, 40));
+    const [track, seconds] = element.children;
+    assert.equal(track.style.properties["--psynet-time-left"], 10.5 / 40);
+    assert.equal(seconds.textContent, "11 s");
   });
 
   it("shows the Next button again once the connection has been down for ten seconds", () => {

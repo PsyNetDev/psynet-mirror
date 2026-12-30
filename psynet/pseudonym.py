@@ -311,8 +311,7 @@ class PseudonymScheme:
         """Return URLs of an animal's ``(shape, lines)`` SVGs, or ``None`` to use its emoji.
 
         :meth:`render_sticker` fills the shape's outline with the participant's
-        colour and draws the lines on top. The built-in animals use Microsoft
-        Fluent Emoji artwork (MIT licence); animals added by an override, or
+        colour and draws the lines on top. Animals added by an override, or
         given a different emoji, get ``None``.
         """
         if _ANIMALS.get(animal) != emoji:
@@ -329,7 +328,8 @@ class PseudonymScheme:
         """Return HTML for the animal drawn in the participant's colour.
 
         Uses :meth:`artwork` when there is some, and otherwise tints the
-        emoji. Lines turn light on dark colours. The picture is hidden from
+        emoji. The lines of an experiment's own artwork turn light on dark
+        colours. The picture is hidden from
         screen readers, because pages show the name next to it. Pages insert
         this HTML as it is, so an override must return
         :class:`~markupsafe.Markup` and escape its arguments, as
@@ -346,6 +346,8 @@ class PseudonymScheme:
                 '<span class="psynet-pseudonym-sticker-shape">{}</span>'
                 '<span class="psynet-pseudonym-sticker-detail">{}</span></span>'
             ).format(classes, name, css_color, emoji, emoji)
+        if type(self).artwork is PseudonymScheme.artwork:
+            classes += " psynet-pseudonym-sticker--builtin"
         return _artwork_sticker(classes, css_color, *artwork, name)
 
     def assign_distinct(self, participant, taken) -> Optional[Tuple[str, str]]:

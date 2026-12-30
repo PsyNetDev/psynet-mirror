@@ -108,7 +108,12 @@ it("resumes the countdown when the server's deadline is still to come", async ()
 
 it("hides its chip while the group release notice counts down", async () => {
   globalThis.window = { setTimeout, clearTimeout };
-  const element = () => ({ append() {}, setAttribute() {}, remove() {} });
+  const element = () => ({
+    style: { setProperty() {} },
+    append() {},
+    setAttribute() {},
+    remove() {},
+  });
   globalThis.document = {
     dispatchEvent: () => true,
     createElement: element,

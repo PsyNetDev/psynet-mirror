@@ -40,14 +40,14 @@ test("the next sounds download while the participant rates this one", { tag: "@i
     await clickNextAndWait(participant, STEP_TIMEOUT_MS);
 
     for (let trial = 0; trial < SOUNDS.length; trial++) {
-      const questions = participant.locator(".sd-question");
+      const questions = participant.locator(".psynet-rating");
       await expect(questions).toHaveCount(2, { timeout: STEP_TIMEOUT_MS });
       if (trial === 0) {
         // The next trials' sounds download while the first is shown.
         await expect.poll(() => downloads.length).toBeGreaterThan(1);
       }
       for (const index of [0, 1]) {
-        await questions.nth(index).locator(".sd-rating__item").nth(2).click();
+        await questions.nth(index).getByRole("radio").nth(2).check();
       }
       await clickNextAndWait(participant, STEP_TIMEOUT_MS);
     }

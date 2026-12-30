@@ -17,19 +17,18 @@
 
 {% block body %}
     {{ browser_detect.body() }}
-    <div class="container my-5 psynet-surface" id="container-not-an-ad">
+    <div class="container psynet-surface psynet-standalone" id="container-not-an-ad">
         <div id="ad">
-            <div class="row overflow-hidden mb-3" style="height: 73px;">
+            <div class="psynet-standalone-logo">
                 <img id="adlogo" style="display: none" alt="Lab Logo" />
             </div>
-            <div class="row">
-                <div class="col-12">
+            <div class="psynet-standalone-content">
                     {% block ad %}
 
                     {% if (mode == "sandbox") or (mode == "debug") %}
                         {% block sandbox_or_debug %}
-                            <p>
-                                <b>Application ID:</b> {{ app_id }}.
+                            <p class="psynet-standalone-note">
+                                Application ID: {{ app_id }}
                             </p>
                         {% endblock sandbox_or_debug %}
                     {% endif %}
@@ -42,7 +41,7 @@
                             </p>
 
                             {% if not config.force_incognito_mode %}
-                                <div class="alert alert-warning">
+                                <div class="alert">
                                     <span class="fw-bold">{{ pgettext("ad", "Warning") }}</span>: {{ pgettext("ad", "Please disable pop-up blockers before continuing.") }}
                                 </div>
                             {% endif %}
@@ -52,8 +51,7 @@
                             </button>
                         {% endif %}
                     {% endblock live %}
-                {% endblock ad %}
-                </div>
+                    {% endblock ad %}
             </div>
         </div>
     </div>

@@ -78,7 +78,7 @@ class GraphicMixin:
     margin: str = "25px"
     "CSS margin property for the graphic panel."
 
-    border_style: str = "solid"
+    border_style: str = "none"
     "CSS border-style property for the graphic panel."
 
     border_color: str = "#cfcfcf"

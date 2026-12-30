@@ -1423,7 +1423,7 @@ def test_expect_scrolling_constructor_overrides_class_default():
 def test_named_progress_colours_follow_the_theme():
     assert ProgressStage(1, "x", "red")["color"] == "var(--psynet-danger)"
     assert ProgressStage(1, "x", "Green")["color"] == "var(--psynet-success)"
-    assert ProgressStage(1, "x", "blue")["color"] == "var(--psynet-accent)"
+    assert ProgressStage(1, "x", "blue")["color"] == "var(--psynet-info)"
     assert ProgressStage(1, "x", "orange")["color"] == "var(--psynet-warning)"
     assert ProgressStage(1, "x", "grey")["color"] == "var(--psynet-text-muted)"
     assert ProgressStage(1, "x", "gray")["color"] == "var(--psynet-text-muted)"

@@ -667,6 +667,32 @@
       return api;
     }
 
+    /**
+     * Keep ``element`` showing the time left as a bar that runs down with
+     * the seconds beside it, the same as a page's ``time_limit``. It shows
+     * nothing until the game starts, or for a game without a ``duration``.
+     *
+     * @param {HTMLElement} element - Where to show the time, emptied first
+     * @returns {Object} ``psynet.liveGame``
+     */
+    function showTimeLeft(element) {
+      let track = document.createElement("span");
+      let text = document.createElement("span");
+      track.className = "psynet-time-track";
+      track.setAttribute("aria-hidden", "true");
+      element.classList.add("psynet-time-left");
+      element.setAttribute("role", "timer");
+      element.replaceChildren();
+      return onTimeLeft((left) => {
+        element.replaceChildren(track, text);
+        track.style.setProperty("--psynet-time-left", left / startedTimes().duration);
+        let seconds = `${Math.ceil(left)} s`;
+        if (text.textContent !== seconds) {
+          text.textContent = seconds;
+        }
+      });
+    }
+
     // Calls callback with seconds(), unless it's null, now and every
     // TIME_LEFT_INTERVAL_MS until the page leaves, and returns the call.
     function countdown(state, seconds, callback) {
@@ -965,6 +991,7 @@
       showRejections: showRejections,
       showStatus: showStatus,
       onTimeLeft: onTimeLeft,
+      showTimeLeft: showTimeLeft,
       onResultTimeLeft: onResultTimeLeft,
       onStarted: onStarted,
       enableWhilePlaying: enableWhilePlaying,

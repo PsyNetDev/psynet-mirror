@@ -963,11 +963,26 @@ def test_optional_rating_scale_bot_leaves_values_unchanged():
     assert scale.values == values
 
 
-def test_rating_scale_keeps_buttons_on_narrow_screens():
-    """SurveyJS's automatic dropdown would hide the scale descriptions."""
-    scale = RatingScale("rating", 7, min_description="Low", max_description="High")
-    assert scale.design["displayMode"] == "buttons"
-    assert scale.design["minWidth"] == "0px"
+def test_rating_scales_with_words_get_wider_buttons():
+    assert not RatingScale("rating", 10).has_word_labels
+    assert not RatingScale("rating", [0.1, 0.5]).has_word_labels
+    assert RatingScale("rating", ["bad", "neutral", "good"]).has_word_labels
+
+
+def test_rating_controls_mark_and_format_answers():
+    both = MultiRatingControl(RatingScale("a", 3), RatingScale("b", 3, required=False))
+    assert both.show_required_marks
+    assert not RatingControl(3).show_required_marks
+    # An empty optional scale is missing from what the browser submits.
+    assert both.format_answer('{"a": 2}') == {"a": 2, "b": None}
+    assert RatingControl(3).format_answer('{"rating": 1}') == 1
+    # A time limit can end the page before anything was chosen.
+    assert RatingControl(3).format_answer(None) is None
+
+
+def test_rating_pages_do_not_load_survey_js():
+    page = ModularPage("rate", "Rate this.", RatingControl(5), time_estimate=1)
+    assert not any("survey" in url for url in page.js_dependencies)
 
 
 def test_prompt_metadata_excludes_text():

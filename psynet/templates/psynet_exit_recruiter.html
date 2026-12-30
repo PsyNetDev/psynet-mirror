@@ -18,9 +18,8 @@
 {% block title %}{% if left_early %}{{ pgettext("exit", "You chose to leave.") }}{% else %}{{ gettext("Thank you for taking part.") }}{% endif %}{% endblock %}
 
 {% block body %}
-    <div class="container my-5 psynet-surface">
+    <div class="container psynet-surface psynet-standalone">
         <h1 id="header">{% if left_early %}{{ pgettext("exit", "You chose to leave.") }}{% else %}{{ gettext("Thank you for taking part.") }}{% endif %}</h1>
-        <hr>
         <p id="exit-text">
             {% if left_early %}
                 {{ pgettext("exit", "You may close this page.") }}

@@ -902,7 +902,7 @@ class LanguageVocabularyTrial(StaticTrial):
                     ).format(url)
                     for url in image_urls
                 ],
-                style="min-width: 100px; margin: 10px; background: none; border-color: grey;",
+                style="min-width: 100px; margin: 6px; padding: 1.1rem;",
                 arrange_vertically=False,
                 bot_response=self.definition["correct_answer"],
             ),

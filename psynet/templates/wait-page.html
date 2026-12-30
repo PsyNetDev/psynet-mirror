@@ -15,37 +15,25 @@
             min-height: calc(100dvh - var(--psynet-media-progress-height));
         }
 
-        /* The waiting animation is full-bleed, so opt out of the content surface.
-           This column takes the space between the progress bar and the footer
-           rather than claiming a full viewport of its own. */
+        /* The message stands in the middle of the page's card. */
         #main-body {
-            padding: 0 !important;
-            margin: 0 !important;
-            max-width: none;
-            background: none;
-            border: none;
-            border-radius: 0;
-            box-shadow: none;
-            flex: 1 1 auto;
             display: flex;
             flex-direction: column;
             min-height: 0;
         }
 
-        /* Fill the column below the progress bar. */
         #wait-page {
             display: flex;
-            align-items: center;
-            justify-content: center;
             flex: 1 1 auto;
-            min-height: 0;
-            padding: 2rem;
+            flex-direction: column;
+            justify-content: center;
+            gap: 1.75rem;
             text-align: center;
         }
 
         #wait-page p {
             margin: 0;
-            font-size: clamp(1.75rem, 5vw, 3rem);
+            font-size: 1.25rem;
             font-weight: 600;
             text-wrap: balance;
         }
@@ -54,7 +42,8 @@
 {% endblock %}
 
 {% block main_body %}
-    <div class="colorfadeanim" id="wait-page">
+    <div id="wait-page">
+        <div class="psynet-waiting" aria-hidden="true"><span></span><span></span><span></span></div>
         <p>{{ content }}</p>
     </div>
 {% endblock %}

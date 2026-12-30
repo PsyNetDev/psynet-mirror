@@ -14,6 +14,7 @@ import math
 import numbers
 import os
 import random
+import re
 import shutil
 import tempfile
 import warnings
@@ -121,7 +122,8 @@ class Prompt(JavaScriptContributor):
         as produced by ``markupsafe.Markup``.
 
     text_align
-        CSS alignment of the text.
+        CSS alignment of the text. A short text, such as a single question, is
+        shown large and centered by default; use ``"start"`` to prevent this.
 
     buttons
         An optional list of additional buttons to include on the page.
@@ -191,6 +193,28 @@ class Prompt(JavaScriptContributor):
     def prefetch_urls(self):
         """URLs of files shown without the media spec, by media type, to download early."""
         return {}
+
+    @property
+    def is_question(self):
+        """
+        Whether the text is one short line, such as a question. The theme shows
+        it large and centered, unless ``text_align`` asks for another alignment
+        than the default.
+        """
+        if self.text_html is None or self.text_align not in ("left", "center"):
+            return False
+        # A picture above the question doesn't count.
+        html = re.sub(
+            r"<div class=['\"]psynet-picture['\"].*?</div>",
+            "",
+            str(self.text_html),
+            flags=re.DOTALL,
+        )
+        if len(re.findall(r"<p[ >]", html)) > 1 or re.search(
+            r"<(?!/?(p|b|i|u|em|strong|span)[ >])", html
+        ):
+            return False
+        return 0 < len(as_plain_text(html).strip()) <= 90
 
     def visualize(self, trial):
         if self.text is None:
@@ -316,6 +340,11 @@ class AudioPrompt(BaseAudioPrompt):
     fade_out
         Fade-out duration for the audio (defaults to ``0.0``).
 
+    show_playing
+        Whether to show a small animation above the text while the audio plays
+        (default = ``False``). The animation is the same for every sound, so it
+        tells the participant only that something is playing.
+
     kwargs
         Passed to :class:`~psynet.modular_page.Prompt`.
     """
@@ -332,6 +361,7 @@ class AudioPrompt(BaseAudioPrompt):
         controls: Union[bool, Iterable] = False,
         fade_in: float = 0.0,
         fade_out: float = 0.0,
+        show_playing: bool = False,
         **kwargs,
     ):
         from .asset import Asset
@@ -364,6 +394,7 @@ class AudioPrompt(BaseAudioPrompt):
         self.url = url
         self.play_window = play_window
         self.controls = self.preprocess_controls(controls)
+        self.show_playing = show_playing
 
         self.js_play_options = dict(
             start=play_window[0],
@@ -4887,6 +4918,7 @@ class SurveyJSControl(Control):
                 """
                 .sd-question__required-text {
                     display: none !important;
+                }
                 """
             )
         # We considered programmatically hiding the complete button via CSS,
@@ -4916,9 +4948,13 @@ class SurveyJSControl(Control):
             )
 
 
-class MultiRatingControl(SurveyJSControl):
+class MultiRatingControl(Control):
     """
     A control that allows the participant to rate multiple items at once.
+
+    The answer is a dictionary from the name of each scale to the chosen value,
+    or to ``None`` for an optional scale that was left empty. The page asks
+    participants to complete required scales before it submits their answer.
 
     Parameters
     ----------
@@ -4936,6 +4972,7 @@ class MultiRatingControl(SurveyJSControl):
         Whether to show question titles (default: True).
     """
 
+    macro = "multi_rating"
     can_swap_in_advance = True
 
     def __init__(
@@ -4945,22 +4982,18 @@ class MultiRatingControl(SurveyJSControl):
         show_question_numbers: bool = False,
         show_question_titles: bool = True,
     ):
+        super().__init__(bot_response)
         self.scales = scales
+        self.show_question_numbers = show_question_numbers
+        self.show_question_titles = show_question_titles
 
-        design = {
-            "elements": [scale.design for scale in scales],
-            "showQuestionNumbers": "true" if show_question_numbers else "false",
-        }
-
-        super().__init__(
-            design,
-            bot_response,
-            show_question_numbers=show_question_numbers,
-            show_question_titles=show_question_titles,
-        )
+    @property
+    def missing_answer_message(self):
+        _p = get_translator(context=True)
+        return _p("validation", "You need to select an answer!")
 
     def get_bot_response(self, experiment, bot, page, prompt):
-        """Answer each scale, as the SurveyJS results text that the browser submits."""
+        """Answer each scale, as the JSON text that the browser submits."""
         results = {
             scale.name: scale.get_bot_response(experiment, bot, page, prompt)
             for scale in self.scales
@@ -4968,7 +5001,7 @@ class MultiRatingControl(SurveyJSControl):
         return BotResponse(raw_answer=json.dumps(_as_browser_json(results)))
 
     def format_answer(self, raw_answer, **kwargs):
-        answer = super().format_answer(raw_answer, **kwargs)
+        answer = {} if raw_answer is None else json.loads(raw_answer)
         return {scale.name: answer.get(scale.name, None) for scale in self.scales}
 
     @property
@@ -5095,7 +5128,6 @@ class RatingScale:
         self.description = description
         self.required = required
         self.values, self.labels = self.get_values_and_labels(values)
-        self.design = self.get_design()
 
     @staticmethod
     def get_values_and_labels(values):
@@ -5129,38 +5161,10 @@ class RatingScale:
 
         return values, labels
 
-    def get_design(self):
-        design = {}
-
-        design["type"] = "rating"
-        design["name"] = self.name
-        design["isRequired"] = self.required
-        # SurveyJS's default "auto" mode swaps narrow scales for a dropdown
-        # that hides the min/max descriptions.
-        design["displayMode"] = "buttons"
-        # SurveyJS's default 300px minimum overflows the page card on phones.
-        design["minWidth"] = "0px"
-
-        if self.min_description:
-            design["minRateDescription"] = self.min_description
-        if self.max_description:
-            design["maxRateDescription"] = self.max_description
-
-        if self.title:
-            design["title"] = self.title
-
-        if self.description:
-            design["description"] = self.description
-
-        design["rateValues"] = [
-            {
-                "value": value,
-                "text": label,
-            }
-            for value, label in zip(self.values, self.labels)
-        ]
-
-        return design
+    @property
+    def has_word_labels(self):
+        """Whether the labels are too long for a row of round buttons."""
+        return any(len(str(label)) > 3 for label in self.labels)
 
     def get_bot_response(self, experiment, bot, page, prompt):
         possible_responses = list(self.values)

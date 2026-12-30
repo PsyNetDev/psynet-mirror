@@ -20,6 +20,7 @@ from psynet.audit.artifacts import (
 )
 from psynet.audit.constants import (
     AUDIT_CSS_OUTPUT,
+    AUDIT_FONTS,
     AUDIT_JS_OUTPUT,
     AUDIT_MATHJAX_JS_OUTPUT,
     AUDIT_PLOTLY_JS_OUTPUT,
@@ -31,7 +32,6 @@ from psynet.audit.content import (
     strip_redundant_section_heading,
 )
 from psynet.audit.html import (
-    pygments_css,
     render_analysis_notebook,
     render_completeness,
     render_data_exports,
@@ -53,6 +53,7 @@ from psynet.audit.html import (
 from psynet.audit.manifest import (
     audit_css_path,
     audit_display_title,
+    audit_font_path,
     audit_js_path,
     audit_mathjax_js_path,
     audit_plotly_js_path,
@@ -344,12 +345,17 @@ def render_metadata_code(value: object, fallback: str = "-") -> str:
 
 
 def write_audit_static_assets(site_dir: Path) -> str:
-    """Write static experiment audit CSS and return its page-relative URL."""
+    """Write static experiment audit CSS and return its page-relative URL.
+
+    The fonts it uses are copied beside it, so the report looks the same
+    wherever it is opened.
+    """
 
     target = site_dir / "static" / AUDIT_CSS_OUTPUT
     target.parent.mkdir(parents=True, exist_ok=True)
-    css = audit_css_path().read_text(encoding="utf-8")
-    target.write_text(f"{css}\n\n{pygments_css()}\n", encoding="utf-8")
+    shutil.copyfile(audit_css_path(), target)
+    for font in AUDIT_FONTS:
+        write_audit_copied_asset(site_dir, audit_font_path(font), f"css/fonts/{font}")
     return f"static/{AUDIT_CSS_OUTPUT}"
 
 
