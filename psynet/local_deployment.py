@@ -28,7 +28,7 @@ import threading
 import time
 import zipfile
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional, Union
@@ -41,6 +41,7 @@ from rich.table import Table
 from psynet.deployment_events import (
     ReplacedLockFile,
     file_lock,
+    ignore_in_git,
     record_deployment_event,
     utc_now,
     validate_local_id,
@@ -367,6 +368,8 @@ def create_snapshot(
     root = Path(experiment_path).resolve()
     directory = snapshots_directory(root, local_id)
     directory.mkdir(parents=True, exist_ok=True)
+    # Experiments made before this feature have a .gitignore without it.
+    ignore_in_git(directory.parent, "*")
     exporter = exporter or export_database_snapshot
 
     with file_lock(directory / ".snapshot.lock"):
@@ -1299,6 +1302,29 @@ def protect_existing_database(
     return snapshot
 
 
+def _latest_snapshot(experiment_path: Path, local_id: str) -> Optional[Snapshot]:
+    snapshots = list_snapshots(experiment_path, local_id)
+    return snapshots[-1] if snapshots else None
+
+
+def _adopt_database(
+    experiment_path: Path, local_id: str, owner: DatabaseOwner
+) -> Snapshot:
+    """Save ``owner``'s database as a snapshot of another local deployment."""
+    record_deployment_event(
+        experiment_path,
+        "database.adopted",
+        local_id,
+        previous_label=owner.label,
+    )
+    return create_snapshot(
+        experiment_path,
+        local_id,
+        reason="adopt-existing",
+        deployment_id=owner.deployment_id,
+    )
+
+
 def _protect_existing_database(
     requested_experiment_path: Path | str,
     requested_local_id: str,
@@ -1324,33 +1350,40 @@ def _protect_existing_database(
                 f"{owner.mode or 'preparation'} run."
             )
             return None
+        # Adopted already, by a launch that stopped before the reset.
+        if latest_snapshot_covers_owner(
+            owner, _latest_snapshot(requested_path, requested_local_id)
+        ):
+            return None
         if not adopt_existing:
             raise RuntimeError(
                 "The local database contains an unmanaged PsyNet experiment"
                 f"{_describe_owner(owner)}. Save it with "
                 "psynet deploy local --id <id> --adopt-existing."
             )
-        record_deployment_event(
-            requested_path,
-            "database.adopted",
-            requested_local_id,
-            previous_label=owner.label,
-        )
-        return create_snapshot(
-            requested_path,
-            requested_local_id,
-            reason="adopt-existing",
-            deployment_id=owner.deployment_id,
-        )
+        return _adopt_database(requested_path, requested_local_id, owner)
 
     if not owner.experiment_path.exists():
-        raise RuntimeError(
-            "The local database belongs to an experiment directory that no longer "
-            f"exists: {owner.experiment_path}"
-        )
+        if any(
+            snapshot.deployment_id == owner.deployment_id
+            for snapshot in list_snapshots(requested_path, owner.local_id)
+        ):
+            # The snapshots moved with the directory, so this is its new location.
+            owner = replace(owner, experiment_path=requested_path)
+        elif adopt_existing:
+            return _adopt_database(requested_path, requested_local_id, owner)
+        else:
+            raise RuntimeError(
+                "The local database holds data from local deployment "
+                f"'{owner.local_id}', whose directory no longer exists: "
+                f"{owner.experiment_path}. If you renamed or moved it, run "
+                f"psynet deploy local --id {owner.local_id} --adopt-existing in its "
+                "new location. If you deleted it, run that command in any "
+                "experiment directory to save the data there; add --snapshot none "
+                "to start that experiment with a new database."
+            )
 
-    snapshots = list_snapshots(owner.experiment_path, owner.local_id)
-    latest = snapshots[-1] if snapshots else None
+    latest = _latest_snapshot(owner.experiment_path, owner.local_id)
     # A newer torn archive must not be ignored in favour of an older valid one.
     if not _newer_incomplete_snapshot(
         owner.experiment_path, owner.local_id, latest

@@ -13,6 +13,13 @@ The ID contains lowercase letters, digits, and dashes. It is scoped to the
 experiment directory and identifies a history of database snapshots under
 ``data/snapshots/<id>/``.
 
+A local deployment supports one computer only: participants take part on the
+computer that runs the experiment. Other devices on the network are not
+supported, even where they can open the experiment, as they can with
+``--legacy``. Browsers block the microphone and camera on those devices,
+because the connection isn't secure. To use several devices, deploy to a
+server instead (see :doc:`how_deployment_works`).
+
 Managed local snapshots currently support the standard and ``--legacy`` local
 runners, but not ``--docker``.
 
@@ -34,7 +41,8 @@ minutes when the database has changed since the last snapshot, after a
 normal shutdown (when needed), and before resetting the local database to
 start another experiment. Snapshots are private, non-anonymized recovery
 files for resuming on the same machine. They do not include assets or
-replace a full :ref:`data export <data>`.
+replace a full :ref:`data export <data>`. PsyNet writes ``.gitignore`` files
+in ``data/`` and ``data/snapshots/`` so that they are not committed to Git.
 
 Before that recovery snapshot, ``psynet deploy local`` and ``psynet prepare``
 stop leftover PsyNet worker processes, the ``flask run`` development server of
@@ -111,10 +119,22 @@ pass ``--snapshot none``:
 This doesn't delete anything. PsyNet still saves an interrupted deployment
 first, and the earlier snapshots remain available.
 
+If you may go back to the earlier data, for example to collect a second wave
+of participants, use a new ID instead, such as ``--id gibbs-wave2``. Within one
+ID, the default is always the most recent snapshot. Resuming the first wave
+to export it therefore makes the first wave the default again, and new
+participants would be added to it.
+
 Before resetting the shared local PostgreSQL database, PsyNet checks whether it
 contains an interrupted managed deployment. If so, PsyNet saves a recovery
 snapshot in the owning experiment directory. A failed recovery prevents the
 new deployment from starting.
+
+If you rename or move an experiment directory, its snapshots move with it, and
+running the same command in the new location carries on as before. If PsyNet
+can't tell where the directory went, or you deleted it, no local experiment can
+start until the data in the database is saved. Run ``psynet deploy local`` with
+``--adopt-existing`` to save it in the current experiment directory.
 
 A database left behind by ``psynet debug local`` is discarded without
 prompting, because debugging runs are disposable. The same applies to a
@@ -129,6 +149,17 @@ contains the matching source:
 .. code-block:: bash
 
     psynet deploy local --id gibbs --adopt-existing
+
+Upgrading PsyNet during a study
+-------------------------------
+
+Finish a study with the PsyNet version you started it with, or export its data
+before you upgrade. A new version can store data differently, and then it
+can't resume a snapshot or archive from the old one. PsyNet checks this before
+it resets the database, and names the version that made the data. To use the
+data, install that version again and export it, or pass the snapshot file to
+``psynet deploy local --archive``. To start with a new database in the new
+version, pass ``--snapshot none``.
 
 Deployment history
 ------------------

@@ -2426,3 +2426,186 @@ def test_starting_a_participant_does_not_mark_debug_runs():
     dummy = Dummy()
     dummy.mark_local_snapshot_needed_on_shutdown()
     assert not hasattr(dummy.var, "local_snapshot_needed_on_shutdown")
+
+
+def _managed_owner(path, deployment_id="launch-1"):
+    from psynet.local_deployment import DatabaseOwner
+
+    return DatabaseOwner("gibbs", path, deployment_id, "Gibbs demo")
+
+
+def _use_owner(monkeypatch, owner):
+    monkeypatch.setattr("psynet.local_deployment.read_database_owner", lambda: owner)
+
+
+def _save_snapshot(path, reason="participant_finished", deployment_id="launch-1"):
+    from psynet.local_deployment import create_snapshot
+
+    return create_snapshot(
+        path,
+        "gibbs",
+        reason=reason,
+        deployment_id=deployment_id,
+        exporter=_export_archive,
+    )
+
+
+def test_protect_existing_database_explains_a_missing_directory(tmp_path, monkeypatch):
+    from psynet.local_deployment import protect_existing_database
+
+    _use_owner(monkeypatch, _managed_owner(tmp_path / "deleted"))
+
+    with pytest.raises(RuntimeError, match="--id gibbs --adopt-existing") as error:
+        protect_existing_database(tmp_path, "other")
+
+    assert str(tmp_path / "deleted") in str(error.value)
+
+
+def test_protect_existing_database_adopts_from_a_missing_directory(
+    tmp_path, monkeypatch
+):
+    from psynet.local_deployment import protect_existing_database
+
+    _use_owner(monkeypatch, _managed_owner(tmp_path / "deleted"))
+    monkeypatch.setattr(
+        "psynet.local_deployment.export_database_snapshot", _export_archive
+    )
+
+    snapshot = protect_existing_database(tmp_path, "rescued", adopt_existing=True)
+
+    assert snapshot.reason == "adopt-existing"
+    assert snapshot.path.parent == tmp_path / "data" / "snapshots" / "rescued"
+
+
+def test_protect_existing_database_follows_a_renamed_directory(tmp_path, monkeypatch):
+    """The snapshots move with the directory and show where the data belongs."""
+    from psynet.local_deployment import protect_existing_database
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    _save_snapshot(old)
+    old.rename(new)
+    _use_owner(monkeypatch, _managed_owner(old))
+    monkeypatch.setattr(
+        "psynet.local_deployment.latest_snapshot_covers_owner", lambda *_args: False
+    )
+    monkeypatch.setattr(
+        "psynet.local_deployment.export_database_snapshot", _export_archive
+    )
+
+    snapshot = protect_existing_database(new, "another-id")
+
+    assert snapshot.reason == "recovery-before-reset"
+    assert snapshot.path.parent == new / "data" / "snapshots" / "gibbs"
+    assert not old.exists()
+
+
+def test_protect_existing_database_does_not_adopt_the_same_data_twice(
+    tmp_path, monkeypatch
+):
+    from psynet.local_deployment import DatabaseOwner, protect_existing_database
+
+    deployment_id = "gibbs-demo__mode=live__launch=2026-08-29--16-37-05"
+    _save_snapshot(tmp_path, "adopt-existing", deployment_id)
+    _use_owner(monkeypatch, DatabaseOwner(None, None, deployment_id, "Gibbs demo"))
+    monkeypatch.setattr("psynet.local_deployment.read_response_watermark", lambda: 0)
+    monkeypatch.setattr(
+        "psynet.local_deployment.read_database_content_token", lambda: "token"
+    )
+
+    assert protect_existing_database(tmp_path, "gibbs") is None
+    assert protect_existing_database(tmp_path, "gibbs", adopt_existing=True) is None
+
+    # New data in the database is not covered by that snapshot.
+    monkeypatch.setattr(
+        "psynet.local_deployment.read_database_content_token", lambda: "changed"
+    )
+    with pytest.raises(RuntimeError, match="--adopt-existing"):
+        protect_existing_database(tmp_path, "gibbs")
+
+
+def test_prepare_reports_an_unprotected_database_without_a_traceback(
+    tmp_path, monkeypatch
+):
+    import click
+
+    from psynet.command_line import _prepare
+    from psynet.utils import working_directory
+
+    @contextmanager
+    def unlocked(*_args):
+        yield
+
+    def refuse(*_args, **_kwargs):
+        raise RuntimeError("save the database first")
+
+    monkeypatch.setattr("psynet.command_line.local_database_lock", unlocked)
+    monkeypatch.setattr(
+        "psynet.command_line.kill_psynet_worker_processes", lambda: True
+    )
+    monkeypatch.setattr("psynet.command_line.protect_existing_database", refuse)
+    prepare_unlocked = Mock()
+    monkeypatch.setattr("psynet.command_line._prepare_unlocked", prepare_unlocked)
+
+    with working_directory(tmp_path):
+        with pytest.raises(click.ClickException, match="save the database first"):
+            _prepare()
+    prepare_unlocked.assert_not_called()
+
+
+def test_snapshots_and_the_event_log_stay_out_of_git(tmp_path):
+    """An experiment's own .gitignore may predate snapshots."""
+    import subprocess
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    _save_snapshot(tmp_path)
+    (tmp_path / "data" / "notes.txt").write_text("mine")
+
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert status.split() == ["??", "data/notes.txt"]
+
+
+def test_ignore_in_git_keeps_an_existing_file(tmp_path):
+    from psynet.deployment_events import ignore_in_git
+
+    (tmp_path / ".gitignore").write_text("mine\n")
+    ignore_in_git(tmp_path, "*")
+    assert (tmp_path / ".gitignore").read_text() == "mine\n"
+
+
+def test_waiting_for_a_file_lock_lets_gevent_run_the_holder(tmp_path):
+    """Two participants finishing together must not freeze the web server.
+
+    One greenlet holds the lock while it waits for the snapshot process, and
+    another asks for the lock. If the second blocks the whole process, the
+    first can never finish.
+    """
+    import subprocess
+    import sys
+
+    script = """
+import sys
+from gevent import monkey; monkey.patch_all()
+import gevent
+from pathlib import Path
+from psynet.deployment_events import file_lock
+
+def hold(seconds):
+    with file_lock(Path(sys.argv[1])):
+        gevent.sleep(seconds)
+
+gevent.joinall([gevent.spawn(hold, 0.3) for _ in range(3)], raise_error=True)
+print("finished")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path / "lock")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.stdout.strip() == "finished", result.stderr

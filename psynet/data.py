@@ -1115,6 +1115,84 @@ def ingest_zip(path, engine=None):
             ingest_to_model(file, model, engine, drop_foreign_keys=False)
 
 
+def archive_table_mismatches(path):
+    """Compare an export archive's columns with the current experiment's tables.
+
+    The experiment must have been imported, so that its own tables count.
+
+    Parameters
+    ----------
+    path : str
+        Anything that :func:`ingest_zip` accepts.
+
+    Returns
+    -------
+    tuple[list[str], str | None]
+        A description of each table that :func:`ingest_zip` could not load, and
+        the PsyNet version that made the archive, if it is recorded.
+    """
+    from .export.paths import (
+        is_zip_path,
+        resolve_database_dir,
+        table_csv_members_by_table,
+        table_csv_path,
+    )
+
+    path = os.path.abspath(os.path.expanduser(path))
+    tables = {name: model.__table__ for name, model in sql_base_classes().items()}
+    mismatches = []
+
+    def compare(name, file):
+        text = io.TextIOWrapper(file, encoding="utf8", newline="")
+        found = set(next(csv.reader(text), []))
+        has_rows = bool(text.readline())
+        columns = tables[name].columns
+        unknown = sorted(found - set(columns.keys()))
+        required = sorted(
+            column.name
+            for column in columns
+            if has_rows
+            and column.name not in found
+            and not column.nullable
+            and column.server_default is None
+        )
+        if unknown:
+            mismatches.append(f"{name} no longer has {', '.join(unknown)}")
+        if required:
+            mismatches.append(f"{name} now needs {', '.join(required)}")
+
+    def made_with(file):
+        from .serialize import unserialize
+
+        rows = csv.DictReader(io.TextIOWrapper(file, encoding="utf8", newline=""))
+        try:
+            return unserialize(next(rows)["vars"]).get("psynet_version")
+        except Exception:
+            return None  # Only used to word the error.
+
+    version = None
+    if is_zip_path(path):
+        with ZipFile(path) as archive:
+            members = table_csv_members_by_table(archive)
+            for name in sorted(members.keys() & tables.keys()):
+                with archive.open(members[name]) as file:
+                    compare(name, file)
+            if "experiment" in members:
+                with archive.open(members["experiment"]) as file:
+                    version = made_with(file)
+    else:
+        database_dir = resolve_database_dir(path)
+        for name in sorted(tables):
+            csv_path = table_csv_path(database_dir, name)
+            if os.path.exists(csv_path):
+                with open(csv_path, "rb") as file:
+                    compare(name, file)
+                if name == "experiment":
+                    with open(csv_path, "rb") as file:
+                        version = made_with(file)
+    return mismatches, version
+
+
 dallinger.data.ingest_zip = ingest_zip
 dallinger.data.ingest_to_model = ingest_to_model
 

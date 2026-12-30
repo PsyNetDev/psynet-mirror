@@ -57,6 +57,96 @@ def test_database_snapshot_round_trip(db_session, tmp_path, monkeypatch):
     assert restored.var.deployment_id == "launch-1"
 
 
+@pytest.mark.parametrize(
+    "experiment_directory",
+    [path_to_test_experiment("timeline")],
+    indirect=True,
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("as_directory", [False, True])
+def test_prepare_refuses_an_incompatible_archive_before_the_reset(
+    db_session, tmp_path, monkeypatch, as_directory
+):
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    import click
+    from dallinger import db
+
+    from psynet import command_line
+    from psynet.data import archive_table_mismatches
+    from psynet.experiment import get_experiment
+    from psynet.local_deployment import export_database_snapshot
+
+    experiment = get_experiment()
+    experiment.setup_experiment_config()
+    experiment.var.psynet_version = "14.0.2"
+    db.session.commit()
+    current = tmp_path / "current.zip"
+    export_database_snapshot(current)
+    assert archive_table_mismatches(current) == ([], "14.0.2")
+
+    # As if made by a version with another participant column, and without
+    # experiment.vars. A missing column only matters in a table that has rows.
+    if as_directory:
+        old = tmp_path / "export"
+        (old / "database").mkdir(parents=True)
+    else:
+        old = tmp_path / "old.zip"
+    with zipfile.ZipFile(current) as source:
+        tables = {
+            name.rsplit("/")[-1]: source.read(name).decode()
+            for name in source.namelist()
+            if name.endswith(".csv")
+        }
+    tables["participant.csv"] = "id,branch_log\n"
+    if as_directory:
+        for name, text in tables.items():
+            (old / "database" / name).write_text(text)
+    else:
+        with zipfile.ZipFile(old, "w") as archive:
+            for name, text in tables.items():
+                archive.writestr(f"data/{name}", text)
+
+    reset = []
+    monkeypatch.setattr(command_line.redis_vars, "clear", lambda: reset.append("redis"))
+    monkeypatch.setattr(db, "init_db", lambda **_kwargs: reset.append("database"))
+    with pytest.raises(click.ClickException) as error:
+        command_line._prepare_unlocked(str(old))
+
+    assert reset == []
+    assert "participant no longer has branch_log" in error.value.message
+    assert "install PsyNet 14.0.2 again" in error.value.message
+    assert "has not been reset" in error.value.message
+
+
+@pytest.mark.parametrize(
+    "experiment_directory",
+    [path_to_test_experiment("timeline")],
+    indirect=True,
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_archive_mismatches_include_missing_required_columns(
+    db_session, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    from psynet.data import archive_table_mismatches
+    from psynet.experiment import import_local_experiment
+
+    import_local_experiment()
+    path = tmp_path / "archive.zip"
+
+    def mismatches(csv_text):
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("data/participant.csv", csv_text)
+        return archive_table_mismatches(path)[0]
+
+    assert mismatches("id\n") == []
+    (problem,) = mismatches("id\n1\n")
+    assert problem.startswith("participant now needs ")
+    assert "worker_id" in problem
+
+
 def test_other_database_sessions_counts_only_other_connections_to_this_database():
     import psycopg2
     from dallinger import db

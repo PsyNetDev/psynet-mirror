@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -122,10 +123,17 @@ def file_lock(path: Path, *, blocking: bool = True, world_writable: bool = False
         try:
             import fcntl
 
-            flags = fcntl.LOCK_EX
-            if not blocking:
-                flags |= fcntl.LOCK_NB
-            fcntl.flock(file.fileno(), flags)
+            # Poll instead of blocking in flock: gevent cannot switch away from a
+            # blocked flock, so a second waiter in the same web process would
+            # stop the lock's holder from ever finishing.
+            while True:
+                try:
+                    fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if not blocking:
+                        raise
+                    time.sleep(0.1)
         except ImportError:
             # Native Windows is not a supported deployment host; this fallback
             # still serializes threads in environments without fcntl.
@@ -175,6 +183,20 @@ def _terminate_incomplete_jsonl_tail(descriptor: int) -> bool:
     return True
 
 
+def ignore_in_git(directory: Path, *patterns: str) -> None:
+    """Keep participant data in ``directory`` out of Git, whatever the experiment ignores.
+
+    Writes ``directory/.gitignore`` unless there is one already.
+    """
+    try:
+        with (directory / ".gitignore").open("x", encoding="utf-8") as file:
+            file.write("".join(f"{pattern}\n" for pattern in patterns))
+    except FileExistsError:
+        pass
+    except OSError as error:
+        logger.warning("Could not write %s: %s", directory / ".gitignore", error)
+
+
 def append_deployment_event(
     experiment_path: Path | str,
     event: str,
@@ -199,6 +221,9 @@ def append_deployment_event(
 
     path = deployment_event_log(experiment_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    ignore_in_git(
+        path.parent, "/.gitignore", f"/{path.name}", "/.deployment-events.lock"
+    )
     line = (
         json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
     ).encode()

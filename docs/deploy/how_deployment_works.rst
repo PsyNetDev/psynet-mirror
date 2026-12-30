@@ -77,8 +77,9 @@ database and tunnel, and there is no Dozzle (see :ref:`ssh_server_cloudflare`).
 One server can host several experiments at once.
 
 To collect data on a single computer, for example in the lab or in the field,
-``psynet deploy local`` runs the experiment on your own computer instead. It
-supports only the generic recruiter. See :doc:`local` for recovery snapshots
+``psynet deploy local`` runs the experiment on your own computer instead.
+Participants take part on that computer, not on other devices on the network.
+It supports only the generic recruiter. See :doc:`local` for recovery snapshots
 and :doc:`history` for the deployment event log.
 
 Apps

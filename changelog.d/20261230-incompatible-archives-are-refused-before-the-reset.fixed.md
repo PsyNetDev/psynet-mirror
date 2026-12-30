@@ -1,0 +1,1 @@
+`psynet prepare`, `psynet deploy` and `psynet debug` with `--archive` now check that the archive fits the experiment's tables before resetting the local database. Previously an archive from an incompatible PsyNet version left an empty database and a server that didn't start.

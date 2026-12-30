@@ -510,18 +510,55 @@ def _prepare(archive=None):
             raise click.ClickException(
                 _leftover_database_writer_message("resetting the database")
             )
-        protect_existing_database(
-            Path.cwd(),
-            "prepare",
-            ignore_disposable=True,
-        )
+        try:
+            protect_existing_database(
+                Path.cwd(),
+                "prepare",
+                ignore_disposable=True,
+            )
+        except RuntimeError as error:
+            raise click.ClickException(str(error)) from error
         return _prepare_unlocked(archive)
+
+
+def _check_archive_fits_experiment(archive):
+    """Refuse an archive that cannot be loaded, before anything is reset.
+
+    Loading happens in the experiment server, after the database has been
+    reset, so without this check an archive from another PsyNet version leaves
+    an empty database and a server that never starts.
+    """
+    from .data import archive_table_mismatches
+    from .experiment import import_local_experiment
+
+    import_local_experiment()
+    mismatches, made_with = archive_table_mismatches(archive)
+    if not mismatches:
+        return
+    if made_with and made_with != __version__:
+        reason = f"It was made with PsyNet {made_with}, and this is {__version__}"
+        advice = (
+            f"To export or continue that data, install PsyNet {made_with} again and "
+            "pass this archive to psynet deploy local --archive"
+        )
+    else:
+        reason = "The experiment's tables have changed since it was made"
+        advice = "To use that data, go back to the experiment code it was made with"
+    raise click.ClickException(
+        f"Cannot load {archive}. {reason} ({'; '.join(mismatches)}). "
+        "The local database has not been reset, and the archive is unchanged. "
+        f"{advice}. To start with a new database instead, leave out --archive, or "
+        "pass --snapshot none to psynet deploy local."
+    )
 
 
 def _prepare_unlocked(archive=None):
     from dallinger import db
 
     from .experiment import get_experiment
+
+    if archive:
+        _check_archive_fits_experiment(archive)
 
     redis_vars.clear()
 
@@ -2986,9 +3023,14 @@ def _save_stopped_local_deployment(
     workers_stopped = kill_psynet_worker_processes()
     owner = read_database_owner()
     if owner is None:
+        resumed = (
+            f" The snapshot it was resuming is unchanged: {selected_snapshot.path}"
+            if selected_snapshot is not None
+            else ""
+        )
         raise RuntimeError(
             "The stopped database does not contain a PsyNet experiment; "
-            f"refusing to save it as local deployment '{local_id}'."
+            f"refusing to save it as local deployment '{local_id}'.{resumed}"
         )
     save_path = experiment_path
     save_id = local_id
