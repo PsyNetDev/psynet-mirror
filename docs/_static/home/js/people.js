@@ -1,7 +1,7 @@
 // The opening scene: the same 48 people, regrouped into different experiment designs.
 import * as T from 'three';
-import {stage, room, crowd, tint, calm, rnd, HUE, GREY as PALE} from './lib.js';
-const $ = id => document.getElementById(id), cv = $('people'), N = 48;
+import {stage, room, crowd, tabs, tint, calm, rnd, HUE, GREY as PALE} from './lib.js';
+const cv = document.getElementById('people'), N = 48;
 const NAMES = [['Alone', 'Surveys, ratings and perception tests. One person at a time.'], ['Pairs', 'Conversations, bargaining and games for two.'], ['Groups', 'Chatrooms, public goods and shared worlds, in real time.'], ['Chains', 'One person’s answer becomes the next person’s question.'], ['Network', 'Ideas spread from neighbour to neighbour.']];
 
 // each design returns positions, colours, facing points and links between people
@@ -21,11 +21,10 @@ const stageRef = stage('people', () => {
   const lines = new T.InstancedMesh(new T.BoxGeometry(1, .02, .05), new T.MeshBasicMaterial({color: '#9b9ba0'}), 140); lines.frustumCulled = false; S.add(lines);
   let tall = cv.clientWidth < 700, at = 0, D = design(0, tall), since = 0, hold = calm, time = 0, order = [];
   const P = D.pos.map((p, i) => ({x: p[0], z: p[1], a: 0, hop: 0, c: D.col[i].clone(), wait: 0}));
-  const place = () => { const box = $('shapes'), b = box.children[at]; if (!b) return; box.style.setProperty('--l', b.offsetLeft + 'px'); box.style.setProperty('--w', b.offsetWidth + 'px'); box.parentElement.classList.toggle('first', at === 0); box.parentElement.classList.toggle('last', at === NAMES.length - 1); }; addEventListener('resize', place); document.fonts?.ready.then(place);
+  const open = tabs('shapes', NAMES, k => { hold = true; show(k); if (calm) { for (let j = 0; j < 240; j++) frame(.04, last, cv.clientWidth); stageRef.redraw(); } });
   const show = k => { at = k; D = design(k, tall); since = 0; P.forEach((p, i) => { p.wait = rnd(i + k) * .5; });
     if (k === 4) { order = [3, 20, 44].map((s, q) => [s, HUE[[0, 1, 2][q]], 0]); const seen = new Set(order.map(o => o[0])); for (let i = 0; i < order.length; i++) for (const [a, b] of D.link) for (const n of [a === order[i][0] ? b : -1, b === order[i][0] ? a : -1]) if (n >= 0 && !seen.has(n)) { seen.add(n); order.push([n, order[i][1], order[i][2] + 1]); } }
-    [...$('shapes').children].forEach((b, i) => b.setAttribute('aria-pressed', i === k)); $('shapetext').textContent = NAMES[k][1]; place(); };
-  $('shapes').innerHTML = NAMES.map(([n]) => `<button>${n}</button>`).join(''); [...$('shapes').children].forEach((b, i) => { b.onclick = () => { hold = true; show(i); if (calm) { for (let j = 0; j < 240; j++) frame(.04, last, cv.clientWidth); stageRef.redraw(); } }; });
+    open(k); };
   const m = new T.Matrix4(), q = new T.Quaternion(), up = new T.Vector3(0, 1, 0), v = new T.Vector3(), s = new T.Vector3(), white = new T.Color('#fff'), tmp = new T.Color();
   const ray = new T.Raycaster(), plane = new T.Plane(up, 0), mouse = new T.Vector2(), hit = new T.Vector3(); let near = false;
   cv.addEventListener('pointermove', e => { const b = cv.getBoundingClientRect(); mouse.set((e.clientX - b.x) / b.width * 2 - 1, 1 - (e.clientY - b.y) / b.height * 2); ray.setFromCamera(mouse, cam); near = !!ray.ray.intersectPlane(plane, hit); }); cv.addEventListener('pointerleave', () => { near = false; });

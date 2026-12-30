@@ -31,10 +31,17 @@ export function room(size = 14, opacity = .13) {
 }
 export const bodyShape = (pts = OUTLINE, n = 28) => new T.LatheGeometry(new T.SplineCurve(pts.map(p => new T.Vector2(...p))).getPoints(20), n);
 const up = new T.Vector3(0, 1, 0), m = new T.Matrix4(), q = new T.Quaternion(), v = new T.Vector3(), z = new T.Vector3();
-export function crowd(scene, N) {
+export function crowd(scene, N, {body = bodyShape(), head = new T.SphereGeometry(.29, 24, 18).translate(0, 1, 0)} = {}) {
   const skin = new T.MeshStandardMaterial({roughness: .55}), eye = s => new T.SphereGeometry(.04, 8, 8).translate(s * .1, 1.04, .265);
-  const inst = [[bodyShape(), skin], [new T.SphereGeometry(.29, 24, 18).translate(0, 1, 0), skin], [eye(1)], [eye(-1)]].map(([g, k]) => { const o = new T.InstancedMesh(g, k || new T.MeshBasicMaterial({color: '#1b1b1d'}), N); o.castShadow = !!k; o.frustumCulled = false; scene.add(o); return o; });
+  const inst = [[body, skin], [head, skin], [eye(1)], [eye(-1)]].map(([g, k]) => { const o = new T.InstancedMesh(g, k || new T.MeshBasicMaterial({color: '#1b1b1d'}), N); o.castShadow = !!k; o.frustumCulled = false; scene.add(o); return o; });
   return {set(i, x, y, zz, a, c, size = 1, squash = 1, turn) { m.compose(v.set(x, y, zz), turn || q.setFromAxisAngle(up, a), z.set(size, size * squash, size)); inst.forEach(o => o.setMatrixAt(i, m)); inst[0].setColorAt(i, c); inst[1].setColorAt(i, c); }, flush() { inst.forEach(o => { o.instanceMatrix.needsUpdate = true; if (o.instanceColor) o.instanceColor.needsUpdate = true; }); }};
 }
 // indigo and the greys need other values on a dark page
 tint(dark => { HUE[4].set(dark ? '#7468dd' : '#312783'); GREY.set(dark ? '#b9b9bf' : '#dcdcdf'); });
+// Tabs under a scene. `names` lists each tab's name and text, and `pick` runs when one is clicked. Returns a function that opens a tab.
+export function tabs(id, names, pick) {
+  const row = document.getElementById(id), box = row.parentElement; let at = 0;
+  const place = () => { const b = row.children[at]; row.style.setProperty('--l', b.offsetLeft + 'px'); row.style.setProperty('--w', b.offsetWidth + 'px'); box.classList.toggle('first', at === 0); box.classList.toggle('last', at === names.length - 1); };
+  row.innerHTML = names.map(([name]) => `<button>${name}</button>`).join(''); [...row.children].forEach((b, i) => { b.onclick = () => pick(i); }); addEventListener('resize', place); document.fonts?.ready.then(place);
+  return k => { at = k; [...row.children].forEach((b, i) => b.setAttribute('aria-pressed', i === k)); box.querySelector('.tabtext').textContent = names[k][1]; place(); };
+}

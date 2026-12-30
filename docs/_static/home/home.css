@@ -57,11 +57,17 @@ figure{margin:0}figcaption{margin-top:16px;color:var(--soft);max-width:34em}figc
 .cap{text-align:center;color:var(--soft);font-size:15px;max-width:34em;margin-inline:auto}
 
 /* the chosen tab opens into the panel that describes it */
-.shapes{margin-inline:var(--x);--r:16px}#shapes{position:relative;display:flex;width:fit-content}#shapes::before{content:"";position:absolute;left:0;top:0;bottom:-1px;width:var(--w,0);transform:translateX(var(--l,0));background:var(--pale);border-radius:var(--r) var(--r) 0 0;transition:transform .45s cubic-bezier(.3,1.2,.4,1),width .45s}
-#shapes button{position:relative;min-height:54px;min-width:44px;padding:0 24px;color:var(--soft);font-weight:500;white-space:nowrap;text-align:center;transition:color .3s}#shapes button:hover,#shapes [aria-pressed=true]{color:var(--ink)}#shapes [aria-pressed=true]{font-weight:600}
-#shapetext{background:var(--pale);border-radius:var(--r);padding:20px 24px 22px;color:var(--ink);transition:border-radius .3s}.first #shapetext{border-top-left-radius:0}.last #shapetext{border-top-right-radius:0}
-@media(min-width:701px){#shapetext{width:fit-content;min-width:640px}.last #shapetext{border-top-right-radius:var(--r)}}
-@media(max-width:700px){#shapes{width:auto;font-size:15px}#shapes button{flex:1 1 auto;padding:0 5px}#shapetext{min-height:calc(3em + 38px);padding:18px 18px 20px;line-height:1.5}}
+.tabbed{margin-inline:var(--x);--r:16px}.tabs{position:relative;display:flex;width:fit-content}.tabs::before{content:"";position:absolute;left:0;top:0;bottom:-1px;width:var(--w,0);transform:translateX(var(--l,0));background:var(--pale);border-radius:var(--r) var(--r) 0 0;transition:transform .45s cubic-bezier(.3,1.2,.4,1),width .45s}
+.tabs button{position:relative;min-height:54px;min-width:44px;padding:0 24px;color:var(--soft);font-weight:500;white-space:nowrap;text-align:center;transition:color .3s}.tabs button:hover,.tabs [aria-pressed=true]{color:var(--ink)}.tabs [aria-pressed=true]{font-weight:600}
+.tabtext{background:var(--pale);border-radius:var(--r);padding:20px 24px 22px;color:var(--ink);transition:border-radius .3s}.first .tabtext{border-top-left-radius:0}.last .tabtext{border-top-right-radius:0}
+@media(min-width:701px){.tabtext{width:fit-content;min-width:640px}.last .tabtext{border-top-right-radius:var(--r)}}
+@media(max-width:700px){.tabs{width:auto;font-size:15px}.tabs button{flex:1 1 auto;padding:0 5px}.tabtext{min-height:calc(3em + 38px);padding:18px 18px 20px;line-height:1.5}}
+
+/* the network: the scene beside its text and tabs, or between them on small screens */
+.society{display:grid;grid-template-columns:minmax(0,1fr);gap:28px clamp(32px,6vw,96px)}.society .tabbed{margin-inline:0}.society .tabtext{width:auto;min-width:0;min-height:calc(4.5em + 42px)}
+.scene{position:relative}.scene canvas{width:100%;aspect-ratio:5/4}.scene p{text-align:center;color:var(--soft);font-size:15px;font-variant-numeric:tabular-nums}
+@media(min-width:901px){.society{grid-template-columns:minmax(0,7fr) minmax(0,5fr)}.scene{grid-row:1/3;grid-column:1;align-self:center}.society .say{align-self:end}.society .tabs button{padding:0 20px}}
+@media(max-width:420px){.society .tabtext{min-height:calc(7.5em + 38px)}}@media(max-width:340px){.society .tabtext{min-height:calc(9em + 38px)}}
 
 .press{padding-top:clamp(56px,6vw,88px)}.press>.page{padding-block:0}.press>.page,.head{display:flex;align-items:center;justify-content:space-between;color:var(--soft);font-size:16px}.hold{width:44px;height:44px;margin-right:-14px;display:grid;place-items:center;color:var(--faint)}.hold::before{content:"";width:10px;height:12px;border:solid currentColor;border-width:0 3px}.hold[aria-pressed=true]::before{border:0;width:12px;background:currentColor;clip-path:polygon(0 0,100% 50%,0 100%)}
 .belt{overflow:hidden;margin-top:10px;-webkit-mask:linear-gradient(90deg,transparent,#000 9%,#000 91%,transparent);mask:linear-gradient(90deg,transparent,#000 9%,#000 91%,transparent)}.track{display:flex;width:max-content;animation:belt 48s linear infinite}@keyframes belt{to{transform:translateX(-33.3333%)}}.belt:hover .track,.held .track{animation-play-state:paused}
