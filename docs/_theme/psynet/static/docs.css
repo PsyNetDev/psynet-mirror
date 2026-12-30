@@ -63,9 +63,18 @@
 }
 
 .side [aria-current] {
-  background: var(--button);
   color: var(--ink);
   font-weight: 500;
+}
+
+/* Each part of the docs has a hue, which layout.html sets */
+.places [aria-current],
+.side [aria-current] {
+  background: oklch(0.95 0.033 var(--hue));
+}
+
+[data-theme="dark"] :is(.places, .side) [aria-current] {
+  background: oklch(0.37 0.033 var(--hue));
 }
 
 .side ul {

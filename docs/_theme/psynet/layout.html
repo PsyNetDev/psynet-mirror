@@ -50,7 +50,7 @@
 {%- endblock %}
 {%- block extrahead %}{% endblock %}
 </head>
-<body>
+<body{% if section %} style="--hue: {{ section.hue }}"{% endif %}>
 {% include "site_header.html" %}
 <div class="page frame{% if wide %} wide{% endif %}">
 {%- if not wide %}

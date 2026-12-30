@@ -18,6 +18,9 @@ from sphinx import addnodes
 THEME = Path(__file__).resolve().parents[1] / "_theme" / "psynet"
 GITLAB = "https://gitlab.com/PsyNetDev/PsyNet"
 MAIN_MENU = 6
+#: Hues of the current page's background in the menus, one for each menu entry:
+#: the logo's yellow, blue, green, red and indigo. They start again after the last.
+HUES = (76, 237, 150, 27, 278)
 #: Pages the builder makes itself have no source file to edit.
 _GENERATED = ("genindex", "py-modindex", "search", "_modules/")
 
@@ -83,6 +86,7 @@ def navigation(env, root, docname):
             "name": name,
             "current": name in opened,
             "main": position < MAIN_MENU,
+            "hue": HUES[position % len(HUES)],
         }
         for position, (title, name) in enumerate(
             entry for _, entries in toctrees(env, root) for entry in entries

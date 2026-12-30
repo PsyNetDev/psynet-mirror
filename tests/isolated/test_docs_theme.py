@@ -57,6 +57,7 @@ def test_navigation_follows_the_table_of_contents(load_extension, small_site):
         ("Guides", True),
         ("News", False),
     ]
+    assert navigation["section"]["hue"] != navigation["places"][1]["hue"]
     assert navigation["crumbs"] == [{"name": "guide", "title": "Guides"}]
     (page,) = navigation["tree"][0]["items"]
     assert page["title"] == "First page" and page["current"]
