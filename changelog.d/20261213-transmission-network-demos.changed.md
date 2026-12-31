@@ -1,1 +1,1 @@
-The `experiments/graph` necklace demo is now a test experiment, `tests/experiments/graph`; start from `experiments/network_stories` instead. The multiplayer demos now use PsyNet’s animal stickers and pseudonyms to identify teammates and neighbours.
+The `experiments/graph` necklace demo is now a test experiment, `tests/experiments/graph`; start from `experiments/network_stories` instead.

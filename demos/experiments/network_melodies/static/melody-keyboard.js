@@ -47,14 +47,16 @@ function activateChoice(container, psynet) {
     const label = document.createElement("span");
     label.className = "label";
     label.textContent = source.label;
-    const play = button("&#9654; Play", "btn btn-outline-primary btn-sm");
+    const play = button("&#9654; Play", "btn btn-outline-primary btn-sm play");
     const choose = button("Choose", "btn btn-outline-success btn-sm choose");
     choose.disabled = true;
     play.addEventListener("click", () => {
-      play.disabled = true;
+      // One melody at a time, so that each is heard on its own.
+      const plays = container.querySelectorAll(".play");
+      plays.forEach((other) => (other.disabled = true));
       playMelody(source.melody, (note) => {
         if (note === null) {
-          play.disabled = false;
+          plays.forEach((other) => (other.disabled = false));
           choose.disabled = false;
         }
       });

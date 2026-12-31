@@ -45,6 +45,12 @@ own, and a new link needs both people to ask for it.
 
 The study also had a condition in which links were redrawn at random.
 
+## Running it
+
+A group starts once four people are waiting. Someone who waits five minutes
+without a full group is failed and leaves. To recruit more people than
+the first batch, give the trial maker a `target_n_participants`.
+
 ## Data you get
 
 The node and trial tables, with each node's choice, its `score` (the

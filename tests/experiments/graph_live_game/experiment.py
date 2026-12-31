@@ -140,7 +140,9 @@ class Exp(psynet.experiment.Experiment):
     test_mode = "parallel"
 
     timeline = Timeline(
-        SimpleGrouper(group_type="team", initial_group_size=TEAM_SIZE),
+        SimpleGrouper(
+            group_type="team", initial_group_size=TEAM_SIZE, max_wait_time=120
+        ),
         GraphChainTrialMaker(
             id_="team_estimates",
             node_class=EstimateNode,

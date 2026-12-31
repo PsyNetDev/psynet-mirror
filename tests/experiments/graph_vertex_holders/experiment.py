@@ -66,6 +66,7 @@ class Exp(psynet.experiment.Experiment):
             initial_group_size=GROUP_SIZE,
             quorum=1,
             below_quorum="continue_without_group",
+            max_wait_time=120,
         ),
         HeldGraphChainTrialMaker(
             id_="estimates",

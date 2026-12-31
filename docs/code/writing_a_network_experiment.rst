@@ -166,6 +166,8 @@ may still be finishing the previous one. If ``plan_generation`` raises, the
 error appears on the dashboard's errors page, the researcher is notified
 once, and PsyNet tries again on every poll; that population's next
 generation waits until the plan succeeds, but other populations carry on.
+An error while making a vertex's next node is handled in the same way: the
+vertex keeps its answers and waits, and so do the vertices that depend on it.
 
 Inside ``plan_generation``:
 
