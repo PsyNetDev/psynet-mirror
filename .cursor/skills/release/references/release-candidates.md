@@ -153,7 +153,10 @@ release MR description.
 
 Once the latest RC has been validated and no further changes are needed:
 
-1. Consolidate the RC headings in `CHANGELOG.md` into a single final
+1. Repeat the [changelog review](shared-steps.md#update-the-changelog)
+   against the previous final release. Update What's new if any highlights
+   changed since the last RC. Consolidate the RC headings in `CHANGELOG.md`
+   into a single final
    `# [13.2.0](https://gitlab.com/PsyNetDev/PsyNet/-/releases/v13.2.0) Release - YYYY-MM-DD`
    section. If there are final-release fragments for changes since the latest
    RC, first run:

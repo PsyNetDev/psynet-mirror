@@ -151,7 +151,8 @@ class RecordTrial:
                     "no_plot_generated" in self.analysis
                     and self.analysis["no_plot_generated"]
                 ):
-                    self.upload_plot(temp_plot.name, async_=True)
+                    # A CPU worker can exit before a nested upload thread finishes.
+                    self.upload_plot(temp_plot.name, async_=False)
                 else:
                     os.remove(temp_plot.name)
                 try:
