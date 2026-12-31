@@ -8,7 +8,7 @@ from psynet.error import ErrorRecord
 from psynet.experiment import get_experiment
 from psynet.participant import Participant
 from psynet.pytest_psynet import path_to_test_experiment
-from psynet.trial.chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from psynet.trial.chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 from psynet.trial.main import Trial
 from psynet.trial.record import RecordTrial
 
@@ -377,8 +377,8 @@ def test_feedback_honors_recording_deadline_and_releases_a_resumed_tab(
     monkeypatch.setattr(uploads, "_utcnow", lambda: now)
     monkeypatch.setattr("psynet.timeline_hold.timenow", lambda: now)
     exp = get_experiment()
-    network = _create_network(_chain_trial_maker(), exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(_chain_trial_maker(), exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     participant.current_trial = trial
     asset, _ = _reserve_trial_recording(trial, tmp_path)
     # The ordinary 20 s, the lifetime cap a renewed lease could reach, then the
@@ -490,8 +490,8 @@ def test_trial_selection_refreshes_before_timing_out_a_resumed_tab(
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_failed_trial_does_not_run_late_analysis(db_session, participant, monkeypatch):
     exp = get_experiment()
-    network = _create_network(_chain_trial_maker(), exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(_chain_trial_maker(), exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     calls = []
     monkeypatch.setattr(
         FinalizeBackstopTrial, "async_post_trial", lambda self: calls.append(self.id)
@@ -521,8 +521,8 @@ def test_recording_failure_exits_feedback_wait(
     from psynet.timeline_hold import _ConditionHoldPage
 
     exp = get_experiment()
-    network = _create_network(_chain_trial_maker(), exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(_chain_trial_maker(), exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     asset = FileAsset(
         local_key="pending",
         input_path=None,
@@ -588,8 +588,8 @@ def test_failed_recording_releases_end_wait_without_bypassing_performance_check(
     maker.give_end_feedback_passed = False
     maker.end_performance_check_waits = True
     participant.module_state = maker.state_class(maker, participant)
-    network = _create_network(maker, exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(maker, exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     asset = FileAsset(
         local_key="pending",
         input_path=None,
@@ -652,9 +652,9 @@ def _chain_trial_maker():
     )
 
 
-def _create_network(trial_maker, experiment):
+def _create_chain(trial_maker, experiment):
     start_node = trial_maker.node_class(definition={"x": 0})
-    network = ChainNetwork(
+    chain = Chain(
         trial_maker_id=trial_maker.id,
         start_node=start_node,
         experiment=experiment,
@@ -662,9 +662,9 @@ def _create_network(trial_maker, experiment):
         trials_per_node=trial_maker.trials_per_node,
         target_n_nodes=trial_maker.max_nodes_per_chain,
     )
-    db.session.add(network)
+    db.session.add(chain)
     db.session.flush()
-    return network
+    return chain
 
 
 def _add_complete_unfinalized_trial(node, participant, **kwargs):
@@ -692,8 +692,8 @@ def _add_complete_unfinalized_trial(node, participant, **kwargs):
 def test_finalize_pending_trials_recovers_missed_callback(db_session, participant):
     exp = get_experiment()
     trial_maker = _chain_trial_maker()
-    network = _create_network(trial_maker, exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(trial_maker, exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     db.session.commit()
 
     assert trial.finalized is False
@@ -710,9 +710,9 @@ def test_finalize_pending_trials_recovers_missed_callback(db_session, participan
 def test_idle_hibernation_waits_for_ready_trials(db_session, participant):
     exp = get_experiment()
     participant.status = "approved"
-    network = _create_network(_chain_trial_maker(), exp)
+    chain = _create_chain(_chain_trial_maker(), exp)
     trial = _add_complete_unfinalized_trial(
-        network.head, participant, async_post_trial_requested=True
+        chain.head, participant, async_post_trial_requested=True
     )
     db_session.commit()
     # Still blocked on async work; no job is enqueued.
@@ -735,9 +735,9 @@ def test_idle_hibernation_waits_for_ready_trials(db_session, participant):
 def test_finalize_pending_trials_skips_blocked_trials(db_session, participant):
     exp = get_experiment()
     trial_maker = _chain_trial_maker()
-    network = _create_network(trial_maker, exp)
+    chain = _create_chain(trial_maker, exp)
     trial = _add_complete_unfinalized_trial(
-        network.head,
+        chain.head,
         participant,
         async_post_trial_requested=True,
         async_post_trial_complete=False,
@@ -760,8 +760,8 @@ def test_finalize_pending_trials_skips_asset_deposit_pending(
 
     exp = get_experiment()
     trial_maker = _chain_trial_maker()
-    network = _create_network(trial_maker, exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(trial_maker, exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
 
     asset_path = tmp_path / "pending.txt"
     asset_path.write_text("pending")
@@ -801,8 +801,8 @@ def test_optional_recording_can_expire_after_trial_finalization(
     from psynet.trial.record import Recording
 
     exp = get_experiment()
-    network = _create_network(_chain_trial_maker(), exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(_chain_trial_maker(), exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     asset, _ = _reserve_trial_recording(
         trial, tmp_path, background=True, required=False
     )
@@ -839,9 +839,9 @@ def test_failed_async_blocks_finalization_even_if_not_pending(db_session, partic
     """Failed async is not 'pending' but must still block finalize."""
     exp = get_experiment()
     trial_maker = _chain_trial_maker()
-    network = _create_network(trial_maker, exp)
+    chain = _create_chain(trial_maker, exp)
     trial = _add_complete_unfinalized_trial(
-        network.head,
+        chain.head,
         participant,
         async_post_trial_requested=True,
         async_post_trial_complete=False,
@@ -871,10 +871,10 @@ class FailingAsyncTrial(FinalizeBackstopTrial):
 def test_call_async_post_trial_failure_fails_trial(db_session, participant):
     exp = get_experiment()
     trial_maker = _chain_trial_maker()
-    network = _create_network(trial_maker, exp)
+    chain = _create_chain(trial_maker, exp)
     trial = FailingAsyncTrial(
         experiment=exp,
-        node=network.head,
+        node=chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -921,10 +921,10 @@ def test_async_post_trial_finalizes_trial_completed_concurrently(
     from psynet.async_job import WorkerAsyncJob
 
     exp = get_experiment()
-    network = _create_network(_chain_trial_maker(), exp)
+    chain = _create_chain(_chain_trial_maker(), exp)
     trial = ConcurrentResponseAsyncTrial(
         experiment=exp,
-        node=network.head,
+        node=chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -972,10 +972,10 @@ def test_recording_analysis_worker_deposits_plot_before_returning(
     monkeypatch.setattr(LocalStorage, "on_deployed_server", lambda self: True)
     # Model the RQ work horse's exit: nested threads cannot finish their work.
     monkeypatch.setattr(LocalAsyncJob, "launch", classmethod(lambda cls, spec: None))
-    network = _create_network(_chain_trial_maker(), exp)
+    chain = _create_chain(_chain_trial_maker(), exp)
     trial = PlottedRecordingTrial(
         experiment=exp,
-        node=network.head,
+        node=chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -1037,7 +1037,7 @@ def test_on_finalized_commit_after_a_worker_is_forbidden_and_fails_the_trial(
         "log_to_notifier",
         classmethod(lambda cls, *args, **kwargs: None),
     )
-    network = _create_network(_chain_trial_maker(), exp)
+    chain = _create_chain(_chain_trial_maker(), exp)
     trial_class = (
         CommittingFinalizeAsyncTrial
         if path == "async_post_trial"
@@ -1045,7 +1045,7 @@ def test_on_finalized_commit_after_a_worker_is_forbidden_and_fails_the_trial(
     )
     trial = trial_class(
         experiment=exp,
-        node=network.head,
+        node=chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -1107,13 +1107,13 @@ def test_finalize_pending_trials_isolates_per_trial_errors(
 
     exp = get_experiment()
     trial_maker = _chain_trial_maker()
-    good_network = _create_network(trial_maker, exp)
-    bad_network = _create_network(trial_maker, exp)
+    good_chain = _create_chain(trial_maker, exp)
+    bad_chain = _create_chain(trial_maker, exp)
 
-    good_trial = _add_complete_unfinalized_trial(good_network.head, participant)
+    good_trial = _add_complete_unfinalized_trial(good_chain.head, participant)
     bad_trial = ExplodingFinalizeTrial(
         experiment=exp,
-        node=bad_network.head,
+        node=bad_chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -1151,12 +1151,12 @@ def test_finalize_pending_trials_fails_every_bad_trial(
 
     exp = get_experiment()
     trial_maker = _chain_trial_maker()
-    first_network = _create_network(trial_maker, exp)
-    second_network = _create_network(trial_maker, exp)
+    first_chain = _create_chain(trial_maker, exp)
+    second_chain = _create_chain(trial_maker, exp)
 
     first_bad = ExplodingFinalizeTrial(
         experiment=exp,
-        node=first_network.head,
+        node=first_chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -1166,7 +1166,7 @@ def test_finalize_pending_trials_fails_every_bad_trial(
     first_bad.finalized = False
     second_bad = ExplodingFinalizeTrial(
         experiment=exp,
-        node=second_network.head,
+        node=second_chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -1209,8 +1209,8 @@ def test_required_background_deposit_releases_finalization(
         "is_ssh_deployment": False,
     }
     monkeypatch.setattr("psynet.deployment_info.read", deployment.__getitem__)
-    network = _create_network(_chain_trial_maker(), exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(_chain_trial_maker(), exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     asset, receipt = _reserve_trial_recording(trial, tmp_path, background=True)
     trial_id, asset_id, answer = trial.id, asset.id, trial.answer
     db.session.commit()
@@ -1272,10 +1272,10 @@ def test_recheck_finalization_leaves_failing_trial_to_backstop(
     from psynet.async_job import WorkerAsyncJob
 
     exp = get_experiment()
-    network = _create_network(_chain_trial_maker(), exp)
+    chain = _create_chain(_chain_trial_maker(), exp)
     trial = ExplodingFinalizeTrial(
         experiment=exp,
-        node=network.head,
+        node=chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -1315,9 +1315,9 @@ def test_recheck_finalization_leaves_failing_trial_to_backstop(
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_feedback_waits_until_the_trial_is_finalized(db_session, participant):
     """After async_post_trial commits, feedback waits for the re-check to finalize the trial."""
-    network = _create_network(_chain_trial_maker(), get_experiment())
+    chain = _create_chain(_chain_trial_maker(), get_experiment())
     trial = _add_complete_unfinalized_trial(
-        network.head,
+        chain.head,
         participant,
         async_post_trial_requested=True,
         async_post_trial_complete=True,
@@ -1349,8 +1349,8 @@ def test_finalize_skips_or_waits_for_a_locked_participant(db_session, participan
     from sqlalchemy import text
     from sqlalchemy.exc import OperationalError
 
-    network = _create_network(_chain_trial_maker(), get_experiment())
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(_chain_trial_maker(), get_experiment())
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     trial_id, participant_id = trial.id, participant.id
     db.session.commit()
 
@@ -1427,10 +1427,10 @@ def test_deposit_callbacks_in_a_worker_never_expose_a_finalizable_trial(
     monkeypatch.setattr("psynet.deployment_info.read", deployment.__getitem__)
     monkeypatch.setattr(LocalStorage, "on_deployed_server", lambda self: True)
     exp = get_experiment()
-    network = _create_network(_chain_trial_maker(), exp)
+    chain = _create_chain(_chain_trial_maker(), exp)
     trial = AnalyzedRecordingTrial(
         experiment=exp,
-        node=network.head,
+        node=chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -1524,10 +1524,10 @@ def test_async_post_trial_is_not_queued_twice_from_a_stale_trial(
     from sqlalchemy import update
     from sqlalchemy.orm import Session
 
-    network = _create_network(_chain_trial_maker(), get_experiment())
+    chain = _create_chain(_chain_trial_maker(), get_experiment())
     trial = CountingAnalysisTrial(
         experiment=get_experiment(),
-        node=network.head,
+        node=chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,

@@ -203,17 +203,15 @@ def test_a_locked_request_that_waited_reads_the_trial_the_lock_holder_wrote(
     from test_finalize_pending_trials import (
         _add_complete_unfinalized_trial,
         _chain_trial_maker,
-        _create_network,
+        _create_chain,
     )
 
     experiment = get_experiment()
     participant = experiment._get_request_participant_from_unique_id(
         participant_with_module_state
     )
-    network = _create_network(_chain_trial_maker(), experiment)
-    participant.current_trial = _add_complete_unfinalized_trial(
-        network.head, participant
-    )
+    chain = _create_chain(_chain_trial_maker(), experiment)
+    participant.current_trial = _add_complete_unfinalized_trial(chain.head, participant)
     group = SimpleSyncGroup(
         group_type="main",
         initial_group_size=1,

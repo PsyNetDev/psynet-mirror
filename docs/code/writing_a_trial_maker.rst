@@ -130,7 +130,7 @@ the first. ``select_node`` must return one of the objects it was given, not a
 re-queried copy, either directly or wrapped in a
 :class:`~psynet.trial.main.Selection` with a ``context``. Returning ``None``
 raises ``TypeError``. PsyNet passes the context to
-:meth:`~psynet.trial.main.NetworkTrialMaker.on_trial_created` as
+:meth:`~psynet.trial.main.BaseChainTrialMaker.on_trial_created` as
 ``selection_context``:
 
 .. code-block:: python
@@ -265,7 +265,7 @@ PsyNet logs a warning. There are three ways to keep it fast:
   :meth:`~psynet.trial.static.StaticTrialMaker.filter_nodes_query` receives
   the query and returns it with extra conditions.
   :meth:`~psynet.trial.static.StaticTrialMaker.node_priority` returns SQL
-  expressions to sort by. Both can use columns of ``self.network_class`` and
+  expressions to sort by. Both can use columns of ``self.chain_class`` and
   of your node class, including columns you add to it. Refer to those columns
   through your own class (``ColorNode.difficulty`` in the example), because a
   static trial maker's ``self.node_class`` is always ``StaticNode``.
@@ -486,7 +486,7 @@ defined, this passes participants whose total score is at least 5:
 
 PsyNet raises an error if checks are enabled without a
 ``performance_check_type`` or a custom check. For other rules, override
-:meth:`~psynet.trial.main.NetworkTrialMaker.performance_check` and return a
+:meth:`~psynet.trial.main.BaseChainTrialMaker.performance_check` and return a
 dictionary with ``score`` and ``passed``. To show a page to participants who
 pass, set ``give_end_feedback_passed = True`` and override
 :meth:`~psynet.trial.main.TrialMaker.get_end_feedback_passed_page`. The

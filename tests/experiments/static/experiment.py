@@ -6,7 +6,7 @@ import psynet.experiment
 from psynet.modular_page import ModularPage, PushButtonControl
 from psynet.page import InfoPage
 from psynet.timeline import Timeline
-from psynet.trial.static import StaticNetwork, StaticNode, StaticTrial, StaticTrialMaker
+from psynet.trial.static import StaticChain, StaticNode, StaticTrial, StaticTrialMaker
 
 from . import test_imports  # noqa  (this is for PsyNet's regression tests)
 
@@ -132,25 +132,25 @@ class Exp(psynet.experiment.Experiment):
     )
 
     def test_check_bot(self, participant):
-        self.check_network_participants_relationship(participant)
+        self.check_chain_participants_relationship(participant)
 
-    def check_network_participants_relationship(self, participant):
+    def check_chain_participants_relationship(self, participant):
         """
-        This function checks that the network.participants relationship works correctly.
-        The relationship works by retrieving all participants with trials in that network.
+        This function checks that the chain.participants relationship works correctly.
+        The relationship works by retrieving all participants with trials in that chain.
         We check this relationship by cross-referencing it against the participant.all_trials relationship.
         """
-        participant_networks = set([trial.network for trial in participant.all_trials])
-        all_networks = StaticNetwork.query.all()
+        participant_chains = set([trial.chain for trial in participant.all_trials])
+        all_chains = StaticChain.query.all()
 
-        assert len(participant_networks) > 0
+        assert len(participant_chains) > 0
 
         counter = 0
-        for network in all_networks:
-            if participant in network.participants:
-                assert network in participant_networks
+        for chain in all_chains:
+            if participant in chain.participants:
+                assert chain in participant_chains
                 counter += 1
             else:
-                assert network not in participant_networks
+                assert chain not in participant_chains
 
-        assert counter == len(participant_networks)
+        assert counter == len(participant_chains)

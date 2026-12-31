@@ -8,9 +8,7 @@ def test_import():
     # had not already been imported.
 
     # We need to run this in a subprocess to make sure that no other packages are imported
-    p = pexpect.spawn(
-        'python3 -c "from psynet.trial.chain import ChainNetwork"', timeout=10
-    )
+    p = pexpect.spawn('python3 -c "from psynet.trial.chain import Chain"', timeout=10)
 
     # Print the output of this command
     while not p.eof():

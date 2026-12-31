@@ -20,7 +20,7 @@ from psynet.command_line import psynet
 from psynet.db import forbid_commits
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.timeline import AsyncCodeBlock
-from psynet.trial.main import Trial, TrialNetwork
+from psynet.trial.main import BaseChain, Trial
 from psynet.trial.static import StaticNode, StaticTrial, StaticTrialMaker
 from psynet.utils import get_authenticated_session
 
@@ -78,9 +78,9 @@ class TestAsyncJobs:
 )
 @pytest.mark.usefixtures("launched_experiment")
 class TestAsyncJobs2:
-    def test_async_job_trial(self, trial, node, network, participant):
+    def test_async_job_trial(self, trial, node, chain, participant):
         # When a trial spawns an async job, this async job also is 'owned'
-        # by the participant. The trial's node and network do not count as owners
+        # by the participant. The trial's node and chain do not count as owners
         # of the job, however.
         db.session.commit()
         owners = [trial, participant]
@@ -815,8 +815,8 @@ class _UndeclaredSynthesisNode(StaticNode):
         pass
 
 
-class _UndeclaredGrowthNetwork(TrialNetwork):
-    def async_post_grow_network(self):
+class _UndeclaredGrowthChain(BaseChain):
+    def async_post_grow(self):
         pass
 
 
@@ -841,5 +841,5 @@ def test_async_jobs_must_say_whether_they_are_cpu_heavy():
     _static_maker(trial_class=_SkippedAnalysisTrial)
     with pytest.raises(TypeError, match="async_on_deploy_cpu_heavy"):
         _static_maker(node_class=_UndeclaredSynthesisNode)
-    with pytest.raises(TypeError, match="async_post_grow_network_cpu_heavy"):
-        _UndeclaredGrowthNetwork._check_async_post_grow_network_cpu_heavy()
+    with pytest.raises(TypeError, match="async_post_grow_cpu_heavy"):
+        _UndeclaredGrowthChain._check_async_post_grow_cpu_heavy()

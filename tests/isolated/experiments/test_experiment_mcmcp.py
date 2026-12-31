@@ -9,7 +9,7 @@ from psynet.pytest_psynet import (
     next_page,
     path_to_test_experiment,
 )
-from psynet.trial.mcmcp import MCMCPNetwork
+from psynet.trial.mcmcp import MCMCPChain
 from psynet.utils import get_config
 
 PYTEST_BOT_CLASS = bot_class()
@@ -33,12 +33,12 @@ class TestExp:
             )
             next_page(driver, "consent")
 
-            # Testing that network.participant works correctly
+            # Testing that chain.participant works correctly
             # (we are in a within-participant experiment, so each chain
             # should be associated with a single participant).
-            network = MCMCPNetwork.query.all()[0]
-            assert isinstance(network.participant, Participant)
-            assert network.participant.id == participant_id
+            chain = MCMCPChain.query.all()[0]
+            assert isinstance(chain.participant, Participant)
+            assert chain.participant.id == participant_id
 
             # Iterating through the trials
             for i in range(9):

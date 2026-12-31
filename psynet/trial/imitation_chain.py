@@ -1,9 +1,10 @@
-from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from ..renames import renamed_classes
+from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 
 
-class ImitationChainNetwork(ChainNetwork):
+class ImitationChain(Chain):
     """
-    A Network class for imitation chains.
+    The class of imitation chains.
     """
 
     def make_definition(self):
@@ -128,5 +129,10 @@ class ImitationChainTrialMaker(ChainTrialMaker):
     performance_check_type = "consistency"
 
     @property
-    def default_network_class(self):
-        return ImitationChainNetwork
+    def default_chain_class(self):
+        return ImitationChain
+
+
+__getattr__ = renamed_classes(
+    __name__, {"ImitationChainNetwork": "ImitationChain", "ChainNetwork": "Chain"}
+)

@@ -118,7 +118,7 @@ because every chain was busy (a line under TRIALS PER BOT, and
 bot and above 1% of bots started fails the
 test, and the search's recommended number of participants comes from it,
 as for slow responses. Arrival patterns change the rate, so judge it from the
-validation test. Besides recommending fewer participants, `wait_for_networks=True` or more
+validation test. Besides recommending fewer participants, `wait_for_chains=True` or more
 chains reduce it and may allow more participants at once.
 
 ## Interactive evidence

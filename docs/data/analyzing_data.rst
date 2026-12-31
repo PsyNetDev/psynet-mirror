@@ -56,6 +56,10 @@ raises ``KeyError`` for a table whose file is missing. Tables that only some
 experiments fill, such as the group tables below, may therefore be absent;
 ``manifest.json`` lists the row count of each table in ``table_row_counts``.
 
+Exports made before PsyNet 15 say ``network`` where newer ones say
+``chain``. ``load_export_table`` gives them the new names, for example
+``chain_id``.
+
 In JSON columns, PsyNet tags dictionary keys that are not strings with
 ``json://``, so ``{12: "rock"}`` is stored as ``{"json://12": "rock"}``.
 ``unpack_json_column`` removes the tag and names the column ``12``. If the

@@ -17,7 +17,7 @@ Key features:
 - **Home page:** The experiment configuration, including the
   **auto_recruit** switch, which turns automatic recruitment on or off
   while the experiment runs.
-- **Monitor > Networks:** View networks, nodes, parameters, and participant
+- **Monitor > Chains:** View chains, nodes, parameters, and participant
   answers. Click shapes for details.
 - **Monitor > Timeline:** Track participant counts, completions, and
   failures. See all the modules in your experiment and their completion

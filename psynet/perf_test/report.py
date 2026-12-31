@@ -1314,7 +1314,7 @@ _BUSY_CHAINS_ADVICE = (
     "Participants got fewer trials because every chain they could join was "
     "busy, so the experiment finished their block early. Besides recommending "
     "fewer participants at once, you can let them wait with "
-    "wait_for_networks=True or add chains, which may allow more participants at once. "
+    "wait_for_chains=True or add chains, which may allow more participants at once. "
     "How participants arrive can make busy chains more or less common, so "
     "judge the recommended number by the validation test that --n-bots auto "
     "runs, whose bots arrive over a session."

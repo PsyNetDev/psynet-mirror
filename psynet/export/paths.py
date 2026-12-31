@@ -31,6 +31,7 @@ __all__ = [
     "table_csv_members",
     "table_csv_members_by_table",
     "table_csv_path",
+    "table_csv_paths",
 ]
 
 DATABASE_DIRNAME = "database"
@@ -136,3 +137,12 @@ def _dir_has_csv(directory: str) -> bool:
 def table_csv_path(database_dir: str, table: str) -> str:
     """Return ``database_dir/<table>.csv``."""
     return os.path.join(database_dir, f"{table}.csv")
+
+
+def table_csv_paths(database_dir: str) -> dict[str, str]:
+    """Return ``table -> path`` for the CSVs in ``database_dir``."""
+    return {
+        name[: -len(".csv")]: os.path.join(database_dir, name)
+        for name in sorted(os.listdir(database_dir))
+        if name.endswith(".csv")
+    }

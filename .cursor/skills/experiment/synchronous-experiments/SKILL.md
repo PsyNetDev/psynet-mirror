@@ -247,8 +247,8 @@ Read these pages before acting. The "Documentation" section of the experiment's 
   later trial left in the pass. Each `while_loop` in a released pass ends
   at its next check.
 - For chain or Gibbs designs, distinguish true co-presence from async
-  across-participant chains. Use `wait_for_networks=True` when participants may
-  otherwise exit while async network growth is still pending.
+  across-participant chains. Use `wait_for_chains=True` when participants may
+  otherwise exit while async chain growth is still pending.
 - Use `ChatRoom` only for participant communication; keep phase advancement
   and scoring in barriers. Inside a trial, scope the room with
   `self.sync_group.id`. Elsewhere use

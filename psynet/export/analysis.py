@@ -10,11 +10,12 @@ from typing import Optional, Union
 import pandas as pd
 from jsonpickle.tags import JSON_KEY
 
+from .names import CHAIN_TYPES, exported_column_names, stored_table_name
 from .paths import (
-    find_table_member_in_zip,
     is_zip_path,
     resolve_database_dir,
-    table_csv_path,
+    table_csv_members_by_table,
+    table_csv_paths,
 )
 
 # Current exports spell booleans True/False inside COPY. Older archives still
@@ -23,13 +24,16 @@ _CSV_TRUE_VALUES = ["True", "true", "TRUE", "t", "T"]
 _CSV_FALSE_VALUES = ["False", "false", "FALSE", "f", "F"]
 
 
-def _read_table_csv(handle) -> pd.DataFrame:
+def _read_table_csv(handle, table) -> pd.DataFrame:
     """Read a table CSV, treating COPY and Python boolean spellings as bool."""
-    return pd.read_csv(
+    data = pd.read_csv(
         handle,
         true_values=_CSV_TRUE_VALUES,
         false_values=_CSV_FALSE_VALUES,
     )
+    if table == "network" and "type" in data:
+        data["type"] = data["type"].replace(CHAIN_TYPES)
+    return data.rename(columns=exported_column_names(table, data.columns))
 
 
 def load_export_table(
@@ -45,10 +49,15 @@ def load_export_table(
         export directory containing ``database/``. Legacy zips that store
         members as ``data/<table>.csv`` are also accepted.
     table :
-        Physical table name (for example ``trial`` or ``participant``).
+        Table name (for example ``trial`` or ``participant``).
 
     Notes
     -----
+    Exports made before PsyNet 15 say ``network`` where newer ones say
+    ``chain``. This function finds their ``network`` table as ``chain``, and
+    gives their columns, and PsyNet's own chain classes in ``type``, the new
+    names, for example ``chain_id``.
+
     Boolean cells are parsed as bool, whether the CSV uses ``True`` / ``False``
     (current exports) or PostgreSQL COPY's ``t`` / ``f`` (archives from PsyNet
     14 and earlier). Accepting the short spellings means a *text* column whose
@@ -58,17 +67,19 @@ def load_export_table(
     archive = os.path.expanduser(archive)
     if is_zip_path(archive):
         with zipfile.ZipFile(archive, "r") as zip_file:
-            member = find_table_member_in_zip(zip_file, table)
-            if member is None:
+            members = table_csv_members_by_table(zip_file)
+            name = stored_table_name(table, members)
+            if name is None:
                 raise KeyError(f"Table CSV for {table!r} not found in {archive}")
-            with zip_file.open(member) as handle:
-                return _read_table_csv(handle)
+            with zip_file.open(members[name]) as handle:
+                return _read_table_csv(handle, name)
 
     database_dir = resolve_database_dir(archive)
-    path = table_csv_path(database_dir, table)
-    if not os.path.exists(path):
+    paths = table_csv_paths(database_dir)
+    name = stored_table_name(table, paths)
+    if name is None:
         raise KeyError(f"Table CSV for {table!r} not found in {database_dir}")
-    return _read_table_csv(path)
+    return _read_table_csv(paths[name], name)
 
 
 def _untag_key(key):

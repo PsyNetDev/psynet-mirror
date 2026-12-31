@@ -488,7 +488,7 @@ class CapacityLimits:
         ``max_bot_error_rate``.
     max_busy_early_finish_rate : float
         Largest acceptable share of bots that got fewer trials in a trial
-        maker because every chain was busy and ``wait_for_networks=False``
+        maker because every chain was busy and ``wait_for_chains=False``
         (see :func:`busy_early_finish_cause`). Like a wait timeout, this
         loses data, so the default matches ``max_wait_timeout_rate``. It
         grows with the number of participants taking part at once, so unlike

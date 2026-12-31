@@ -31,6 +31,13 @@ Basic data and assets are built after the table snapshot, from the live
 experiment, so they describe the moment the export ran rather than the
 same database instant as the tables.
 
+Most tables and columns have the same names as in the database. The exception is
+Dallinger's ``network`` table, where PsyNet stores chains: it becomes
+``chain.csv``, and the ``network_id`` columns of nodes and trials become
+``chain_id``. Besides chains, ``chain.csv`` has rows that hold the nodes of
+trials made with :meth:`Trial.cue <psynet.trial.main.Trial.cue>`. A module can
+have several of these rows. Their ``trial_maker_id`` is empty.
+
 Folder layout
 -------------
 
@@ -38,6 +45,7 @@ Folder layout
 
     export/
     ├── database/
+    │   ├── chain.csv
     │   ├── participant.csv
     │   ├── trial.csv
     │   └── …

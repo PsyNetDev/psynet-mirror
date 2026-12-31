@@ -1,6 +1,7 @@
+from ..renames import renamed_classes
 from ..utils import get_logger
 from .record import (
-    MediaImitationChainNetwork,
+    MediaImitationChain,
     MediaImitationChainNode,
     MediaImitationChainTrial,
     MediaImitationChainTrialMaker,
@@ -24,9 +25,9 @@ class ScreenRecordTrial(RecordTrial):
     pass
 
 
-class CameraImitationChainNetwork(MediaImitationChainNetwork):
+class CameraImitationChain(MediaImitationChain):
     """
-    A Network class for camera imitation chains.
+    The class of camera imitation chains.
     """
 
     media_extension = ".webm"
@@ -62,5 +63,14 @@ class CameraImitationChainTrialMaker(MediaImitationChainTrialMaker):
     """
 
     @property
-    def default_network_class(self):
-        return CameraImitationChainNetwork
+    def default_chain_class(self):
+        return CameraImitationChain
+
+
+__getattr__ = renamed_classes(
+    __name__,
+    {
+        "CameraImitationChainNetwork": "CameraImitationChain",
+        "MediaImitationChainNetwork": "MediaImitationChain",
+    },
+)

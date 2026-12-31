@@ -131,12 +131,12 @@ Node ownership
 --------------
 
 :attr:`~psynet.participant.Participant.failure_cascade` returns an empty
-list, so failing a participant never fails the nodes or networks they own.
+list, so failing a participant never fails the nodes or chains they own.
 Recruiter return, abandonment and reassignment previously called Dallinger's
 ``fail_participant``, which failed every node the participant owned. In a
 within-participant chain the start node belongs to the participant, and
-failing a degree-0 start node fails the whole network. PsyNet now leaves
-chain nodes and networks unfailed. ``failed`` means that an object's content
+failing a degree-0 start node fails the whole chain. PsyNet now leaves
+chain nodes and chains unfailed. ``failed`` means that an object's content
 should not be used, not that a private chain has been retired.
 
 Dallinger hooks
