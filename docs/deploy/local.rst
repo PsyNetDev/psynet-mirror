@@ -107,7 +107,8 @@ computer, because snapshots don't contain recordings.
 If you moved it while the study was running, stop the study now, and run the
 same command in the new location. PsyNet can't save snapshots in between, and
 shows an error when you stop. The data is still in the database, and is saved
-when you run the command in the new location.
+when you run the command in the new location. Don't create a new directory at
+the old location until then.
 
 Upgrade PsyNet
 ^^^^^^^^^^^^^^
@@ -154,9 +155,9 @@ data, because its database is deleted when you stop.
 Something from an earlier run is still using the database, and PsyNet couldn't
 stop it. If you share the computer, first check that nobody else is running a
 study. The message lists the process numbers (pids). Stop each one with
-``kill <pid>``, or restart the computer, and run your command again. If the
-process isn't an experiment, close other programs that use the database, such
-as pgAdmin.
+``kill <pid>`` (this may need an administrator), or restart the computer, and run your
+command again. If the process isn't an experiment, close other programs that
+use the database, such as pgAdmin.
 
 A snapshot is damaged
 ^^^^^^^^^^^^^^^^^^^^^
@@ -194,9 +195,14 @@ If you no longer have that directory, follow the steps in the next section.
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The database contains data from a study whose directory was moved or deleted.
-If you moved it, run your usual command in the new location. If you deleted it,
-or that doesn't work, save the data in another experiment's directory, under an
-ID that you haven't used yet:
+If you moved it, run that study's usual command in the new location. If you
+wanted to start a different study, press Ctrl-C and then start it.
+
+If you deleted only its ``data`` directory, run that study's usual command there
+and add ``--adopt-existing``.
+
+If you deleted the whole directory, or these steps don't work, save the data in
+another experiment's directory, under an ID that you haven't used yet:
 
 .. code-block:: bash
 
@@ -205,13 +211,13 @@ ID that you haven't used yet:
 This also starts that experiment, with an empty database. Don't collect data in
 it: press Ctrl-C, and then start your own study with its usual ID.
 
-The rescued data is in ``data/snapshots/rescued/000001.zip``. To open it, copy
-that file into a directory with the original experiment's code, and run this
-there:
+The rescued data is in ``data/snapshots/rescued/000001.zip``. To open it, go to
+a directory with the original experiment's code, and give the full path of that
+file:
 
 .. code-block:: bash
 
-    psynet deploy local --id rescued --archive 000001.zip
+    psynet deploy local --id rescued --archive /path/to/000001.zip
 
 How snapshots work
 ------------------

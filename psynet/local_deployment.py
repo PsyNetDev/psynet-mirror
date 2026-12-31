@@ -1373,11 +1373,16 @@ def _owner_directory_is_missing(owner: DatabaseOwner) -> bool:
     """Return whether ``owner``'s directory is gone, or is now a different one.
 
     Every launch first records that it was requested, so a directory with no
-    trace of ``owner``'s ID is a new one at the location of the original.
+    trace of ``owner``'s launches is a new one at the location of the original.
+    Other events don't count: an export there also records ``owner``'s ID.
     """
     path = owner.experiment_path
     return not path.exists() or not (
-        any(event.get("id") == owner.local_id for event in load_deployment_events(path))
+        any(
+            event.get("event") in {"deploy.requested", "deploy.ready"}
+            and event.get("id") == owner.local_id
+            for event in load_deployment_events(path)
+        )
         or list_snapshots(path, owner.local_id)
     )
 
@@ -1448,7 +1453,10 @@ def _protect_existing_database(
                 "If you deleted it, or that doesn't work, save the data by running "
                 "psynet deploy local --id <new id> --adopt-existing in any "
                 "experiment directory, with an ID that you haven't used yet. Add "
-                "--snapshot none to start that experiment with a new database."
+                "--snapshot none to start that experiment with a new database. If "
+                "this is still the study's directory, but you deleted its data "
+                f"folder, add --adopt-existing to your usual command (--id "
+                f"{owner.local_id})."
             )
         if not adopt_existing:
             raise RuntimeError(

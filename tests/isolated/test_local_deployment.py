@@ -2615,6 +2615,8 @@ def test_protect_existing_database_does_not_save_into_a_new_directory(
     study = tmp_path / "study"
     study.mkdir()
     _use_owner(monkeypatch, _managed_owner(study))
+    # psynet export local records the ID of the data that it finds.
+    record_deployment_event(study, "export.succeeded", "gibbs")
 
     with pytest.raises(RuntimeError, match="was moved or deleted"):
         protect_existing_database(study, "gibbs")
