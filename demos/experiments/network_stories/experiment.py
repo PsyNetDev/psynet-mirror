@@ -140,6 +140,12 @@ def beginning(story):
     return story.rsplit(". ", 1)[0]
 
 
+class StoryTrialMaker(GraphChainTrialMaker):
+    # Writers have 15 minutes, as in the study. After that their trial fails and
+    # somebody else is given the place.
+    response_timeout_sec = 15 * 60
+
+
 class Exp(psynet.experiment.Experiment):
     label = "Stories in a network"
 
@@ -149,7 +155,7 @@ class Exp(psynet.experiment.Experiment):
             "the one you like best. Other people will build on what you write.",
             time_estimate=5,
         ),
-        GraphChainTrialMaker(
+        StoryTrialMaker(
             id_="stories",
             node_class=StoryNode,
             trial_class=StoryTrial,

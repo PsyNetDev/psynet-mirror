@@ -50,6 +50,9 @@ def get_timeline():
             initial_group_size=GROUP_SIZE,
             quorum=1,
             below_quorum="continue_without_group",
+            # Someone still without a group after this long is failed and leaves.
+            max_wait_time=300,
+            waiting_message="Waiting for other players to join…",
         ),
         RewiringTrialMaker(
             id_="cooperation",
@@ -284,14 +287,17 @@ class Exp(psynet.experiment.Experiment):
             structure = trial_maker.get_network_structure(generation, population)
             return undirected_pairs(structure["edges"])
 
-        # Every round was scored: the free rider never pays, so it never loses points.
+        # In round 1 everyone but the free rider pays for two neighbours, and
+        # earns from those who cooperated. Later rounds were scored too.
         for population in populations:
             for generation in range(N_ROUNDS):
                 scores = {
                     v: node.score
                     for v, node in trial_maker.get_nodes(generation, population).items()
                 }
-                assert scores[FREE_RIDER] >= 0, scores
+                if generation == 0:
+                    assert scores == {FREE_RIDER: 200, 1: 0, 2: 100, 3: 0}
+                assert None not in scores.values()
 
         ring = links(populations[0], 0)
         for population in populations:

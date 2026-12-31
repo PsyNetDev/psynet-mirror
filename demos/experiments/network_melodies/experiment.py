@@ -98,16 +98,12 @@ class MelodyTrial(GraphChainTrial):
 
     def show_trial(self, experiment, participant):
         melodies = self.contents
-        sources = [
-            {"vertex": vertex, "label": f"Melody {i}"}
-            for i, vertex in enumerate(melodies, start=1)
-        ]
         return [
             ModularPage(
                 "choose",
                 "Listen to these melodies and choose your favourite. Next, you'll "
                 "play it back from memory, so listen carefully.",
-                MelodyChoice(sources, melodies),
+                MelodyChoice(melodies),
                 time_estimate=20,
                 bot_response=lambda: random.choice(list(melodies)),
             ),
@@ -134,20 +130,10 @@ def remembered_melody(melody):
     return remembered
 
 
-class MelodyChoice(Control):
-    """Play each source melody, without showing it, and choose one."""
+class MelodyControl(Control):
+    """What the two response pages share."""
 
-    macro = "melody_choice"
     external_template = "melody-keyboard.html"
-
-    def __init__(self, sources, melodies):
-        super().__init__()
-        self.melodies = melodies
-        self.config = {
-            "sources": [
-                {**source, "melody": melodies[source["vertex"]]} for source in sources
-            ]
-        }
 
     def get_js_page_modules(self):
         return ["/static/melody-keyboard.js"]
@@ -155,17 +141,32 @@ class MelodyChoice(Control):
     def get_css_links(self):
         return ["/static/melody-keyboard.css"]
 
+
+class MelodyChoice(MelodyControl):
+    """Play each melody, without showing it, and choose one."""
+
+    macro = "melody_choice"
+
+    def __init__(self, melodies):
+        super().__init__()
+        self.melodies = melodies
+        self.config = {
+            "sources": [
+                {"vertex": vertex, "label": f"Melody {i}", "melody": melody}
+                for i, (vertex, melody) in enumerate(melodies.items(), start=1)
+            ]
+        }
+
     def validate(self, response, **kwargs):
         if response.answer not in self.melodies:
             return FailedValidation("Please listen to the melodies and choose one.")
         return None
 
 
-class MelodyKeyboard(Control):
+class MelodyKeyboard(MelodyControl):
     """Enter a melody on an on-screen keyboard."""
 
     macro = "melody_keyboard"
-    external_template = "melody-keyboard.html"
 
     def __init__(self):
         super().__init__()
@@ -174,12 +175,6 @@ class MelodyKeyboard(Control):
             "noteNames": NOTE_NAMES,
             "length": MELODY_LENGTH,
         }
-
-    def get_js_page_modules(self):
-        return ["/static/melody-keyboard.js"]
-
-    def get_css_links(self):
-        return ["/static/melody-keyboard.css"]
 
     def validate(self, response, **kwargs):
         melody = response.answer
