@@ -1,0 +1,1 @@
+A `PlayLiveGame` that a `PageMaker` builds inside a trial now gets the same checks as one returned directly by `show_trial`. It raises `TypeError` when the participant arrives if the trial class and the game both pay, or if `live_game_class` names a different game. Pay in only one of them, and set `live_game_class` to the game played.

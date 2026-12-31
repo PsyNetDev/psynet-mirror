@@ -212,6 +212,14 @@ would wait at that barrier while the third, who has no vertex, waits for
 the next round. PsyNet rejects the extra barrier even if everyone has a
 vertex in the current round.
 
+Set ``sync_group_late_after`` to the longest a round's answer should take, in
+seconds. Without it, anyone who waits more than 45 seconds for the others is
+failed (see ``sync_group_max_wait_time`` in
+:doc:`/code/multiplayer/synchronization`). That includes members who finish
+early and members without a vertex, who wait for the whole round. With
+``sync_group_late_after``, waiting has no limit, and the member who holds up
+the round is removed instead. Both demos of this trial maker set it.
+
 Each group that reaches the trial maker gets its own population, built from
 ``network_structure``. It can also be a function that takes ``group`` or
 ``population_number``, the number the group's population will get,
@@ -299,7 +307,8 @@ finishes if ``top_up_wait`` is ``None``.
 
 With this grouper, newcomers join the group immediately and take vacant
 vertices in order at the next round's start. A newcomer left without a
-vertex sits out the round. The group stops accepting newcomers as soon as
+vertex sits out the round, so set ``sync_group_late_after`` as described
+above. The group stops accepting newcomers as soon as
 the last round has holders. Members who finish because their vertex was
 removed, and members who retire, leave the group.
 

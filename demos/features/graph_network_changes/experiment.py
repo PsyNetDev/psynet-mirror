@@ -169,7 +169,7 @@ class ListeningTrial(GraphChainTrial):
         Hide the logs for two of the six messages.
 
         Listening twice may help on its own; these messages show how much.
-        Every message has its turn, at every station.
+        Every message has its turn at each station that runs for three rounds.
         """
         return (i + self.node.vertex_id + self.node.generation) % 3 != 0
 

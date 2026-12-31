@@ -327,6 +327,38 @@ def lattice(rows: int, cols: int, label: Optional[str] = None) -> dict:
     return _structure(range(rows * cols), pairs, label)
 
 
+def _check_structure(trial_maker_id, structure):
+    """Raise ``ValueError`` if a ``network_structure`` contradicts itself."""
+
+    def refuse(problem):
+        raise ValueError(f"Trial maker {trial_maker_id!r}: {problem}")
+
+    vertices = Counter(structure["vertices"])
+    repeated = sorted(v for v, n in vertices.items() if n > 1)
+    if repeated:
+        refuse(f"the network structure repeats the vertices {repeated}.")
+    pairs = Counter((e["origin"], e["target"]) for e in structure["edges"])
+    for origin, target in pairs:
+        if origin == target:
+            refuse(f"can't add an edge from vertex {origin} to itself.")
+        for vertex_id in (origin, target):
+            if vertex_id not in vertices:
+                refuse(
+                    f"the edge from {origin!r} to {target!r} uses vertex "
+                    f"{vertex_id!r}, which isn't in the network structure."
+                )
+    repeated = sorted(pair for pair, n in pairs.items() if n > 1)
+    if repeated:
+        refuse(f"the network structure repeats the edges {repeated}.")
+    for key in ("blocks", "participant_groups"):
+        unknown = [v for v in structure.get(key) or {} if v not in vertices]
+        if unknown:
+            refuse(
+                f"{key!r} names vertices {unknown}, which aren't in the "
+                "network structure."
+            )
+
+
 def _structure(vertices, pairs, label):
     structure = {"vertices": list(vertices), "edges": undirected_edges(pairs)}
     if label is not None:
@@ -1146,9 +1178,16 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 f"Trial maker {id_!r}: only HeldGraphChainTrialMaker takes a "
                 "function as network_structure."
             )
-        if isinstance(network_structure, (list, tuple)):
-            return list(network_structure)
-        return [network_structure]
+        if not isinstance(network_structure, (list, tuple)):
+            network_structure = [network_structure]
+        if not network_structure:
+            raise ValueError(
+                f"Trial maker {id_!r}: network_structure is an empty list, so "
+                "there are no populations to run."
+            )
+        for structure in network_structure:
+            _check_structure(id_, structure)
+        return list(network_structure)
 
     @property
     def n_generations(self):
@@ -1253,16 +1292,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         return network
 
     def create_graph_topology(self, network_structure, blocks, groups, population=0):
-        pairs = Counter((e["origin"], e["target"]) for e in network_structure["edges"])
-        for origin, target in pairs:
-            if origin == target:
-                raise ValueError(f"Can't add an edge from vertex {origin} to itself.")
-        repeated = sorted(pair for pair, n in pairs.items() if n > 1)
-        if repeated:
-            raise ValueError(
-                f"Trial maker {self.id!r}: the network structure repeats the "
-                f"edges {repeated}."
-            )
+        _check_structure(self.id, network_structure)
         for vertex_id in network_structure["vertices"]:
             db.session.add(
                 GraphChainVertex(
@@ -1438,6 +1468,14 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 "wait_for_previous_generation=False."
             )
         from ..experiment import get_experiment
+
+        if generation >= self.n_generations:
+            raise ValueError(
+                f"Trial maker {self.id!r}: only generations 0 to "
+                f"{self.n_generations - 1} have outputs. The final nodes, at "
+                f"generation {self.n_generations}, take no trials; read their "
+                "own_content instead."
+            )
 
         experiment = get_experiment()
         nodes = self.get_nodes(generation, population)
@@ -1928,6 +1966,12 @@ class GraphChainTrialMaker(ChainTrialMaker):
         for spec in change.get("add_vertices", []):
             if not isinstance(spec, dict):
                 spec = {"vertex_id": spec}
+            unknown = set(spec) - {"vertex_id", "block", "participant_group", "seed"}
+            if unknown:
+                raise ValueError(
+                    f"Unknown keys in the vertex {spec!r} added at generation "
+                    f"{generation} of trial maker {self.id!r}: {sorted(unknown)}."
+                )
             vertex_id = spec["vertex_id"]
             if vertex_id in vertices:
                 raise ValueError(
