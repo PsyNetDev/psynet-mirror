@@ -65,10 +65,11 @@ The data is saved in ``exports/latest/``. See :ref:`data` for what it contains.
 
 .. warning::
 
-    Export the data before you run or debug another experiment on this
-    computer, or start this one with another ID or an empty database. That
-    replaces the database that ``psynet export local`` reads. If you have
-    already done so, resume this study first, and then export.
+    Export the data before you run or debug any experiment on this computer,
+    including this one with ``psynet debug local``, another ID or an empty
+    database. That replaces the database that ``psynet export local`` reads. If
+    you have already done so, first resume the snapshot that has your data,
+    under the ID that you collected it with. Then export.
 
 Common situations
 -----------------

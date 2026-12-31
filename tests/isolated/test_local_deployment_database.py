@@ -286,6 +286,25 @@ def test_export_works_after_a_local_deployment_has_stopped(
     assert (export / "assets" / "folder" / "part.txt").read_text() == "part"
 
 
+@pytest.mark.parametrize("local", [True, False])
+def test_export_on_a_server_uses_the_server_root(monkeypatch, local):
+    """The dashboard export passes ``local=True`` on a server, too."""
+    from types import SimpleNamespace
+
+    from psynet import deployment_info
+    from psynet.asset import LocalStorage
+
+    copy = Mock()
+    monkeypatch.setattr("psynet.asset.shutil.copyfile", copy)
+    monkeypatch.setattr(LocalStorage, "on_deployed_server", lambda _self: True)
+    monkeypatch.setattr(deployment_info, "read", lambda key: key == "is_ssh_deployment")
+    asset = SimpleNamespace(host_path="a.wav", is_folder=False)
+
+    LocalStorage().export(asset, "out.wav", local=local)
+
+    copy.assert_called_once_with("/psynet-data/assets/a.wav", "out.wav")
+
+
 @pytest.mark.parametrize("ssh", [True, False])
 def test_local_storage_root_still_needs_the_deployment_info(monkeypatch, ssh):
     """Guessing could read or write the wrong folder on a server."""
