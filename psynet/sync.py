@@ -3367,10 +3367,8 @@ class SimpleGrouper(Grouper):
         groups that aren't full (e.g. because some participants left the experiment early).
         If so, the arriving participant will be assigned to one of these groups instead.
         Participants already waiting at the grouper join such a group on the next barrier check.
-        Groups that have closed or stopped accepting top-ups are not joined.
-        An empty group can be joined only if it is still waiting for newcomers
-        (see :attr:`SimpleSyncGroup.stays_open_while_empty`).
-        Groups keep accepting top-ups until you stop
+        Groups that have closed or stopped accepting top-ups, and groups with no
+        active members, are not joined. Groups keep accepting top-ups until you stop
         them (see :ref:`groups_below_quorum`).
         This behavior can be further customized via the ``join_criterion`` argument.
         Pass ``use_admission_points`` to say when such a newcomer starts taking part.
@@ -3760,10 +3758,7 @@ class SimpleGrouper(Grouper):
             SimpleSyncGroup.group_type == self.group_type,
             SimpleSyncGroup.active.is_(True),
             SimpleSyncGroup.accepts_top_ups.is_(True),
-            or_(
-                SimpleSyncGroup.n_active_participants > 0,
-                SimpleSyncGroup.waits_when_empty.is_(True),
-            ),
+            SimpleSyncGroup.n_active_participants > 0,
         )
 
         if self.max_group_size is not None:
@@ -3854,7 +3849,7 @@ class SimpleGrouper(Grouper):
         n_admitted = len(group.active_participants)
         group.n_active_participants = n_admitted
         n_seats_taken = n_admitted + len(group.pending_participants)
-        return (n_admitted > 0 or group.stays_open_while_empty) and (
+        return n_admitted > 0 and (
             self.max_group_size is None or n_seats_taken < self.max_group_size
         )
 
@@ -3865,11 +3860,7 @@ class SimpleGrouper(Grouper):
     def _join_existing_groups(self, participant: Participant, *, wait=False):
         group = self._claim_group_to_join(participant, wait=wait)
         if group is not None:
-            group._add_link(
-                participant,
-                admitted=not group.uses_admission_points
-                or not group.active_participants,
-            )
+            group._add_link(participant, admitted=not group.uses_admission_points)
             assert participant.active_sync_groups[self.group_type] == group
             group.check_numbers()
             group.check_leader()
@@ -6033,27 +6024,6 @@ class SimpleSyncGroup(SyncGroup):
     #: How many members an admission point waits for, up to ``top_up_wait``;
     #: see ``SimpleGrouper(target_group_size=...)``.
     target_group_size = Column(Integer)
-    #: Whether the group stays open for newcomers once all its members have
-    #: left, while it accepts top-ups and for up to ``top_up_wait`` after it
-    #: fell below its quorum; see :attr:`stays_open_while_empty`.
-    waits_when_empty = Column(Boolean, default=False)
-
-    @property
-    def stays_open_while_empty(self) -> bool:
-        """Whether this group, with no members left, still waits for newcomers.
-
-        Set :attr:`waits_when_empty` for a group whose game newcomers can
-        resume on their own, such as
-        :class:`~psynet.trial.held_graph.HeldGraphChainTrialMaker`'s.
-        A newcomer joining an empty group is admitted at once, because no
-        member is left to reach an admission point.
-        """
-        if not (self.waits_when_empty and self.accepts_top_ups and self.active):
-            return False
-        if self.top_up_wait is None or self.below_quorum_since is None:
-            return True
-        ends = self.below_quorum_since + timedelta(seconds=self.top_up_wait)
-        return timenow() < ends
 
     def remove_participant(self, participant: Participant, reason: RemovalReason):
         super().remove_participant(participant, reason=reason)
@@ -7942,8 +7912,7 @@ def check_sync_groups():
     Members who finish or return the experiment stay linked to their groups,
     so this is what closes a group once all of them are gone. It closes any
     active :class:`SyncGroup` with no admitted or pending members, including
-    emptied groups that accept top-ups, unless the group is still dissolving
-    or :attr:`SimpleSyncGroup.stays_open_while_empty` is true.
+    emptied groups that accept top-ups, unless the group is still dissolving.
     Groups locked by another request are skipped until the next tick.
 
     One query first counts every active group's members (see
@@ -7969,7 +7938,6 @@ def check_sync_groups():
                     group.n_active_participants == 0
                     and not group.dissolving
                     and not group.pending_participants
-                    and not getattr(group, "stays_open_while_empty", False)
                 ):
                     group.close()
                 session.commit()
