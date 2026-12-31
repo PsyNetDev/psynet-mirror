@@ -168,6 +168,8 @@ once, and PsyNet tries again on every poll; that population's next
 generation waits until the plan succeeds, but other populations carry on.
 An error while making a vertex's next node is handled in the same way: the
 vertex keeps its answers and waits, and so do the vertices that depend on it.
+Until you fix the error, their remaining trials still count as needed, so
+recruitment by ``n_trials`` stays open.
 
 Inside ``plan_generation``:
 

@@ -2369,7 +2369,15 @@ def test_graph_growth_error_keeps_the_data_and_is_retried(
             assert not trial_maker.call_grow_network(network)
             db.session.commit()
 
-    # Reported once, with the answers kept.
+        # A different error is reported too.
+        patch.setattr(
+            GrowthQueryGraphNode, "create_definition_from_seed", lambda *a, **k: 1 / 0
+        )
+        assert not trial_maker.call_grow_network(network)
+        db.session.commit()
+
+    # Each reported once, with the answers kept.
+    assert ErrorRecord.query.filter_by(kind="ZeroDivisionError").count() == 1
     assert (
         ErrorRecord.query.filter(ErrorRecord.message.contains("storage")).count() == 1
     )
