@@ -478,7 +478,7 @@ def group_removal_stats(after_participant_id):
 def busy_early_finish_stats(after_participant_id):
     """Return, by trial maker, the bots that finished a block early because every chain was busy.
 
-    Chain trial makers with ``wait_for_networks=False`` count these blocks in
+    Chain trial makers with ``wait_for_chains=False`` count these blocks in
     each participant's ``blocks_ended_busy`` (see
     :class:`~psynet.trial.chain.ChainTrialMakerState`). Bots count whatever
     their outcome.

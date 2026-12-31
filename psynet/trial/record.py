@@ -13,9 +13,10 @@ from sqlalchemy import Column, DateTime, Integer, String
 
 from ..asset import FileAsset
 from ..field import PythonDict, claim_var
+from ..renames import renamed_classes
 from ..utils import get_logger
 from .imitation_chain import (
-    ImitationChainNetwork,
+    ImitationChain,
     ImitationChainNode,
     ImitationChainTrial,
     ImitationChainTrialMaker,
@@ -201,9 +202,9 @@ class RecordTrial:
         raise NotImplementedError
 
 
-class MediaImitationChainNetwork(ImitationChainNetwork):
+class MediaImitationChain(ImitationChain):
     """
-    A Network class for media imitation chains.
+    The class of media imitation chains.
     """
 
     pass
@@ -258,5 +259,14 @@ class MediaImitationChainTrialMaker(ImitationChainTrialMaker):
     """
 
     @property
-    def default_network_class(self):
-        return MediaImitationChainNetwork
+    def default_chain_class(self):
+        return MediaImitationChain
+
+
+__getattr__ = renamed_classes(
+    __name__,
+    {
+        "MediaImitationChainNetwork": "MediaImitationChain",
+        "ImitationChainNetwork": "ImitationChain",
+    },
+)

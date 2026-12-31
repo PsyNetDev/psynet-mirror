@@ -17,7 +17,7 @@ and a rolled-back transaction launches nothing. A job that is created but
 never enqueued is reported with a warning when its transaction commits.
 
 Jobs are linked to the objects they work on (participant, trial, node,
-network, response, asset) through the ``async_jobs`` relationships on those
+chain, response, asset) through the ``async_jobs`` relationships on those
 models. When a job fails, :attr:`AsyncJob.failure_cascade` fails its trial
 and node, and the error is recorded as an :class:`~psynet.error.ErrorRecord`
 pointing at the job.
@@ -70,6 +70,7 @@ from .db import (
 )
 from .field import PythonDict, PythonObject
 from .notifier import _send_alert
+from .renames import RenamedAttribute, renamed_arguments
 from .serialize import prepare_function_for_serialization
 from .utils import get_logger
 
@@ -177,7 +178,7 @@ class AsyncJob(SQLBase, SQLMixin):
         supported; the object is reloaded in the job's session.
     arguments : dict, optional
         Keyword arguments for ``function``.
-    trial, response, participant, node, network, asset : optional
+    trial, response, participant, node, chain, asset : optional
         Objects the job works on. They are linked to the job through their
         ``async_jobs`` relationships, and the participant and trial maker are
         inferred from them when not given.
@@ -254,8 +255,10 @@ class AsyncJob(SQLBase, SQLMixin):
 
     trial_maker_id = Column(String, index=True)
 
-    network_id = Column(Integer, ForeignKey("network.id"), index=True)
-    network = relationship("TrialNetwork", back_populates="async_jobs")
+    chain_id = Column(Integer, ForeignKey("network.id"), index=True)
+    chain = relationship("BaseChain", back_populates="async_jobs")
+    network = RenamedAttribute("chain")
+    network_id = RenamedAttribute("chain_id")
 
     node_id = Column(Integer, ForeignKey("node.id"), index=True)
     node = relationship("TrialNode", back_populates="async_jobs")
@@ -271,6 +274,7 @@ class AsyncJob(SQLBase, SQLMixin):
 
     errors = relationship("ErrorRecord")
 
+    @renamed_arguments(network="chain")
     def __init__(
         self,
         function,
@@ -279,7 +283,7 @@ class AsyncJob(SQLBase, SQLMixin):
         response=None,
         participant=None,
         node=None,
-        network=None,
+        chain=None,
         asset=None,
         label=None,
         unique=False,
@@ -313,9 +317,9 @@ class AsyncJob(SQLBase, SQLMixin):
         if participant:
             self.participant_id = participant.id
 
-        self.network = network
-        if network:
-            self.network_id = network.id
+        self.chain = chain
+        if chain:
+            self.chain_id = chain.id
 
         self.node = node
         if node:
@@ -491,7 +495,7 @@ class AsyncJob(SQLBase, SQLMixin):
 
     def infer_participant(self):
         if self.participant is None:
-            for obj in [self.asset, self.trial, self.node, self.network]:
+            for obj in [self.asset, self.trial, self.node, self.chain]:
                 if obj and hasattr(obj, "participant") and obj.participant:
                     self.participant = obj.participant
                     break
@@ -500,7 +504,7 @@ class AsyncJob(SQLBase, SQLMixin):
                 self.participant_id = self.participant.id
 
     def infer_trial_maker_id(self):
-        for obj in [self.trial, self.node, self.network]:
+        for obj in [self.trial, self.node, self.chain]:
             if obj and obj.trial_maker_id:
                 self.trial_maker_id = obj.trial_maker_id
                 return
@@ -509,7 +513,7 @@ class AsyncJob(SQLBase, SQLMixin):
     def failure_cascade(self):
         """
         These are the objects that will be failed if the job fails. Ultimately we might want to
-        add more objects to this list, for example participants, assets, and networks,
+        add more objects to this list, for example participants, assets, and chains,
         but currently we're not confident that PsyNet supports failing those objects in that kind of way.
         An asset's job (e.g. an async deposit) fails the asset's trial, which could otherwise
         never be finalized; a trial that is already finalized is left alone.
@@ -995,6 +999,7 @@ class WorkerAsyncJob(AsyncJob):
         spec["queue"] = _queue_name(self.priority, self.cpu_heavy)
         return spec
 
+    @renamed_arguments(network="chain")
     def __init__(
         self,
         function,
@@ -1003,7 +1008,7 @@ class WorkerAsyncJob(AsyncJob):
         response=None,
         participant=None,
         node=None,
-        network=None,
+        chain=None,
         asset=None,
         label=None,
         unique=False,
@@ -1021,7 +1026,7 @@ class WorkerAsyncJob(AsyncJob):
             response=response,
             participant=participant,
             node=node,
-            network=network,
+            chain=chain,
             asset=asset,
             label=label,
             unique=unique,

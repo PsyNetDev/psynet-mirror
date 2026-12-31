@@ -15,6 +15,8 @@ Module map
   before any bytes move.
 * :mod:`psynet.export.database`, :mod:`psynet.export.identifiers` — the
   canonical table snapshot and identifier separation.
+* :mod:`psynet.export.names` — what exports call tables and columns, and the old
+  names that loading an export still accepts.
 
 Asset cache
 -----------

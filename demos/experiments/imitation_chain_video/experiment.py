@@ -162,7 +162,7 @@ class Exp(psynet.experiment.Experiment):
             check_performance_at_end=True,
             check_performance_every_trial=False,
             target_n_participants=25,
-            wait_for_networks=True,
+            wait_for_chains=True,
             assets={
                 "5s_silence": asset("assets/5s_silence.wav"),
             },

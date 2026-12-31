@@ -397,7 +397,7 @@ def test_error_trial_context_tolerates_detached_participant(
     with caplog.at_level(logging.WARNING):
         context = launched_experiment._error_trial_context(participant)
 
-    assert context == {"trial": None, "node": None, "network": None}
+    assert context == {"trial": None, "node": None, "chain": None}
     assert f"participant {participant_id}" in caplog.text
 
 

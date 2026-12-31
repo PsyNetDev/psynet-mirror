@@ -116,7 +116,7 @@ chosen node is in. To give participants a fixed role, override
 to return ``self.CREATOR_ROLE`` or ``self.RATER_ROLE``. Creators then only receive nodes that still need
 creations. Raters receive nodes that are ready for ratings, and wait or exit
 at nodes whose creations are not yet finalized, depending on
-``wait_for_networks``.
+``wait_for_chains``.
 
 ``demos/experiments/create_and_rate/gap`` assigns roles in a
 :class:`~psynet.timeline.CodeBlock` before the trial maker, stores them in

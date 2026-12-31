@@ -10,7 +10,7 @@ def make_gibbs_node(cls, experiment):
     return cls(
         seed=seed,
         degree=1,
-        network=Network(),
+        chain=Network(),
         experiment=experiment,
         propagate_failure=False,
         participant=None,

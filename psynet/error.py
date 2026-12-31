@@ -2,6 +2,7 @@ from sqlalchemy import Column, ForeignKey, Integer, String
 from sqlalchemy.orm import relationship
 
 from psynet.data import SQLBase, SQLMixin, register_table
+from psynet.renames import RenamedAttribute
 
 
 @register_table
@@ -23,8 +24,10 @@ class ErrorRecord(SQLBase, SQLMixin):
         "psynet.participant.Participant", back_populates="errors"
     )
 
-    network_id = Column(Integer, ForeignKey("network.id"), index=True)
-    network = relationship("TrialNetwork", back_populates="errors")
+    chain_id = Column(Integer, ForeignKey("network.id"), index=True)
+    chain = relationship("BaseChain", back_populates="errors")
+    network = RenamedAttribute("chain")
+    network_id = RenamedAttribute("chain_id")
 
     node_id = Column(Integer, ForeignKey("node.id"), index=True)
     node = relationship("TrialNode", back_populates="errors")
@@ -51,6 +54,6 @@ class ErrorRecord(SQLBase, SQLMixin):
         """
         Returns a dictionary of IDs for the error record.
 
-        This includes the IDs of the participant, network, node, response, trial, asset, and async job.
+        This includes the IDs of the participant, chain, node, response, trial, asset, and async job.
         """
         return {k: v for k, v in self.__dict__.items() if "_id" in k}

@@ -162,11 +162,11 @@ section. Follow `power-analysis/SKILL.md`, then mark `simulation_notebook`,
 
 `artifacts/monitor.html` is a **static HTML snapshot of `/dashboard/monitoring`**
 from a running experiment (local debug or deployed). In the dashboard nav this
-is the **Monitor** tab (it opens on the Networks visualization). Capture that
+is the **Monitor** tab (it opens on the Chains visualization). Capture that
 page. Do not substitute **Basic data** (`/dashboard/data`).
 
 Capture it while the server is up and at least one participant (or bot) has
-progressed far enough that the network graph shows useful state:
+progressed far enough that the chain graph shows useful state:
 
 1. Start or reuse `psynet debug local --no-browsers` (or a deployed app).
 2. Read dashboard credentials from the launch info PsyNet writes under

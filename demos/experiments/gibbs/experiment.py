@@ -18,7 +18,7 @@ from psynet.modular_page import ModularPage, Prompt, PushButtonControl, SliderCo
 from psynet.page import InfoPage
 from psynet.participant import Participant
 from psynet.timeline import CodeBlock, Timeline
-from psynet.trial.gibbs import GibbsNetwork, GibbsNode, GibbsTrial, GibbsTrialMaker
+from psynet.trial.gibbs import GibbsChain, GibbsNode, GibbsTrial, GibbsTrialMaker
 from psynet.utils import get_logger
 
 logger = get_logger()
@@ -86,13 +86,13 @@ class ColorSliderPage(ModularPage):
         }
 
 
-class CustomNetwork(GibbsNetwork):
-    run_async_post_grow_network = True
-    async_post_grow_network_cpu_heavy = False
+class CustomChain(GibbsChain):
+    run_async_post_grow = True
+    async_post_grow_cpu_heavy = False
 
-    def async_post_grow_network(self):
+    def async_post_grow(self):
         # This is a silly example of how we might define a function that runs every time
-        # the network grows.
+        # the chain grows.
         try:
             self.var.growth_counter += 1
         except KeyError:
@@ -186,7 +186,7 @@ start_nodes = [
 trial_maker = CustomTrialMaker(
     id_="gibbs_demo",
     start_nodes=start_nodes,
-    network_class=CustomNetwork,
+    chain_class=CustomChain,
     trial_class=CustomTrial,
     node_class=CustomNode,
     chain_type="across",  # can be "within" or "across"
@@ -203,7 +203,7 @@ trial_maker = CustomTrialMaker(
     recruit_mode="n_trials",
     target_n_participants=None,
     n_repeat_trials=3,
-    wait_for_networks=True,  # wait for async jobs to complete before continuing to the next trial
+    wait_for_chains=True,  # wait for async jobs to complete before continuing to the next trial
     choose_participant_group=lambda participant: participant.var.participant_group,
 )
 
@@ -240,7 +240,7 @@ class Exp(psynet.experiment.Experiment):
 
     timeline = Timeline(
         ModularPage(
-            "choose_network",
+            "choose_chain",
             Prompt("What participant group would you like to join?"),
             control=PushButtonControl(["A", "B"], arrange_vertically=False),
             time_estimate=5,

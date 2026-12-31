@@ -125,5 +125,5 @@ class Exp(psynet.experiment.Experiment):
         trials = sorted(bot.all_trials, key=lambda t: t.position)
         assert [t.position for t in trials] == list(range(N_TRIALS))
         assert all(t.complete and t.finalized and t.score == 1 for t in trials)
-        assert len({t.network_id for t in trials}) == 1
+        assert len({t.chain_id for t in trials}) == 1
         assert [t.parameter for t in trials] == [24, 16, 10, 6, 4, 4, 4, 4]

@@ -565,23 +565,23 @@ operate on the same database objects simultaneously. This can cause inconsistent
 and apparent logic errors. Processes to consider include:
 
 - 'Web' processes (invoked when a participant submits a response and/or navigates to a new page)
-- 'Clock' processes (in particular growing networks and checking barriers)
+- 'Clock' processes (in particular growing chains and checking barriers)
 - 'Worker' processes (e.g. asynchronous processing of an audio recording)
 
 The best way to avoid such errors is typically to add some database locking.
 In SQLAlchemy this is achieved using the ``.for_update`` method, which tells
 the database that certain rows should be left alone by other processes until the current
-process calls ``commit()``. For example, in the ``grow_network`` method we have the following:
+process calls ``commit()``. For example, in the ``grow_chain`` method we have the following:
 
 ::
 
-    network = (
-        TrialNetwork.query.with_for_update(of=[TrialNetwork, TrialNode])
+    chain = (
+        BaseChain.query.with_for_update(of=[BaseChain, TrialNode])
         .populate_existing()
-        .get(network_id)
+        .get(chain_id)
     )
 
-This logic means that noone can touch the selected network or its head node until
+This logic means that noone can touch the selected chain or its head node until
 the next ``commit()`` call.
 
 Note that we almost always combine ``with_for_update`` with ``.populate_existing``;

@@ -12,7 +12,7 @@ from psynet.pytest_psynet import (
     path_to_test_experiment,
     wait_for_exit_page,
 )
-from psynet.trial.static import StaticNetwork, StaticNode, StaticTrial
+from psynet.trial.static import StaticChain, StaticNode, StaticTrial
 
 PYTEST_BOT_CLASS = bot_class()
 
@@ -27,16 +27,16 @@ class TestExp:
             driver = bot.driver
             time.sleep(1)
 
-            networks = StaticNetwork.query.filter_by(trial_maker_id="animals").all()
+            chains = StaticChain.query.filter_by(trial_maker_id="animals").all()
             nodes = StaticNode.query.all()
 
-            assert networks[0].type == "psynet.trial.static.StaticNetwork"
+            assert chains[0].type == "psynet.trial.static.StaticChain"
             assert nodes[0].type == "psynet.trial.static.StaticNode"
 
-            assert len(networks) == 12
+            assert len(chains) == 12
             assert len(nodes) == 12
 
-            assert set([n.block for n in networks]) == {"A", "B", "C"}
+            assert set([n.block for n in chains]) == {"A", "B", "C"}
 
             assert_text(driver, "trial-position", "Trial 1")
             next_page(driver, "A little")

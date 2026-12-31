@@ -226,8 +226,8 @@ def make_trial_maker(rate_mode):
         propagate_failure=False,
         recruit_mode="n_trials",
         target_n_participants=None,
-        wait_for_networks=False,
-        allow_revisiting_networks_in_across_chains=True,
+        wait_for_chains=False,
+        allow_revisiting_chains=True,
     )
 
 
