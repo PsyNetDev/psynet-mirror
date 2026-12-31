@@ -4,7 +4,7 @@ from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 
 class ImitationChain(Chain):
     """
-    A Network class for imitation chains.
+    The class of imitation chains.
     """
 
     polymorphic_identity = "psynet.trial.imitation_chain.ImitationChainNetwork"

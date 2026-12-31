@@ -73,14 +73,14 @@ class GraphChainEdge(SQLBase, SQLMixin):
 
 class GraphChain(Chain):
     """
-    A Network class for graph chains. A graph chain corresponds to the evolution of
+    The class of graph chains. A graph chain corresponds to the evolution of
     a vertex within a graph.
 
     Parameters (for now stating the new ones)
     -----------------------------------------
 
     vertex_id
-        The id of the vertex that the network is representing within the graph.
+        The id of the vertex that the chain is representing within the graph.
 
     source_seed
         Source seed to use when initializing the graph in the trialmaker.
@@ -202,7 +202,7 @@ class GraphChainNode(ChainNode):
     -----------------------------------------
 
     vertex_id
-        The id of the vertex that the network is representing within the graph.
+        The id of the vertex that the chain is representing within the graph.
 
     """
 

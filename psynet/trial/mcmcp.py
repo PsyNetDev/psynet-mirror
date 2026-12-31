@@ -7,7 +7,7 @@ from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 
 class MCMCPChain(Chain):
     """
-    A Network class for MCMCP chains.
+    The class of MCMCP chains.
     """
 
     polymorphic_identity = "psynet.trial.mcmcp.MCMCPNetwork"

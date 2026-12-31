@@ -92,7 +92,7 @@ class Candidate:
     """Connect a selection-hook value to its already-loaded network.
 
     ``value`` is the paradigm-specific object exposed to experiment authors:
-    a network for chain trial makers and a node for static trial makers.
+    a chain for chain trial makers and a node for static trial makers.
     ``network`` is the backing object used internally for capacity, asynchronous
     state, and block checks.
 
@@ -357,7 +357,7 @@ class ChainVector(SQLMixinDallinger, Vector):
 
 class Chain(TrialNetwork):
     """
-    Implements a network in the form of a chain.
+    A chain of nodes, where each node is made from the answers to the previous one.
     Intended for use with :class:`~psynet.trial.chain.ChainTrialMaker`.
     Typically the user won't have to override anything here,
     but they can optionally override :meth:`~psynet.trial.chain.Chain.validate`.
@@ -379,31 +379,31 @@ class Chain(TrialNetwork):
         Most paradigms have this equal to 1.
 
     target_n_nodes
-        Indicates the target number of nodes for that network.
-        In a network with one trial per node, the total number of nodes will generally
+        Indicates the target number of nodes for that chain.
+        In a chain with one trial per node, the total number of nodes will generally
         be one greater than the total number of trials. This is because
         we start with one node, representing the random starting location of the
         chain, and each new trial takes us to a new node.
 
     participant
-        Optional participant with which to associate the network.
+        Optional participant with which to associate the chain.
 
     id_within_participant
-        If ``participant is not None``, then this provides an optional ID for the network
+        If ``participant is not None``, then this provides an optional ID for the chain
         that is unique within a given participant.
 
     sync_group_type : Optional[str]
-        The ``sync_group_type`` attribute of the trial maker that owns this network.
+        The ``sync_group_type`` attribute of the trial maker that owns this chain.
 
     sync_group : Optional[SyncGroup]
-        The SyncGroup that owns this network (normally only relevant for within-style chains).
+        The SyncGroup that owns this chain (normally only relevant for within-style chains).
 
 
     Attributes
     ----------
 
     target_n_trials : int or None
-        Indicates the target number of trials for that network.
+        Indicates the target number of trials for that chain.
         Left empty by default, but can be set by custom ``__init__`` functions.
 
     var : :class:`~psynet.field.VarStore`
@@ -414,7 +414,7 @@ class Chain(TrialNetwork):
         Set by default in the ``__init__`` function.
 
     id_within_participant
-        If ``participant is not None``, then this provides an optional ID for the network
+        If ``participant is not None``, then this provides an optional ID for the chain
         that is unique within a given participant.
         Set by default in the ``__init__`` function.
 
@@ -498,19 +498,19 @@ class Chain(TrialNetwork):
     def validate(self):
         """
         Runs at the end of the constructor function to check that the
-        network object has a legal structure. This can be useful for
+        chain object has a legal structure. This can be useful for
         checking that the user hasn't passed illegal argument values.
         """
         pass
 
     def make_definition(self):
         """
-        Derives the definition for the network.
+        Derives the definition for the chain.
         This definition represents some collection of attributes
-        that is shared by all nodes/trials in a network,
-        but that may differ between networks.
+        that is shared by all nodes/trials in a chain,
+        but that may differ between chains.
 
-        Suppose one wishes to have multiple networks in the experiment,
+        Suppose one wishes to have multiple chains in the experiment,
         each characterised by a different value of an attribute
         (e.g. a different color).
         One approach would be to sample randomly; however, this would not
@@ -541,12 +541,12 @@ class Chain(TrialNetwork):
 
     def balance_across_chains(self, values: list):
         """
-        Chooses a value from a list, with choices being balanced across networks.
-        Relies on the fact that network IDs are guaranteed to be consecutive.
+        Chooses a value from a list, with choices being balanced across chains.
+        Relies on the fact that chain IDs are guaranteed to be consecutive.
         sequences of integers.
 
-        Suppose we wish to assign our networks to colors,
-        and we want to balance color assignment across networks.
+        Suppose we wish to assign our chains to colors,
+        and we want to balance color assignment across chains.
         We might write the following:
 
         ::
@@ -558,15 +558,15 @@ class Chain(TrialNetwork):
         :meth:`~psynet.trial.chain.Chain.balance_across_chains`
         will ensure that the distribution of colors is maximally uniform across
         the experiment by assigning
-        the first network to red, the second network to green, the third to blue,
+        the first chain to red, the second chain to green, the third to blue,
         then the fourth to red, the fifth to green, the sixth to blue,
-        and so on. This is achieved by referring to the network's
+        and so on. This is achieved by referring to the chain's
         :attr:`~psynet.trial.chain.Chain.id`
         attribute.
         In within-participant chain designs,
         the same method is used but within participants,
-        so that each participant's first network is assigned to red,
-        their second network to green,
+        so that each participant's first chain is assigned to red,
+        their second chain to green,
         their third to blue,
         then their fourth, fifth, and sixth to red, green, and blue respectively.
 
@@ -658,7 +658,7 @@ class Chain(TrialNetwork):
     @hybrid_property
     def ready_to_spawn(self):
         raise AttributeError(
-            "Chain.ready_to_spawn has been removed. Network growth now "
+            "Chain.ready_to_spawn has been removed. Chain growth now "
             "uses live readiness queries; use the trial maker's "
             "ready_to_grow_network_query() helper instead."
         )
@@ -666,7 +666,7 @@ class Chain(TrialNetwork):
     @ready_to_spawn.expression
     def ready_to_spawn(cls):
         raise AttributeError(
-            "Chain.ready_to_spawn has been removed. Network growth now "
+            "Chain.ready_to_spawn has been removed. Chain growth now "
             "uses live readiness queries; use the trial maker's "
             "ready_to_grow_network_query() helper instead."
         )
@@ -726,7 +726,7 @@ class ChainNode(TrialNode):
         2 the second node, and so on.
 
     network
-        The network with which the node is to be associated.
+        The chain to which the node belongs.
 
     experiment
         An instantiation of :class:`psynet.experiment.Experiment`,
@@ -1361,7 +1361,7 @@ class ChainTrialMaker(NetworkTrialMaker):
     ----------
 
     node_class
-        The class object for the networks used by this maker.
+        The class of the chains that this maker creates.
         This should subclass :class:`~psynet.trial.chain.ChainNode`.
 
     trial_class
@@ -1369,7 +1369,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         (should subclass :class:`~psynet.trial.chain.ChainTrial`).
 
     chain_class
-        The class object for the networks used by this maker.
+        The class of the chains that this maker creates.
         This should subclass :class:`~psynet.trial.chain.Chain`.
 
     chain_type
@@ -1508,10 +1508,10 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     wait_for_chains
         If ``True``, then the participant will be made to wait if there are
-        still more networks to participate in, but these networks are pending async jobs.
+        still more chains to participate in, but these chains are pending async jobs.
 
     allow_revisiting_chains : bool
-        If this is set to ``True``, then participants can revisit the same network
+        If this is set to ``True``, then participants can revisit the same chain
         in across-participant chains. The default is ``False``.
 
     choose_participant_group
@@ -2010,7 +2010,7 @@ class ChainTrialMaker(NetworkTrialMaker):
                 )
                 if not rows:
                     raise RuntimeError(
-                        f"Couldn't find any networks for the trial maker '{participant.module_state.module_id}'. "
+                        f"Couldn't find any chains for the trial maker '{participant.module_state.module_id}'. "
                         "A common reason for this is deploying your experiment using 'dallinger deploy' instead of "
                         "'psynet deploy'. "
                         "Another common reason is reloading the experiment in debug mode after adding a new trial maker. "
@@ -2136,7 +2136,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             return wait_while(
                 negate(self.all_participant_networks_ready),
                 expected_wait=5.0,
-                log_message="Waiting for participant networks to be ready.",
+                log_message="Waiting for participant chains to be ready.",
                 max_wait_time=self.max_time_waiting_for_trial,
             )
         return None
@@ -2244,7 +2244,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             raise ValueError(f"No nodes provided for trial maker {self.id}")
 
         # leave=False: a finished bar is cleared rather than left as a blank line.
-        for node in tqdm(nodes, desc="Creating networks", disable=None, leave=False):
+        for node in tqdm(nodes, desc="Creating chains", disable=None, leave=False):
             self.create_network(experiment, start_node=node)
 
         db.session.flush()
@@ -2925,7 +2925,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             return True
         if self._plan_entries_are_single_trials:
             logger.warning(
-                "Skipping planned node in network %i for participant %i: it "
+                "Skipping planned node in chain %i for participant %i: it "
                 "failed or no longer passes the eligibility checks.",
                 focus,
                 participant.id,

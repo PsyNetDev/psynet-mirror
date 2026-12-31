@@ -235,7 +235,7 @@ Nodes, trials, and chains are database rows:
 .. code-block:: python
 
     CustomChainNode.query.filter_by(trial_maker_id="stories").order_by(CustomChainNode.degree)
-    node.chain      # the chain
+    node.chain        # the chain
     node.child        # the next node, if any
     node.all_trials
 

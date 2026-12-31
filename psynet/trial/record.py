@@ -204,7 +204,7 @@ class RecordTrial:
 
 class MediaImitationChain(ImitationChain):
     """
-    A Network class for media imitation chains.
+    The class of media imitation chains.
     """
 
     polymorphic_identity = "psynet.trial.record.MediaImitationChainNetwork"

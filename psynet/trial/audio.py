@@ -27,7 +27,7 @@ class AudioRecordTrial(RecordTrial):
 
 class AudioImitationChain(MediaImitationChain):
     """
-    A Network class for audio imitation chains.
+    The class of audio imitation chains.
     """
 
     polymorphic_identity = "psynet.trial.audio.AudioImitationChainNetwork"

@@ -90,7 +90,8 @@ CPU-heavy**, i.e. computes for long, as an audio analysis or model fit does,
 rather than mostly waiting, as a web API call does. Without the declaration,
 PsyNet raises an error that explains the choice. Search for
 ``AsyncCodeBlock(``, ``WorkerAsyncJob(``, ``WorkerAsyncProcess(``,
-``def async_post_trial``, ``def async_post_grow_network`` and
+``def async_post_trial``, ``def async_post_grow_network`` (now
+``async_post_grow``, see :ref:`chains_not_networks`) and
 ``def async_on_deploy``, then:
 
 - pass ``cpu_heavy=True`` or ``cpu_heavy=False`` to each ``WorkerAsyncJob``,
@@ -107,8 +108,8 @@ PsyNet raises an error that explains the choice. Search for
 - set ``async_post_trial_cpu_heavy = True`` or ``False`` on each trial class
   that defines ``async_post_trial``, unless it inherits it from a recording
   trial such as ``AudioRecordTrial``, which declares ``True``;
-- set ``async_post_grow_network_cpu_heavy`` on each network class that
-  defines ``async_post_grow_network``, and ``async_on_deploy_cpu_heavy`` on
+- set ``async_post_grow_cpu_heavy`` on each chain class that
+  defines ``async_post_grow``, and ``async_on_deploy_cpu_heavy`` on
   each node class that defines ``async_on_deploy``. Media imitation-chain and
   media Gibbs nodes, which synthesize stimuli there, declare ``True``.
 
@@ -116,6 +117,78 @@ PsyNet raises an error that explains the choice. Search for
 declaration. CPU workers need a Dallinger version with
 ``cpu_processes_per_worker``; the performance test counts them and sizes
 ``worker_processes`` for them too (see :doc:`/test/scalability`).
+
+.. _chains_not_networks:
+
+Chains are called chains
+------------------------
+
+**PsyNet's names now say "chain" where they said "network".** A "network" was
+how PsyNet stored a chain, and the word also suggested a social network. The
+old names keep working until PsyNet 16, with a warning that points at the
+line to change. Rename these in your experiment:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Before
+     - Now
+   * - ``ChainNetwork``, ``GraphChainNetwork``, ``ImitationChainNetwork``,
+       ``MediaImitationChainNetwork``, ``AudioImitationChainNetwork``,
+       ``CameraImitationChainNetwork``
+     - ``Chain``, ``GraphChain``, ``ImitationChain``,
+       ``MediaImitationChain``, ``AudioImitationChain``,
+       ``CameraImitationChain``
+   * - ``GibbsNetwork``, ``MediaGibbsNetwork``, ``AudioGibbsNetwork``,
+       ``ImageGibbsNetwork``, ``HtmlGibbsNetwork``, ``VideoGibbsNetwork``
+     - ``GibbsChain``, ``MediaGibbsChain``, ``AudioGibbsChain``,
+       ``ImageGibbsChain``, ``HtmlGibbsChain``, ``VideoGibbsChain``
+   * - ``MCMCPNetwork``
+     - ``MCMCPChain``
+   * - ``network_class=...``, ``default_network_class``
+     - ``chain_class=...``, ``default_chain_class``
+   * - ``wait_for_networks=...``
+     - ``wait_for_chains=...``
+   * - ``allow_revisiting_networks_in_across_chains=...``
+     - ``allow_revisiting_chains=...``
+   * - ``async_post_grow_network``, ``run_async_post_grow_network``
+     - ``async_post_grow``, ``run_async_post_grow``
+   * - ``balance_across_networks``
+     - ``balance_across_chains``
+   * - ``randomize_dimension_order_per_network``
+     - ``randomize_dimension_order_per_chain``
+
+For example:
+
+.. code-block:: python
+
+    # Before
+    class ColorNetwork(GibbsNetwork):
+        def make_definition(self):
+            return {"color": self.balance_across_networks(COLORS)}
+
+    GibbsTrialMaker(network_class=ColorNetwork, wait_for_networks=True, ...)
+
+    # Now
+    class ColorChain(GibbsChain):
+        def make_definition(self):
+            return {"color": self.balance_across_chains(COLORS)}
+
+    GibbsTrialMaker(chain_class=ColorChain, wait_for_chains=True, ...)
+
+Use ``node.chain`` and ``trial.chain`` for a node's or trial's chain, and
+``chain_id`` for its ID. They also work in queries, such as
+``MyTrial.query.filter_by(chain=chain)``. ``node.network`` and
+``trial.network`` stay, without a warning.
+
+**Your data doesn't change.** The database and exports still have a
+``network`` table and ``network_id`` columns, and their ``type`` column still
+says, for example, ``psynet.trial.chain.ChainNetwork``, so analysis scripts
+keep working and earlier exports still load. If you rename your own class,
+such as ``ColorNetwork`` above, its ``type`` changes in new data.
+
+The graph trial maker's ``network_structure`` keeps its name, because it does
+describe a network.
 
 Timeline constructs without labels
 ----------------------------------

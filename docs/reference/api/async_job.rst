@@ -83,8 +83,8 @@ Every job of yours says which kind it is; PsyNet raises an error otherwise:
 
     WorkerAsyncJob(refit_model, cpu_heavy=True).enqueue()
 
-Network and node hooks are declared the same way, with
-``async_post_grow_cpu_heavy`` on a network class that defines
+Chain and node hooks are declared the same way, with
+``async_post_grow_cpu_heavy`` on a chain class that defines
 :meth:`~psynet.trial.main.TrialNetwork.async_post_grow` and
 ``async_on_deploy_cpu_heavy`` on a node class that defines
 :meth:`~psynet.trial.main.TrialNode.async_on_deploy`.
@@ -115,7 +115,7 @@ A job that runs for longer than its ``timeout`` fails, and so do its trial
 and node. The timeout counts from when the job starts running, so time spent
 waiting in the queue does not count. Jobs created without a ``timeout`` get
 :attr:`~psynet.async_job.AsyncJob.default_timeout`, one hour. Trial,
-network and node jobs use the trial maker's ``async_timeout_sec`` (five
+chain and node jobs use the trial maker's ``async_timeout_sec`` (five
 minutes by default). An RQ worker stops a
 :class:`~psynet.async_job.WorkerAsyncJob` function when it times out; a
 :class:`~psynet.async_job.LocalAsyncJob` function keeps running in its

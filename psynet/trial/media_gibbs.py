@@ -29,7 +29,7 @@ logger = get_logger()
 
 class MediaGibbsChain(GibbsChain):
     """
-    A Network class for Media Gibbs Sampler chains.
+    The class of Media Gibbs Sampler chains.
     The user should customise this by overriding the attributes
     :attr:`~psynet.trial.media_gibbs.MediaGibbsChain.synth_function_location`,
     :attr:`~psynet.trial.media_gibbs.MediaGibbsChain.vector_length`,

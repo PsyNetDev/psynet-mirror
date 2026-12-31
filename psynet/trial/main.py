@@ -4509,7 +4509,7 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
 
     run_async_post_grow : bool
         Set this to ``True`` if you want the :meth:`~psynet.trial.main.TrialNetwork.async_post_grow`
-        method to run after the network is grown.
+        method to run after the chain grows.
 
     async_post_grow_cpu_heavy : bool or None
         Whether :meth:`~psynet.trial.main.TrialNetwork.async_post_grow`

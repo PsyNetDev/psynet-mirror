@@ -1,7 +1,7 @@
 Querying and storing database objects
 =====================================
 
-Participants, trials, nodes, networks, assets, error logs and asynchronous
+Participants, trials, nodes, chains, assets, error logs and asynchronous
 processes are **database-backed**: each object is a row in PsyNet's
 PostgreSQL database, so its state is shared across server processes and
 persists for the whole experiment. The mapping between Python objects and
@@ -45,7 +45,7 @@ Subclassing a database-backed class, such as a trial class, defines a new
 SQLAlchemy class. All class names within an experiment must be unique,
 including classes imported from other packages.
 
-PsyNet's participants, nodes and networks are built on the corresponding
+PsyNet's participants, nodes and chains are built on the corresponding
 classes of `Dallinger <https://dallinger.readthedocs.io/latest/classes.html>`_,
 the platform PsyNet runs on.
 
@@ -208,7 +208,7 @@ database session:
 ``db.session.flush`` sends it to the database so that it gets an ``id``.
 PsyNet saves it when it commits the transaction. Trial makers and
 :meth:`~psynet.trial.main.Trial.cue` normally create trials for you;
-creating trials directly is mainly needed for custom network architectures.
+creating trials directly is mainly needed for custom trial makers.
 
 .. _saving_changes:
 

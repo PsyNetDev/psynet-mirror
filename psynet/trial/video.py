@@ -27,7 +27,7 @@ class ScreenRecordTrial(RecordTrial):
 
 class CameraImitationChain(MediaImitationChain):
     """
-    A Network class for camera imitation chains.
+    The class of camera imitation chains.
     """
 
     polymorphic_identity = "psynet.trial.video.CameraImitationChainNetwork"

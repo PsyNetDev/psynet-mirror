@@ -317,15 +317,15 @@ class CreateAndRateTrialMaker(CreateAndRateTrialMakerMixin, ImitationChainTrialM
 
 def is_rater(participant):
     counts = {"create": 0, "rate": 0}
-    for network in ImitationChain.query.all():
+    for chain in ImitationChain.query.all():
         node = CreateAndRateNode.query.filter_by(
-            network_id=network.id, degree=network.degree
+            chain_id=chain.id, degree=chain.degree
         ).one()
         # Count complete rather than finalized creations: finalization waits
         # for the recording analysis, and counting only finalized creations
         # would assign too many participants as creators in the meantime.
         n_creations = CreateTrial.query.filter_by(
-            network_id=network.id, node_id=node.id, failed=False, complete=True
+            chain_id=chain.id, node_id=node.id, failed=False, complete=True
         ).count()
         if n_creations < N_CREATORS:
             counts["create"] += 1

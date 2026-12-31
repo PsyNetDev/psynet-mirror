@@ -65,7 +65,7 @@ class CustomTrial(ImitationChainTrial):
         return [page_1, page_2]
 
 
-class CustomNetwork(ImitationChain):
+class CustomChain(ImitationChain):
     pass
 
 
@@ -88,7 +88,7 @@ class Exp(psynet.experiment.Experiment):
     timeline = Timeline(
         CustomTrialMaker(
             id_="imitation_chain",
-            chain_class=CustomNetwork,
+            chain_class=CustomChain,
             trial_class=CustomTrial,
             node_class=CustomNode,
             chain_type="within",

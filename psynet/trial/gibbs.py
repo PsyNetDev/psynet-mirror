@@ -15,7 +15,7 @@ logger = get_logger()
 
 class GibbsChain(Chain):
     """
-    A Network class for Gibbs sampler chains.
+    The class of Gibbs sampler chains.
     """
 
     polymorphic_identity = "psynet.trial.gibbs.GibbsNetwork"
@@ -429,14 +429,14 @@ class GibbsTrialMaker(ChainTrialMaker):
                 "The GibbsNode class is missing a random_sample method, "
                 "which tells the Gibbs process how to resample free parameters. "
                 "If you are migrating from a previous version of PsyNet (< 10.0.0), "
-                "you probably need to copy this method over from your custom network class "
+                "you probably need to copy this method over from your custom chain class "
                 "to your custom node class."
             )
         if self.node_class.vector_length is None:
             raise NotImplementedError(
                 "The GibbsNode class is missing a vector_length attribute. "
                 "If you are migrating from a previous version of PsyNet (< 10.0.0), "
-                "you probably need to copy this method over from your custom network class "
+                "you probably need to copy this method over from your custom chain class "
                 "to your custom node class."
             )
 
