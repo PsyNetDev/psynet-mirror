@@ -464,9 +464,12 @@ submission UUID, makes the visible controls inert, and renders a compact status
 indicator in ``#timeline-hold-region``. That region follows ``#main-body``, so
 the indicator does not cover the participant's content, and starting a hold
 does not move it. (Content can only move if the message is what makes the page
-scroll, or if the participant scrolls past its end during the hold.) On a page longer than the window, the region sticks to the
-window's bottom edge (``position: sticky``) on an opaque strip, and the rest of the page can be
-scrolled clear of it. It stacks below the Leave confirmation so an open Leave
+scroll, or if the participant scrolls past its end during the hold.) On a page
+longer than the window, the region sticks to the window's bottom edge
+(``position: sticky``) on an opaque strip, and the rest of the page can be
+scrolled clear of it. The strip takes the page's background colour, and its
+measured height keeps focused controls above it. It stacks below the Leave
+confirmation so an open Leave
 dialog covers the wait chip.
 
 The visible page retains its own ``window.pageUuid``, ``session_id``,

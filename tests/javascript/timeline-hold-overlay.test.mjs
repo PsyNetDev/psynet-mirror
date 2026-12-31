@@ -86,6 +86,8 @@ function FakeCustomEvent(type, init = {}) {
 function loadHoldFns(document) {
   const psynet = {
     hideArrivalNotice() {},
+    watchTimelineHoldStrip() {},
+    clearWaitAnnouncement() {},
     timelineHold: {
       stopped: false,
       safetyTimer: null,
@@ -111,9 +113,10 @@ function loadHoldFns(document) {
     `${showSrc}; return showTimelineHoldIndicator;`
   )(psynet, document);
   psynet.hideTimelineHoldIndicator = new Function(
+    "psynet",
     "document",
     `${hideSrc}; return hideTimelineHoldIndicator;`
-  )(document);
+  )(psynet, document);
   // CI Node has no browser CustomEvent global. Bind a constructor into the
   // eval and assert the dispatched event so a dummy CustomEvent cannot
   // make stop() look successful without actually firing timelineHoldEnded.

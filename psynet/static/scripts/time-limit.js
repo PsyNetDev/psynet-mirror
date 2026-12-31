@@ -30,7 +30,7 @@ export function activate({root, psynet}) {
         label.setAttribute("data-psynet-seconds-left", "");
         text.append(parts[0], label, parts.slice(1).join("{SECONDS}"));
         line.append(text);
-        (document.getElementById("timeline-hold-region") || root).append(line);
+        (document.getElementById("timeline-header") || root).append(line);
         labels = [label];
     }
     var timer = null;

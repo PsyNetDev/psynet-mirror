@@ -1101,7 +1101,7 @@ class Barrier(EltCollection):
         rather than on chance. Returning ``None`` keeps the current page, as
         omitting ``waiting_screen`` does; if that page is another barrier's
         waiting screen, a plain waiting page replaces it. The ``waiting_message`` still shows
-        on top. A page with a Next button, push buttons or ``auto_advance``,
+        below the content. A page with a Next button, push buttons or ``auto_advance``,
         or one that needs a full page reload (for
         example deprecated ``js_links``) while
         ``inplace_timeline_transitions`` is on, raises ``ValueError`` when

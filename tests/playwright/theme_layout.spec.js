@@ -290,7 +290,8 @@ for (const viewport of [
 
 for (const viewport of [
   { width: 1280, height: 720, label: "desktop" },
-  { width: 390, height: 760, label: "phone" }
+  { width: 390, height: 760, label: "phone" },
+  { width: 320, height: 568, label: "small phone" }
 ]) {
   for (const fontSize of ["100%", "200%"]) {
     test(
@@ -338,6 +339,7 @@ for (const viewport of [
               hide();
               window.scrollTo(0, position * document.documentElement.scrollHeight);
               const before = box(body).top;
+              const pageWidth = document.documentElement.scrollWidth;
               show();
               const during = box(body).top;
               const strip = box(region);
@@ -360,7 +362,8 @@ for (const viewport of [
                 docked: Math.abs(strip.bottom - window.innerHeight) < 1,
                 width: strip.width,
                 height: strip.height,
-                sideways: document.documentElement.scrollWidth,
+                // Large text can already make a small phone's page wider.
+                widened: document.documentElement.scrollWidth - pageWidth,
                 ...end
               });
             }
@@ -374,7 +377,7 @@ for (const viewport of [
           expect(result.gap >= 0 || result.docked).toBe(true);
           expect(result.width).toBeCloseTo(viewport.width, 0);
           expect(result.height).toBeLessThan(viewport.height / 2);
-          expect(result.sideways).toBeLessThanOrEqual(viewport.width);
+          expect(result.widened).toBe(0);
           expect(result.gapAbove).toBeGreaterThanOrEqual(0);
           expect(result.gapBelow).toBeGreaterThanOrEqual(-1);
         }
@@ -383,34 +386,213 @@ for (const viewport of [
   }
 }
 
+// The functions that draw a hold, without the rest of psynet.js.
+function holdFunctions() {
+  const between = (from, to) => {
+    const start = PSYNET_JS.indexOf(from);
+    return PSYNET_JS.slice(start, PSYNET_JS.indexOf(to, start));
+  };
+  return `window.psynet = { hideArrivalNotice() {} };
+    ${between("psynet.timelineHoldStripObserver = null", "psynet.scheduleTimelineHoldCheck")}
+    ${between("psynet.hideTimelineHoldIndicator = function", "psynet._connectTimelineHoldSocket")}
+    ${between("// The text a screen reader would read", "psynet.finalizePageReady")}`;
+}
+
+async function renderHoldPage(page, { extraCss = "", ...options }) {
+  await renderTheme(page, {
+    includeBootstrap: true,
+    extraCss: `${TIMELINE_CSS} :root { scroll-behavior: auto; } ${extraCss}`,
+    html: `
+      <div id="psynet-wait-announcement" role="status"></div>
+      <div id="timeline-root">
+        <div id="timeline-header" class="header"></div>
+        <div id="main-body" class="container psynet-surface">
+          ${"<p>Some text to read.</p>".repeat(12)}
+          <input id="answer">
+        </div>
+        <div id="timeline-hold-region"></div>
+      </div>`,
+    ...options
+  });
+  await page.addScriptTag({ content: holdFunctions() });
+}
+
+for (const [language, message] of [
+  ["English", "Waiting for other participants…"],
+  ["Greek", "Αναμονή για άλλους συμμετέχοντες…"],
+  ["one long word", "Rückmeldungsbestätigungsverarbeitungsgeschwindigkeitsanzeige"]
+]) {
+  test(
+    `waiting message fits its bubble on a small phone with large text: ${language}`,
+    { tag: "@both" },
+    async ({ page }) => {
+      await renderHoldPage(page, {
+        viewport: { width: 320, height: 568 },
+        extraCss: ":root { font-size: 200%; }"
+      });
+      const overflow = await page.evaluate((text) => {
+        psynet.showTimelineHoldIndicator(text);
+        const bubble = document.getElementById("psynet-timeline-hold-indicator");
+        return bubble.scrollWidth - bubble.clientWidth;
+      }, message);
+      expect(overflow).toBeLessThanOrEqual(0);
+    }
+  );
+}
+
 test(
-  "a run of wait pages is announced once",
+  "waiting message that has to scroll works from the keyboard",
   { tag: "@both" },
   async ({ page }) => {
-    const start = PSYNET_JS.indexOf("psynet.announceWaitPage = function");
-    const source = PSYNET_JS.slice(
-      start,
-      PSYNET_JS.indexOf("psynet.finalizePageReady", start)
-    );
-    await page.setContent(`
-      <div id="psynet-wait-announcement" role="status"></div>
-      <div id="main-body"></div>`);
-    await page.addScriptTag({ content: `window.psynet = {}; ${source}` });
-    const announced = await page.evaluate(async (waitPage) => {
-      const status = document.getElementById("psynet-wait-announcement");
-      const body = document.getElementById("main-body");
-      const heard = [];
-      new MutationObserver(() => heard.push(status.textContent)).observe(status, {
-        childList: true
+    await renderHoldPage(page, {
+      viewport: { width: 568, height: 320 },
+      extraCss: ":root { font-size: 200%; }"
+    });
+    const result = await page.evaluate(() => {
+      const long = "Waiting for the other members of your group. ".repeat(6);
+      psynet.showTimelineHoldIndicator(long);
+      const bubble = document.getElementById("psynet-timeline-hold-indicator");
+      const tabIndex = bubble.getAttribute("tabindex");
+      bubble.scrollTop = 50;
+      psynet.showTimelineHoldIndicator(long);
+      const same = bubble.scrollTop;
+      psynet.showTimelineHoldIndicator(long + "Nearly there.");
+      const changed = bubble.scrollTop;
+      psynet.showTimelineHoldIndicator("Wait.");
+      return { tabIndex, same, changed, short: bubble.getAttribute("tabindex") };
+    });
+    expect(result).toEqual({ tabIndex: "0", same: 50, changed: 0, short: null });
+  }
+);
+
+test(
+  "waiting strip leaves a focused control in view",
+  { tag: "@both" },
+  async ({ page }) => {
+    await renderHoldPage(page, {
+      viewport: { width: 360, height: 640 },
+      extraCss: ":root { font-size: 200%; }"
+    });
+    const gap = await page.evaluate(async () => {
+      psynet.showTimelineHoldIndicator("Waiting for other participants…");
+      // A waiting screen that stays usable, such as a chat.
+      document.getElementById("main-body").inert = false;
+      const answer = document.getElementById("answer");
+      answer.scrollIntoView({ block: "nearest" });
+      answer.focus();
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      return (
+        document.getElementById("timeline-hold-region").getBoundingClientRect().top -
+        answer.getBoundingClientRect().bottom
+      );
+    });
+    expect(gap).toBeGreaterThanOrEqual(0);
+  }
+);
+
+test(
+  "waiting strip takes the page's own background colour",
+  { tag: "@both" },
+  async ({ page }) => {
+    await renderHoldPage(page, { viewport: { width: 1000, height: 560 } });
+    const colors = await page.evaluate(() => {
+      const shown = () => {
+        psynet.showTimelineHoldIndicator("Please wait.");
+        const color = (element) => getComputedStyle(element).backgroundColor;
+        const region = document.getElementById("timeline-hold-region");
+        return {
+          strip: color(region),
+          page: color(document.body),
+          overridden: region.style.getPropertyValue("--psynet-hold-strip-bg") !== ""
+        };
+      };
+      const standard = shown();
+      document.body.style.backgroundColor = "powderblue";
+      return { standard, custom: shown() };
+    });
+    expect(colors.standard.strip).toBe(colors.standard.page);
+    expect(colors.standard.overridden).toBe(false);
+    expect(colors.custom.strip).toBe("rgb(176, 224, 230)");
+  }
+);
+
+for (const [width, fontSize] of [[320, "200%"], [1280, "100%"]]) {
+  test(
+    `countdown wraps inside the window at ${width}px with ${fontSize} text`,
+    { tag: "@both" },
+    async ({ page }) => {
+      await renderHoldPage(page, {
+        viewport: { width, height: 568 },
+        extraCss: `:root { font-size: ${fontSize}; }`
       });
-      for (const html of [waitPage, waitPage, "<p>Next page</p>"]) {
-        body.innerHTML = html;
+      const result = await page.evaluate(() => {
+        const top = document.getElementById("main-body").getBoundingClientRect().top;
+        document.getElementById("timeline-header").insertAdjacentHTML(
+          "beforeend",
+          `<div class="psynet-status-chip psynet-time-limit"><span>Απομένουν 115 δευτερόλεπτα</span></div>`
+        );
+        const chip = document.querySelector(".psynet-time-limit");
+        const box = chip.getBoundingClientRect();
+        return {
+          moved: document.getElementById("main-body").getBoundingClientRect().top - top,
+          overflow: chip.scrollWidth - chip.clientWidth,
+          left: box.left,
+          right: window.innerWidth - box.right,
+          rem: parseFloat(getComputedStyle(document.documentElement).fontSize)
+        };
+      });
+      expect(result.moved).toBe(0);
+      expect(result.overflow).toBeLessThanOrEqual(0);
+      expect(result.left).toBeGreaterThanOrEqual(result.rem - 1);
+      expect(result.right).toBeGreaterThanOrEqual(result.rem - 1);
+    }
+  );
+}
+
+test(
+  "a run of wait pages is announced once and then cleared",
+  { tag: "@both" },
+  async ({ page }) => {
+    await page.clock.install();
+    await renderHoldPage(page, { viewport: { width: 390, height: 760 } });
+    const announce = (html) =>
+      page.evaluate((content) => {
+        document.getElementById("main-body").innerHTML = content;
         psynet.announceWaitPage();
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      }
-      return heard;
-    }, WAIT_PAGE_HTML);
-    expect(announced).toEqual(["Please wait for the next participant.", ""]);
+        return document.getElementById("psynet-wait-announcement").textContent;
+      }, html);
+
+    const message = "Please wait for the next participant.";
+    expect(await announce(WAIT_PAGE_HTML)).toBe(message);
+    await page.clock.runFor(6000);
+    // The same message again says nothing new.
+    expect(await announce(WAIT_PAGE_HTML)).toBe("");
+    // After another page, waiting is news again.
+    expect(await announce("<p>Next page</p>")).toBe("");
+    expect(await announce(WAIT_PAGE_HTML)).toBe(message);
+    // A hold's own message replaces it at once.
+    expect(
+      await page.evaluate(() => {
+        psynet.showTimelineHoldIndicator("Waiting for your group.");
+        return document.getElementById("psynet-wait-announcement").textContent;
+      })
+    ).toBe("");
+  }
+);
+
+test(
+  "a wait page's HTML is announced as it reads",
+  { tag: "@both" },
+  async ({ page }) => {
+    await renderHoldPage(page, { viewport: { width: 390, height: 760 } });
+    const spoken = await page.evaluate(() => {
+      document.getElementById("main-body").innerHTML = `<div id="wait-page">
+        <p>Pl<b>ease</b><br>wait.</p><p>Soon</p><img alt="A queue">
+        <span aria-hidden="true">*</span><i style="display: none">Hidden</i></div>`;
+      psynet.announceWaitPage();
+      return document.getElementById("psynet-wait-announcement").textContent;
+    });
+    expect(spoken).toBe("Please wait. Soon A queue");
   }
 );
 
