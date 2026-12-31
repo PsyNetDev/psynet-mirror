@@ -2125,7 +2125,12 @@ class LocalStorage(AssetStorage):
             if deployment_info.read("is_ssh_deployment"):
                 return "/psynet-data/assets"
             else:
-                return os.path.expanduser("~/psynet-data/assets")
+                return self._local_root
+
+    @property
+    def _local_root(self):
+        """The root on this computer when it isn't a server that runs in Docker."""
+        return os.path.expanduser(self._root or "~/psynet-data/assets")
 
     def _ensure_root_dir_exists(self):
         from pathlib import Path
@@ -2267,8 +2272,12 @@ class LocalStorage(AssetStorage):
         return in_deployment_package()
 
     def export(self, asset, path, ssh_host=None, ssh_user=None, local=False):
-        if self.on_deployed_server() or local:
-            self._export_via_copying(asset, path)
+        if self.on_deployed_server():
+            self._export_via_copying(asset, path, self.root)
+        elif local:
+            # ``root`` reads the deployment info, which is deleted when a local
+            # deployment stops.
+            self._export_via_copying(asset, path, self._local_root)
         elif ssh_host is not None:
             self._export_via_ssh(asset, path, ssh_host, ssh_user)
         else:
@@ -2283,8 +2292,8 @@ class LocalStorage(AssetStorage):
             "and on the SSH host, then re-run the export."
         )
 
-    def _export_via_copying(self, asset: Asset, path):
-        from_ = self.get_file_system_path(asset.host_path)
+    def _export_via_copying(self, asset: Asset, path, root):
+        from_ = os.path.join(root, asset.host_path)
         to_ = path
         if asset.is_folder:
             shutil.copytree(from_, to_, dirs_exist_ok=True)

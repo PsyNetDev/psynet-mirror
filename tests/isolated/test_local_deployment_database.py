@@ -221,6 +221,88 @@ def test_prepare_explains_an_archive_with_an_unusable_layout(
     clear.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "experiment_directory",
+    [path_to_test_experiment("timeline")],
+    indirect=True,
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("custom_root", [False, True])
+def test_export_works_after_a_local_deployment_has_stopped(
+    db_session, tmp_path, monkeypatch, custom_root
+):
+    """Stopping deletes ``.deploy``, but the answers and the assets are still there."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    from dallinger import db
+
+    from psynet import deployment_info
+    from psynet.asset import FileAsset, LocalStorage
+    from psynet.experiment import get_experiment
+    from psynet.export.service import build_export_tree
+    from psynet.participant import Participant
+    from psynet.timeline import Response
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(
+        "psynet.export.asset_cache._DEFAULT_CACHE_ROOT", tmp_path / "cache"
+    )
+    experiment = get_experiment()
+    experiment.setup_experiment_config()
+    participant = Participant(
+        experiment,
+        recruiter_id="generic",
+        worker_id="1",
+        assignment_id="1",
+        hit_id="1",
+        mode="live",
+    )
+    response = Response(participant=participant, label="colour", page_type="Page")
+    response.answer = "blue"
+    db.session.add_all([participant, response])
+
+    storage = LocalStorage("~/my-assets" if custom_root else None)
+    root = tmp_path / ("my-assets" if custom_root else "psynet-data/assets")
+    (root / "folder").mkdir(parents=True)
+    (root / "recording.wav").write_text("sound")
+    (root / "folder" / "part.txt").write_text("part")
+    for name, is_folder in [("recording.wav", False), ("folder", True)]:
+        asset = FileAsset(local_key=name, input_path=str(root / name))
+        asset.storage = storage
+        asset.host_path = asset.export_path = name
+        asset.is_folder = is_folder
+        asset.deposited = asset.created_during_experiment = True
+        db.session.add(asset)
+    db.session.commit()
+    db.session.expire_all()
+    if deployment_info.is_available():
+        deployment_info.delete()
+
+    export = tmp_path / "export"
+    build_export_tree(str(export), local=True)
+
+    assert "blue" in (export / "database" / "response.csv").read_text()
+    assert (export / "assets" / "recording.wav").read_text() == "sound"
+    assert (export / "assets" / "folder" / "part.txt").read_text() == "part"
+
+
+@pytest.mark.parametrize("ssh", [True, False])
+def test_local_storage_root_still_needs_the_deployment_info(monkeypatch, ssh):
+    """Guessing could read or write the wrong folder on a server."""
+    from psynet import deployment_info
+    from psynet.asset import LocalStorage
+
+    monkeypatch.setattr(deployment_info, "read", lambda _key: ssh)
+    assert (LocalStorage().root == "/psynet-data/assets") is ssh
+
+    def missing(_key):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(deployment_info, "read", missing)
+    with pytest.raises(FileNotFoundError):
+        LocalStorage().root
+
+
 def test_other_database_sessions_counts_only_other_connections_to_this_database():
     import psycopg2
     from dallinger import db

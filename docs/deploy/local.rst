@@ -54,8 +54,8 @@ it starts a new participant.
 To skip the question, for example in a script, add ``--snapshot latest``, or
 the number in the **Snapshot** column, such as ``--snapshot 4``.
 
-**4. Export the data.** Do this while the study is running. Open a second
-terminal, go to the experiment directory, and run:
+**4. Export the data.** You can do this after you have stopped the study, or
+while it is running, from a second terminal:
 
 .. code-block:: bash
 
@@ -63,9 +63,12 @@ terminal, go to the experiment directory, and run:
 
 The data is saved in ``exports/latest/``. See :ref:`data` for what it contains.
 
-If you have already stopped the study, resume it, export the data, and stop it
-again. Otherwise the export can fail, or contain data from another experiment
-that you ran afterwards.
+.. warning::
+
+    Export the data before you run or debug another experiment on this
+    computer, or start this one with another ID or an empty database. That
+    replaces the database that ``psynet export local`` reads. If you have
+    already done so, resume this study first, and then export.
 
 Common situations
 -----------------
