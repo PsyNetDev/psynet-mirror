@@ -115,7 +115,8 @@ class Exp(psynet.experiment.Experiment):
             target_n_participants=1,
             check_performance_at_end=True,
             propagate_failure=False,
-            wait_for_networks=False,
+            # The intact chain still owes an imitation trial while synthesis runs.
+            wait_for_networks=True,
         ),
         CodeBlock(_assert_complete),
         InfoPage("Chain checks passed.", time_estimate=1),
