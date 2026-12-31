@@ -20,7 +20,7 @@ from dallinger.models import timenow
 from sqlalchemy import select
 
 from psynet.data import db
-from psynet.sync import SimpleSyncGroup, SyncGroup
+from psynet.sync import SyncGroup
 from psynet.trial.chain import (
     _answer_count,
     _trial_status,
@@ -76,8 +76,8 @@ def graph_chain_dashboard_data(trial_maker):
         )
     )
     populations = {p.number: p for p in trial_maker.populations}
-    group_states = _held_population_states(populations.values()) if held else {}
-    nodes = _node_states(trial_maker, populations, group_states, planned)
+    ended = _ended_populations(populations.values()) if held else set()
+    nodes = _node_states(trial_maker, populations, ended, planned)
     return {
         "trial_maker_id": trial_maker.id,
         "plans_generations": trial_maker.plans_generations and not held,
@@ -164,29 +164,19 @@ def _population_data(trial_maker, population, nodes, vertices, edges, generation
     }
 
 
-def _held_population_states(populations):
-    """Distinguish closed groups from empty groups that newcomers can resume."""
-    groups = {
-        group.id: group
-        for group in SyncGroup.query.filter(
-            SyncGroup.id.in_([p.sync_group_id for p in populations if p.sync_group_id])
+def _ended_populations(populations):
+    """Return the numbers of the populations whose sync group has closed."""
+    active = {
+        group_id
+        for (group_id,) in db.session.query(SyncGroup.id).filter(
+            SyncGroup.id.in_([p.sync_group_id for p in populations if p.sync_group_id]),
+            SyncGroup.active.is_(True),
         )
     }
-    states = {}
-    for population in populations:
-        group = groups.get(population.sync_group_id)
-        if group is None or not group.active:
-            states[population.number] = "ended"
-        elif (
-            group.n_active_participants == 0
-            and isinstance(group, SimpleSyncGroup)
-            and group.stays_open_while_empty
-        ):
-            states[population.number] = "empty"
-    return states
+    return {p.number for p in populations if p.sync_group_id not in active}
 
 
-def _node_states(trial_maker, populations, group_states, planned):
+def _node_states(trial_maker, populations, ended, planned):
     """Return the shown node states, by population number."""
     network_cls, node_cls = trial_maker.network_class, trial_maker.node_class
     n_pending = (
@@ -278,12 +268,8 @@ def _node_states(trial_maker, populations, group_states, planned):
             state["status"] = "complete"
         elif network.full:
             state["status"] = "final"
-        elif group_states.get(network.population) == "ended":
+        elif network.population in ended:
             state["status"] = "ended"
-        elif group_states.get(network.population) == "empty":
-            # The last holder can leave before or after the round advances.
-            state["status"] = "waiting"
-            state["waiting_for"] = {"incoming": [], "round": False, "newcomers": True}
         elif not available:
             state["status"] = "processing"
             state["job"] = (
@@ -311,8 +297,8 @@ def _node_states(trial_maker, populations, group_states, planned):
             and not n_pending
             and not any(t["status"] == "complete" for t in answers)
         ):
-            # After an entire cohort retires, the round hasn't started yet.
-            # Newcomers can still answer these nodes.
+            # If the plan removed every member's vertex, the round starts only
+            # once pending newcomers are admitted.
             started = (network.population, node.degree) in started_rounds
             state["status"] = "waiting"
             state["waiting_for"] = {
