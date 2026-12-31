@@ -222,6 +222,7 @@ describe("finalizePageReady", () => {
       pageModuleGeneration: 1,
       page: { attributes: {} },
       pageModuleUpdates: [() => {}],
+      announceWaitPage() {},
       setPageReady() {},
       trial: { async registerEvent() {} },
       ensureArrivalUpdates() {},
