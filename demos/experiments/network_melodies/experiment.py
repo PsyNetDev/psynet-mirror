@@ -157,7 +157,7 @@ class MelodyChoice(MelodyControl):
         }
 
     def validate(self, response, **kwargs):
-        if response.answer not in self.melodies:
+        if response.answer not in list(self.melodies):
             return FailedValidation("Please listen to the melodies and choose one.")
         return None
 
@@ -176,7 +176,10 @@ class MelodyPads(MelodyControl):
         if (
             not isinstance(melody, list)
             or len(melody) != MELODY_LENGTH
-            or any(note not in range(len(PITCHES)) for note in melody)
+            or any(
+                type(note) is not int or note not in range(len(PITCHES))
+                for note in melody
+            )
         ):
             return FailedValidation(f"Please play exactly {MELODY_LENGTH} notes.")
         return None

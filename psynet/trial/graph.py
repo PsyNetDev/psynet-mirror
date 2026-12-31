@@ -1790,11 +1790,12 @@ class GraphChainTrialMaker(ChainTrialMaker):
             )
         self._start_added_vertices(experiment, locked)
 
-    def _try_growth_step(self, name, step, message):
+    def _try_growth_step(self, name, step, message, **parents):
         """Run ``step`` in a savepoint, reporting an error with ``message`` instead of raising it.
 
-        One population's failing step must not hold back the others. Returns
-        whether the step succeeded.
+        One population's failing step must not hold back the others. ``parents``
+        are the objects to link the error record to, such as ``network``.
+        Returns whether the step succeeded.
         """
         try:
             with db.session.begin_nested():
@@ -1803,15 +1804,16 @@ class GraphChainTrialMaker(ChainTrialMaker):
         except Exception as error:
             if is_transient_transaction_error(error):
                 raise
-            self._report_growth_error(error, message)
+            self._report_growth_error(error, message, **parents)
             return False
         return True
 
-    def _report_growth_error(self, error, message):
+    def _report_growth_error(self, error, message, **parents):
         """Record an error that holds back a population, notifying the researcher the first time.
 
-        The poller retries every few seconds, so later occurrences of the same
-        error are only logged briefly.
+        The poller retries every few seconds, so later errors of the same type
+        in the same step are only logged briefly. Each process keeps its own
+        list of what it has reported.
         """
         from ..experiment import Experiment
 
@@ -1821,7 +1823,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             logger.warning("%s (%s: %s)", message, type(error).__name__, error)
             return
         logger.error(message)
-        token, log_line_number = Experiment._record_error(error)
+        token, log_line_number = Experiment._record_error(error, **parents)
         notify = partial(
             Experiment.log_to_notifier,
             token,
@@ -2164,6 +2166,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
     def call_grow_network(self, network, check_readiness=True):
         # The head's output is already stored, so failing its trials would not
         # stop the network being grown again. Keep the data and retry instead.
+        if network.head is None:  # Every node has failed.
+            return False
         grown = False
 
         def grow():
@@ -2180,6 +2184,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             f"Trial maker {self.id!r} could not grow vertex {vertex_id} of "
             f"population {population} to generation {generation}; retrying on the "
             "next poll.",
+            network=network,
         )
         return succeeded and grown
 

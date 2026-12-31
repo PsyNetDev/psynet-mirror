@@ -16,9 +16,12 @@ ask for new ones after every round.
 ## What participants do
 
 A group plays several rounds together, and nobody is told when the last one
-is. Each round, a member sees how many points they earned last round and what
-their neighbours chose, then chooses whether to cooperate: cooperating costs
-them 50 points for each neighbour and gives each neighbour 100. In the
+is. Each round, a member sees a picture of all the links in the group, how many
+points they have earned and what their neighbours chose last round. They then
+choose whether to cooperate: cooperating costs them 50 points for each
+neighbour and gives each neighbour 100. Someone who answers too late leaves the
+group, and counts as not cooperating in that round. The last page shows each
+member's total. In the
 "changing" condition a second page shows the links. A cut takes effect on its
 own, and a new link needs both people to ask for it.
 

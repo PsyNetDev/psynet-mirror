@@ -2369,15 +2369,20 @@ def test_graph_growth_error_keeps_the_data_and_is_retried(
             assert not trial_maker.call_grow_network(network)
             db.session.commit()
 
-        # A different error is reported too.
+        # A different type of error is reported too.
         patch.setattr(
             GrowthQueryGraphNode, "create_definition_from_seed", lambda *a, **k: 1 / 0
         )
         assert not trial_maker.call_grow_network(network)
         db.session.commit()
 
-    # Each reported once, with the answers kept.
-    assert ErrorRecord.query.filter_by(kind="ZeroDivisionError").count() == 1
+    # Each reported once, for this network, with the answers kept.
+    assert (
+        ErrorRecord.query.filter_by(
+            kind="ZeroDivisionError", network_id=network.id
+        ).count()
+        == 1
+    )
     assert (
         ErrorRecord.query.filter(ErrorRecord.message.contains("storage")).count() == 1
     )
@@ -2386,6 +2391,10 @@ def test_graph_growth_error_keeps_the_data_and_is_retried(
 
     assert trial_maker.call_grow_network(network)
     assert network.head.degree == first.degree + 1
+
+    # A chain with no nodes left can't grow, such as from the dashboard.
+    network.head = None
+    assert not trial_maker.call_grow_network(network)
 
 
 @pytest.mark.parametrize(

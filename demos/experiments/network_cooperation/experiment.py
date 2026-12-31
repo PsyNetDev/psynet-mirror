@@ -97,6 +97,9 @@ class EndWithScore(SuccessfulEndLogic):
             "<h3>The game is over</h3><p>You earned <strong>{} points</strong>. "
             "Thank you for taking part.</p>"
         ).format(total_points(participant))
+        if self.should_show_reward:
+            reward = self.summarize_reward(experiment, participant)
+            content += Markup("<p>{}</p>").format(Markup(reward))
         return self.debrief_page(content, experiment, participant)
 
 
@@ -356,6 +359,7 @@ class Exp(psynet.experiment.Experiment):
 
         # In round 1 everyone but the free rider pays for two neighbours, and
         # earns from those who cooperated. Later rounds were scored too.
+        total = 0
         for population in populations:
             for generation in range(N_ROUNDS):
                 scores = {
@@ -365,6 +369,9 @@ class Exp(psynet.experiment.Experiment):
                 if generation == 0:
                     assert scores == {FREE_RIDER: 200, 1: 0, 2: 100, 3: 0}
                 assert None not in scores.values()
+                total += sum(scores.values())
+        # The totals that participants see add up to the same points.
+        assert sum(total_points(bot) for bot in bots) == total
 
         ring = links(populations[0], 0)
         for population in populations:
