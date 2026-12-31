@@ -184,7 +184,7 @@ Use ``node.chain`` and ``trial.chain`` for a node's or trial's chain, and
 **Your data doesn't change.** The database and exports still have a
 ``network`` table and ``network_id`` columns, and their ``type`` column still
 says, for example, ``psynet.trial.chain.ChainNetwork``, so analysis scripts
-keep working and earlier exports still load. If you rename your own class,
+keep working. If you rename your own class,
 such as ``ColorNetwork`` above, its ``type`` changes in new data.
 
 The graph trial maker's ``network_structure`` keeps its name, because it does
