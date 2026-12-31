@@ -2,8 +2,8 @@
 //
 // The server sends the seconds left when the page is drawn, so a reload
 // continues the same countdown. Elements with data-psynet-seconds-left show
-// it; without one, the module adds a "N s left" chip where timeline holds
-// show their status, hidden while the page is being submitted or held, while
+// it; without one, the module adds a "N s left" chip over the top of the
+// page, hidden while the page is being submitted or held, while
 // a barrier's release counts down (see psynet.waiting), and once it reaches
 // zero. At zero the module dispatches psynet:timeLimitReached on document, so
 // custom scripts can stage their state, then submits with time_limit_reached
