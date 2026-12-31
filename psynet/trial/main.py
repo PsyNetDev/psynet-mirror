@@ -55,7 +55,13 @@ from ..error import (  # noqa  # Importing the error module is important to ensu
 from ..field import PythonDict, PythonObject, VarStore
 from ..page import InfoPage, UnsuccessfulEndPage, WaitPage, wait_while
 from ..participant import Participant
-from ..renames import RenamedAttribute, bridge_renamed_members, renamed_arguments
+from ..renames import (
+    RenamedAttribute,
+    bridge_renamed_constructor_arguments,
+    bridge_renamed_members,
+    renamed_arguments,
+    renamed_classes,
+)
 from ..sync import (
     _TRIAL_MAKER_RELEASE_CANDIDATE_OPTIONS,
     INTERRUPTED_BY_RELEASE,
@@ -230,7 +236,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         An object of class :class:`dallinger.models.Node` to which the
         :class:`~psynet.trial.main.Trial` object should be attached.
         Complex experiments are often organised around chains of nodes,
-        but in the simplest case one could just make one :class:`~dallinger.models.Network`
+        but in the simplest case one could just make one :class:`~psynet.trial.chain.Chain`
         for each type of trial and one :class:`~dallinger.models.Node` for each participant,
         and then assign the :class:`~psynet.trial.main.Trial`
         to this :class:`~dallinger.models.Node`.
@@ -3688,18 +3694,46 @@ class Selection:
     context: Any = None
 
 
+_RENAMED_TRIAL_MAKER_MEMBERS = {
+    "network_class": "chain_class",
+    "wait_for_networks": "wait_for_chains",
+    "allow_revisiting_networks_in_across_chains": "allow_revisiting_chains",
+    "default_network_class": "default_chain_class",
+    "randomize_dimension_order_per_network": "randomize_dimension_order_per_chain",
+    "network_query": "chain_query",
+    "n_networks": "n_chains",
+    "networks": "chains",
+    "create_networks_within": "create_chains_within",
+    "create_networks_across": "create_chains_across",
+    "create_network": "create_chain",
+    "create_graph_network": "create_graph_chain",
+    "all_participant_networks_ready": "all_participant_chains_ready",
+    "network_ready_to_grow_condition": "chain_ready_to_grow_condition",
+    "ready_to_grow_network_id_select": "ready_to_grow_chain_id_select",
+    "ready_to_grow_network_query": "ready_to_grow_chain_query",
+    "get_networks_ready_to_grow": "get_chains_ready_to_grow",
+    "get_candidate_network_ids_after_finalized_node": (
+        "get_candidate_chain_ids_after_finalized_node"
+    ),
+    "network_is_ready_to_grow": "chain_is_ready_to_grow",
+    "grow_network": "grow_chain",
+    "call_grow_network": "call_grow_chain",
+    "queue_async_post_grow_network": "queue_async_post_grow",
+}
+
+
 class BaseChainTrialMaker(TrialMaker):
     """
     Trial maker for chain-based experiments.
-    These experiments are organised around chains
-    in an analogous way to the chain-based experiments in Dallinger.
-    A :class:`~dallinger.models.Network` comprises a collection of
+    These experiments are organised around chains, which PsyNet stores as
+    Dallinger's :class:`~dallinger.models.Network` objects.
+    A :class:`~psynet.trial.main.BaseChain` comprises a collection of
     :class:`~dallinger.models.Node` objects organised in some kind of structure.
     Here the role of :class:`~dallinger.models.Node` objects
     is to generate :class:`~dallinger.models.Trial` objects.
     Typically the :class:`~dallinger.models.Node` object represents some
     kind of current experiment state, such as the last datum in a transmission chain.
-    In some cases, a :class:`~dallinger.models.Network` or a :class:`~dallinger.models.Node`
+    In some cases, a :class:`~psynet.trial.main.BaseChain` or a :class:`~dallinger.models.Node`
     will be owned by a given participant; in other cases they will be shared
     between participants.
 
@@ -3901,16 +3935,7 @@ class BaseChainTrialMaker(TrialMaker):
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
-        bridge_renamed_members(
-            cls,
-            {
-                "network_class": "chain_class",
-                "wait_for_networks": "wait_for_chains",
-                "allow_revisiting_networks_in_across_chains": "allow_revisiting_chains",
-                "default_network_class": "default_chain_class",
-                "randomize_dimension_order_per_network": "randomize_dimension_order_per_chain",
-            },
-        )
+        bridge_renamed_members(cls, _RENAMED_TRIAL_MAKER_MEMBERS)
 
     @renamed_arguments(
         network_class="chain_class",
@@ -4226,13 +4251,14 @@ class BaseChainTrialMaker(TrialMaker):
         """
         self._raise_unsupported_selection_hook("find_networks")
 
-    def find_node(self, chain, participant, experiment):
+    def find_node(self, network, participant, experiment):
         """Removed selection hook.
 
         :meta private:
         """
         self._raise_unsupported_selection_hook("find_node")
 
+    @renamed_arguments(network="chain")
     def grow_chain(self, chain, experiment):
         """
         Extends the chain if necessary by adding one or more nodes.
@@ -4294,6 +4320,7 @@ class BaseChainTrialMaker(TrialMaker):
         trial.finalize_assets()
         trial._initial_assets = dict(trial.assets)
 
+    @renamed_arguments(network="chain")
     def call_grow_chain(self, chain):
         from psynet.experiment import get_experiment
 
@@ -4312,6 +4339,7 @@ class BaseChainTrialMaker(TrialMaker):
         else:
             self.queue_async_post_grow(chain)
 
+    @renamed_arguments(network="chain")
     def queue_async_post_grow(self, chain):
         chain._check_async_post_grow_cpu_heavy()
         WorkerAsyncJob(
@@ -4455,7 +4483,11 @@ class BaseChainTrialMaker(TrialMaker):
         return res
 
 
+bridge_renamed_members(BaseChainTrialMaker, _RENAMED_TRIAL_MAKER_MEMBERS)
+
+
 _RENAMED_CHAIN_MEMBERS = {
+    "call_async_post_grow_network": "call_async_post_grow",
     "async_post_grow_network": "async_post_grow",
     "run_async_post_grow_network": "run_async_post_grow",
     "balance_across_networks": "balance_across_chains",
@@ -4464,7 +4496,7 @@ _RENAMED_CHAIN_MEMBERS = {
 
 class BaseChain(SQLMixinDallinger, Network, AssetParentMixin):
     """
-    A chain class to be used by :class:`~psynet.trial.main.BaseChainTrialMaker`.
+    The base class of chains, used by :class:`~psynet.trial.main.BaseChainTrialMaker`.
     The user must override the abstract method :meth:`~psynet.trial.main.BaseChain.add_node`.
     The user may also wish to override the
     :meth:`~psynet.trial.main.BaseChain.async_post_grow` method
@@ -4718,7 +4750,19 @@ class BaseChain(SQLMixinDallinger, Network, AssetParentMixin):
 bridge_renamed_members(BaseChain, _RENAMED_CHAIN_MEMBERS)
 
 
+_RENAMED_NODE_MEMBERS = {
+    "set_network": "set_chain",
+    "add_default_network": "add_container",
+    "get_default_network": "get_container",
+}
+
+
 class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        bridge_renamed_members(cls, _RENAMED_NODE_MEMBERS)
+        bridge_renamed_constructor_arguments(cls, {"network": "chain"})
+
     trial_maker_id = Column(String, index=True)
     module_id = Column(String, index=True)
     module_state_id = Column(Integer, ForeignKey("module_state.id"), index=True)
@@ -4833,6 +4877,7 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
     #         **assets,
     #     }
 
+    @renamed_arguments(network="chain")
     def __init__(self, chain=None, participant=None, module_id=None):
         # Note: We purposefully do not call super().__init__(), because this parent constructor
         # requires the prior existence of the node's parent chain, which is impractical for us.
@@ -4910,7 +4955,9 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
         """
         pass
 
+    @renamed_arguments(network="chain")
     def set_chain(self, chain):
+        # Dallinger maps this attribute, so it keeps its name.
         self.network = chain
         self.trial_maker_id = chain.trial_maker_id
 
@@ -4940,6 +4987,9 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
         )
         db.session.add(chain)
         self.set_chain(chain)
+
+
+bridge_renamed_members(TrialNode, _RENAMED_NODE_MEMBERS)
 
 
 def _lock_until_commit(key):
@@ -5138,3 +5188,15 @@ def _check_named_round(group_round, group, participant, trial_class):
             "round, such as GroupBarrier(admission_point=True) with a "
             "grouper using use_admission_points=True."
         )
+
+
+__getattr__ = renamed_classes(
+    __name__,
+    {
+        "TrialNetwork": "BaseChain",
+        "NetworkTrialMaker": "BaseChainTrialMaker",
+        "NetworkTrialMakerState": "BaseChainTrialMakerState",
+        "GenericTrialNetwork": "CuedTrialContainer",
+        "AssetNetwork": "AssetChain",
+    },
+)

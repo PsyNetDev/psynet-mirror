@@ -2,6 +2,7 @@ from sqlalchemy import Column, ForeignKey, Integer, String
 from sqlalchemy.orm import relationship
 
 from psynet.data import SQLBase, SQLMixin, register_table
+from psynet.renames import RenamedAttribute
 
 
 @register_table
@@ -25,6 +26,8 @@ class ErrorRecord(SQLBase, SQLMixin):
 
     chain_id = Column(Integer, ForeignKey("network.id"), index=True)
     chain = relationship("BaseChain", back_populates="errors")
+    network = RenamedAttribute("chain")
+    network_id = RenamedAttribute("chain_id")
 
     node_id = Column(Integer, ForeignKey("node.id"), index=True)
     node = relationship("TrialNode", back_populates="errors")

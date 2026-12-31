@@ -1013,4 +1013,6 @@ class StaticNode(ChainNode):
         return None
 
 
-__getattr__ = renamed_classes(__name__, {"ChainNetwork": "Chain"})
+__getattr__ = renamed_classes(
+    __name__, {"ChainNetwork": "Chain", "StaticNetwork": "StaticChain"}
+)

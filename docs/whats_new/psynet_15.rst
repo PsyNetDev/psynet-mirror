@@ -126,14 +126,17 @@ Chains are called chains
 **PsyNet's names now say "chain" where they said "network".** A "network" was
 how PsyNet stored a chain, and the word also suggested a social network. The
 old names keep working until PsyNet 16, with a warning that points at the
-line to change. Three uses need changing now:
+line to change. These uses need changing now:
 
 - set a renamed class attribute, such as ``run_async_post_grow_network``, in
   the class body rather than on the finished class;
 - write ``relationship("psynet.trial.chain.Chain")`` instead of
-  ``relationship("ChainNetwork")`` in a table of your own;
+  ``relationship("ChainNetwork")`` in a table of your own, and the new name of
+  any other renamed class that a ``relationship`` names;
 - import a chain class by name if you relied on ``import *``, for example
-  ``from psynet.trial.gibbs import GibbsChain``.
+  ``from psynet.trial.gibbs import GibbsChain``;
+- rename a method or attribute of your own trial maker if it now has the name
+  of one of PsyNet's, such as ``chains``, ``n_chains`` or ``create_chain``.
 
 Rename these in your experiment:
 
@@ -166,6 +169,46 @@ Rename these in your experiment:
      - ``balance_across_chains``
    * - ``randomize_dimension_order_per_network``
      - ``randomize_dimension_order_per_chain``
+
+Few experiments use these, but they have changed too:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Before
+     - Now
+   * - ``grow_network``, ``call_grow_network``, ``network_is_ready_to_grow``,
+       ``get_networks_ready_to_grow``, ``network_ready_to_grow_condition``,
+       ``queue_async_post_grow_network`` on trial makers
+     - ``grow_chain``, ``call_grow_chain``, ``chain_is_ready_to_grow``,
+       ``get_chains_ready_to_grow``, ``chain_ready_to_grow_condition``,
+       ``queue_async_post_grow``
+   * - ``networks``, ``n_networks``, ``network_query``, ``create_network``,
+       ``create_networks_within``, ``create_networks_across`` on trial makers
+     - ``chains``, ``n_chains``, ``chain_query``, ``create_chain``,
+       ``create_chains_within``, ``create_chains_across``
+   * - ``grow_networks``, ``grow_network`` on ``Experiment``
+     - ``grow_chains``, ``grow_chain``
+   * - ``call_async_post_grow_network`` on chains and ``Experiment``
+     - ``call_async_post_grow``
+   * - ``TrialNetwork``, ``NetworkTrialMaker``, ``NetworkTrialMakerState``,
+       ``StaticNetwork``, ``AssetNetwork``
+     - ``BaseChain``, ``BaseChainTrialMaker``, ``BaseChainTrialMakerState``,
+       ``StaticChain``, ``AssetChain``
+   * - ``GenericTrialNetwork``, which holds the nodes of ``Trial.cue`` and
+       isn't a chain
+     - ``CuedTrialContainer``
+   * - ``set_network``, ``add_default_network``, ``get_default_network`` on
+       nodes
+     - ``set_chain``, ``add_container``, ``get_container``
+   * - ``network`` and ``network_id`` on assets, async jobs and errors;
+       ``networks`` on assets and sync groups
+     - ``chain`` and ``chain_id``; ``chains``
+   * - ``network=...`` in any of these methods, and when creating a node, a
+       ``WorkerAsyncJob`` or a ``LocalAsyncJob``
+     - ``chain=...``
+
+A method that your experiment overrides under its old name is still called.
 
 For example:
 
@@ -240,14 +283,21 @@ these tables, the old name stays for that one.
 ``chain.csv`` has some rows that aren't chains. They hold the nodes of trials
 made with :meth:`Trial.cue <psynet.trial.main.Trial.cue>`, and a module can
 have several: usually one for each node that you give the module. Their
-``type`` is ``psynet.trial.main.GenericTrialNetwork`` and their
+``type`` is ``psynet.trial.main.CuedTrialContainer`` and their
 ``trial_maker_id`` is empty.
 
-The live database keeps the ``network`` table and the ``network_id`` columns,
-which belong to Dallinger. In Python, chain nodes and trials (subclasses of
-``ChainNode`` and ``ChainTrial``) also have ``chain_id``. Other classes, such
-as ``Asset`` and the base ``Trial``, and your own SQL queries still use
+The live database keeps the ``network`` table and the ``network_id`` columns
+of nodes and trials, which belong to Dallinger, so SQL queries on those still
+use the old names. PsyNet's own tables have changed: ``asset_network`` is now
+``asset_chain``, and ``asset``, ``async_job`` and ``error`` have a ``chain_id``
+column. In Python, chain nodes and trials (subclasses of ``ChainNode`` and
+``ChainTrial``) also have ``chain_id``, but the base ``Trial`` has only
 ``network_id``.
+
+The dashboard's Networks tab is now called Chains, though the page itself comes
+from Dallinger and still says "network". The routes that grow a chain are
+``/chain/<id>/grow`` and ``/chain/<id>/call_async_post_grow``; the old
+addresses work until PsyNet 16.
 
 ``psynet load`` and ``--archive`` accept the old names. The database's other
 columns differ between versions too, though, so archives from PsyNet 14 don't

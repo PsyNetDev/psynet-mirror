@@ -834,6 +834,12 @@ def chain(launched_experiment):
 
 
 @pytest.fixture(scope="class")
+def network(chain):
+    """The old name of the ``chain`` fixture, which works until PsyNet 16."""
+    return chain
+
+
+@pytest.fixture(scope="class")
 def trial_class(experiment_module):
     return experiment_module.AnimalTrial
 

@@ -74,6 +74,8 @@ def client():
         ("POST", "/trial/1/fail"),
         ("POST", "/chain/1/grow"),
         ("POST", "/chain/1/call_async_post_grow"),
+        ("POST", "/network/1/grow"),
+        ("POST", "/network/1/call_async_post_grow_network"),
     ],
 )
 def test_dashboard_routes_reject_anonymous_requests(client, method, path):

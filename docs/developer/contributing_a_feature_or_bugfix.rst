@@ -97,6 +97,11 @@ Step 3: Implementing the feature
 
 Now that we've checked out the branch, our task is to implement our proposed feature or bugfix. To make the example more concrete, I'll share some details about this specific implementation, but the key thing to focus on here is the general approach to Git usage and version control.
 
+.. note::
+
+  This example was written before PsyNet 15, which renamed ``TrialNetwork`` to
+  ``BaseChain``. The text and screenshots show the old name.
+
 Our task is to add a 'participant' attribute to the 'Network' class used in PsyNet. The base 'Network' class used in PsyNet is called 'TrialNetwork', so we'll be working on that. This class is defined in main.py:
 
 .. figure:: ../_static/images/developer/workflow/psynet_class_trial_network.png

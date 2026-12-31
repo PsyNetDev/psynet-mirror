@@ -51,6 +51,7 @@ from .media import (
     get_s3_client,
     get_s3_resource,
 )
+from .renames import RenamedAttribute, renamed_classes
 from .serialize import prepare_function_for_serialization
 from .utils import (
     content_object_path,
@@ -325,7 +326,7 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
         Lists all nodes associated with the asset.
 
     chain :
-        If the parent is a ``Chain``, returns that participant.
+        If the parent is a chain, or belongs to one, returns that chain.
 
     chains : list
         Lists all chains associated with the asset.
@@ -436,6 +437,11 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
         order_by="AssetChain.creation_time",
     )
     chains = association_proxy("chain_links", "chain")
+
+    network = RenamedAttribute("chain")
+    network_id = RenamedAttribute("chain_id")
+    network_links = RenamedAttribute("chain_links")
+    networks = RenamedAttribute("chains")
 
     errors = relationship("ErrorRecord")
 
@@ -754,9 +760,8 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
         else:
             id_types = ["chain", "degree", "node", "trial"]
 
-        labels = {"network": "chain"}
         return [
-            f"{labels.get(id_type, id_type)}_{ancestors[id_type]}"
+            f"{id_type}_{ancestors[id_type]}"
             for id_type in id_types
             if ancestors[id_type] is not None
         ]
@@ -1051,6 +1056,8 @@ class AssetChain(AssetLink, SQLBase, SQLMixin):
 
     chain_id = Column(Integer, ForeignKey("network.id"), primary_key=True)
     chain = relationship("BaseChain", back_populates="asset_links")
+    network = RenamedAttribute("chain")
+    network_id = RenamedAttribute("chain_id")
 
     asset = relationship(
         "Asset",
@@ -1712,7 +1719,7 @@ class ExternalAsset(Asset):
         Lists all nodes associated with the asset.
 
     chain :
-        If the parent is a ``Chain``, returns that participant.
+        If the parent is a chain, or belongs to one, returns that chain.
 
     chains : list
         Lists all chains associated with the asset.
@@ -3121,6 +3128,9 @@ _RENAMED_CLASSES = {
 }
 
 
+_find_renamed_chain_class = renamed_classes(__name__, {"AssetNetwork": "AssetChain"})
+
+
 def __getattr__(name):
     if name in _RENAMED_CLASSES:
         new_name = _RENAMED_CLASSES[name]
@@ -3130,4 +3140,4 @@ def __getattr__(name):
             stacklevel=2,
         )
         return globals()[new_name]
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return _find_renamed_chain_class(name)

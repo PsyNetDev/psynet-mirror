@@ -125,14 +125,14 @@ The measured wall-time improvement did not justify introducing that public
 footgun. Keep the current loading behavior unless a future design provides
 bulk aggregate values to selection hooks.
 
-Injecting the loaded network into ``Node.network``
---------------------------------------------------
+Injecting the loaded chain into ``Node.network``
+------------------------------------------------
 
 Loading ``Chain.head`` does not populate ``head.network`` automatically:
 the former uses ``network.head_id -> node.id``, while the latter uses
 ``node.network_id -> network.id``. They are not ``back_populates`` counterparts.
 
-SQLAlchemy's ``set_committed_value`` can inject the already-loaded network
+SQLAlchemy's ``set_committed_value`` can inject the already-loaded chain
 without marking the node dirty. This can save a relationship lookup, but it
 also bypasses normal relationship history and requires careful handling of
 dirty or inconsistent objects. The small measured benefit did not justify this
@@ -142,14 +142,14 @@ Using the growth poller as a request-path predicate
 ---------------------------------------------------
 
 The scheduled growth poller is designed to find and lock batches of ready
-networks. Reusing it for every finalized trial looked attractive because its
+chains. Reusing it for every finalized trial looked attractive because its
 SQL predicate avoids hydrating all trials at a node.
 
 In practice this approach had several drawbacks:
 
-* static networks paid a readiness query even though they cannot grow;
+* static chains paid a readiness query even though they cannot grow;
 * common chain cases traded a small relationship load for a lock query and a
-  wide polymorphic network refresh;
+  wide polymorphic chain refresh;
 * the lock and ``skip_locked`` behavior changed the semantics of a method that
   previously behaved like a predicate;
 * calling a private helper directly bypassed subclasses overriding the public
@@ -158,7 +158,7 @@ In practice this approach had several drawbacks:
   state.
 
 Keep request-path readiness and scheduled batch growth separate unless a future
-API explicitly returns a locked, refreshed network and preserves the public
+API explicitly returns a locked, refreshed chain and preserves the public
 extension point. Benchmark static, ordinary chain, and graph cases—not only
 nodes with very large trial histories.
 
@@ -200,7 +200,7 @@ Remaining opportunities
 Item-level selection
 --------------------
 
-Static trial makers still hydrate candidate network and node objects. Statement
+Static trial makers still hydrate candidate chain and node objects. Statement
 count can remain constant while Python work grows linearly with a large item
 bank. A future item-level API could select a lightweight item row in SQL and
 materialize only the chosen trial. Such an API needs explicit decisions about
@@ -275,7 +275,7 @@ Deployment preparation at scale
 
 ``psynet prepare`` builds the database that every launch restores, so large
 static experiments pay for it on every deployment. These local measurements
-used a static trial maker with one network per node and local asset storage:
+used a static trial maker with one chain per node and local asset storage:
 
 .. list-table::
    :header-rows: 1
@@ -313,10 +313,10 @@ the 77 s, even though SQLAlchemy already sends each table as one multi-row
 cascading them into the session, and tracking their changes during the flush.
 The ``network.head_id`` column also costs 8 s, because the chain and its head
 node reference each other, so SQLAlchemy inserts both and then issues one
-``UPDATE`` per network.
+``UPDATE`` per chain.
 
 A scratch prototype wrote the same rows without the unit of work. It reserved
-identifiers with ``nextval``, inserted networks and then nodes, and filled
+identifiers with ``nextval``, inserted chains and then nodes, and filled
 ``head_id`` with a single set-based ``UPDATE``:
 
 .. list-table::
@@ -336,17 +336,17 @@ identifiers with ``nextval``, inserted networks and then nodes, and filled
 SQLAlchemy 1.4, which Dallinger pins, processes Core ``executemany``
 parameters in Python, so ``COPY`` is the fast route. PsyNet already uses
 ``COPY`` for export and for restoring the launch snapshot
-(:func:`psynet.data.ingest_to_model`). A ``COPY`` path for static networks
+(:func:`psynet.data.ingest_to_model`). A ``COPY`` path for static chains
 would need to:
 
 * reserve identifiers from the table sequences, not compute them from the
   current maximum;
-* write every column value that the network and node constructors compute,
+* write every column value that the chain and node constructors compute,
   including the polymorphic ``type`` and the defaults that SQLAlchemy would
   otherwise supply;
 * serialize ``PythonObject`` columns with the column type, and distinguish
   NULL from the empty string as the export code does;
-* fall back to the ORM path whenever an experiment overrides network
+* fall back to the ORM path whenever an experiment overrides chain
   construction hooks such as ``make_definition``, ``validate``, or ``add_node``.
   Static trial makers always use ``StaticChain``, so they are the natural
   first scope;
@@ -356,7 +356,7 @@ would need to:
 
 A small helper that turns model rows into ``COPY`` CSV from the table metadata
 would serve that path. It could also serve a more radical alternative in which
-``prepare`` writes the static network and node tables straight into the launch
+``prepare`` writes the static chain and node tables straight into the launch
 snapshot instead of inserting and then exporting them.
 
 Other costs

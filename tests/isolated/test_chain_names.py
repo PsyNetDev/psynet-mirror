@@ -8,10 +8,14 @@ from dallinger import db
 from sqlalchemy import Column, String
 from sqlalchemy.orm import aliased, joinedload
 
-from psynet.experiment import get_experiment
+from psynet.asset import Asset, AssetChain
+from psynet.async_job import WorkerAsyncJob
+from psynet.error import ErrorRecord
+from psynet.experiment import _RENAMED_EXPERIMENT_MEMBERS, Experiment, get_experiment
 from psynet.export.names import CHAIN_TYPES
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.serialize import serialize, unserialize
+from psynet.sync import SyncGroup
 from psynet.trial.chain import (
     Chain,
     ChainNode,
@@ -31,10 +35,19 @@ from psynet.trial.imitation_chain import (
     ImitationChainTrial,
     ImitationChainTrialMaker,
 )
-from psynet.trial.main import GenericTrialNode, TrialNetwork
+from psynet.trial.main import (
+    _RENAMED_CHAIN_MEMBERS,
+    _RENAMED_NODE_MEMBERS,
+    _RENAMED_TRIAL_MAKER_MEMBERS,
+    BaseChain,
+    GenericTrialNode,
+)
 from psynet.trial.staircase import GeometricStaircaseTrialMaker
 
 RENAMED_CLASSES = [
+    ("main", "TrialNetwork", "BaseChain"),
+    ("main", "GenericTrialNetwork", "CuedTrialContainer"),
+    ("static", "StaticNetwork", "StaticChain"),
     ("chain", "ChainNetwork", "Chain"),
     ("graph", "GraphChainNetwork", "GraphChain"),
     ("gibbs", "GibbsNetwork", "GibbsChain"),
@@ -64,8 +77,14 @@ def test_old_class_names(module, old, new):
     assert CHAIN_TYPES[f"{module.__name__}.{old}"] == identity
 
 
-# PsyNet 14 modules that only imported these classes; experiments import them from there.
+# Names with no stored type, and those that experiments import from modules that only
+# imported them.
 REEXPORTED_CLASSES = [
+    ("main", "NetworkTrialMaker", "BaseChainTrialMaker"),
+    ("main", "NetworkTrialMakerState", "BaseChainTrialMakerState"),
+    ("chain", "NetworkTrialMaker", "BaseChainTrialMaker"),
+    ("chain", "TrialNetwork", "BaseChain"),
+    ("chain", "count_completed_trials_for_network", "count_completed_trials_for_chain"),
     ("audio_gibbs", "AudioGibbsNetwork", "AudioGibbsChain"),
     ("media_gibbs", "GibbsNetwork", "GibbsChain"),
     ("record", "ImitationChainNetwork", "ImitationChain"),
@@ -246,9 +265,86 @@ def test_overrides_under_old_names_warn_where_they_are_defined():
 def test_overrides_under_old_names_are_used():
     assert OldHooks.run_async_post_grow is True
     assert MixedIn.async_post_grow(None) == "mixin"
-    with pytest.warns(FutureWarning, match="TrialNetwork.run_async_post_grow_network"):
-        assert TrialNetwork.run_async_post_grow_network is None
+    with pytest.warns(FutureWarning, match="BaseChain.run_async_post_grow_network"):
+        assert BaseChain.run_async_post_grow_network is None
     assert BothHooks.async_post_grow is BothHooks.async_post_grow_network
+
+
+def _members(base, renames):
+    return [(base, old, new) for old, new in renames.items()]
+
+
+@pytest.mark.parametrize(
+    "base, old, new",
+    _members(ChainTrialMaker, _RENAMED_TRIAL_MAKER_MEMBERS)
+    + _members(Chain, _RENAMED_CHAIN_MEMBERS)
+    + _members(NameNode, _RENAMED_NODE_MEMBERS)
+    + _members(Experiment, _RENAMED_EXPERIMENT_MEMBERS),
+)
+def test_every_renamed_member_can_be_overridden_by_its_old_name(base, old, new):
+    override = object()
+    with pytest.warns(FutureWarning, match=f"Override.{old} has been renamed to {new}"):
+        cls = type(base)("Override", (base,), {old: override, "__module__": old})
+    assert getattr(cls, new) is override
+    with pytest.warns(FutureWarning, match=f"Override.{old} has been renamed to {new}"):
+        assert getattr(cls, old) is override
+
+
+with pytest.warns(FutureWarning) as growth_warnings:
+
+    class OldGrowthMaker(ChainTrialMaker):
+        """Overrides the hooks around growth as an experiment for PsyNet 14 did."""
+
+        calls = []
+
+        def create_network(self, experiment, *args, **kwargs):
+            self.calls.append("create_network")
+            return super().create_network(experiment, *args, **kwargs)
+
+        def network_is_ready_to_grow(self, network):
+            self.calls.append("network_is_ready_to_grow")
+            return super().network_is_ready_to_grow(network=network)
+
+        def network_ready_to_grow_condition(self, network_cls=None, node_cls=None):
+            self.calls.append("network_ready_to_grow_condition")
+            return super().network_ready_to_grow_condition(network_cls=network_cls)
+
+        def grow_network(self, network, experiment, check_readiness=True):
+            self.calls.append("grow_network")
+            return super().grow_network(
+                network=network, experiment=experiment, check_readiness=check_readiness
+            )
+
+    class OldConstructorNode(NameNode):
+        """Names the argument of Dallinger's constructor, as PsyNet 14 did."""
+
+        def __init__(self, *args, network=None, **kwargs):
+            super().__init__(*args, network=network, **kwargs)
+            self.got_network = network
+
+        def set_network(self, network):
+            super().set_network(network)
+            self.set_network_ran = True
+
+    class OldExperiment(Experiment):
+        grown = []
+
+        @staticmethod
+        def grow_networks():
+            OldExperiment.grown.append(True)
+
+
+def test_old_definitions_around_growth_warn():
+    messages = " ".join(str(w.message) for w in growth_warnings)
+    assert "OldGrowthMaker.grow_network has been renamed to grow_chain" in messages
+    assert "The network argument of OldConstructorNode has been renamed" in messages
+    assert "OldExperiment.grow_networks has been renamed to grow_chains" in messages
+
+
+def test_an_old_experiment_growth_hook_is_polled():
+    assert OldExperiment.grow_chains is not Experiment.grow_chains
+    OldExperiment.grow_chains()
+    assert OldExperiment.grown == [True]
 
 
 def test_trial_maker_overrides_under_old_names():
@@ -542,12 +638,51 @@ class TestStoredChains:
             state.participated_networks = [chain.id]
         assert state.participated_chains == [chain.id]
 
+    @pytest.mark.filterwarnings("ignore:.*has been renamed to:FutureWarning")
+    def test_growth_runs_overrides_under_old_names(self, db_session):
+        maker = _maker(OldGrowthMaker, node_class=OldConstructorNode)
+        OldGrowthMaker.calls.clear()
+        chain = maker.create_chain(get_experiment())
+        assert chain.head.set_network_ran and chain.head.got_network is None
+        assert maker.grow_chain(chain, get_experiment(), check_readiness=False)
+        db.session.flush()
+        assert chain.head.degree == 1 and chain.head.got_network is chain
+        assert not maker.chain_is_ready_to_grow(chain)
+        assert maker.get_chains_ready_to_grow(network_ids=[chain.id]) == []
+        assert OldGrowthMaker.calls == [
+            "create_network",
+            "grow_network",
+            "network_is_ready_to_grow",
+            "network_ready_to_grow_condition",
+        ]
+        assert maker.networks == maker.chains and chain in maker.chains
+        assert maker.n_networks == len(maker.chains)
+
+    @pytest.mark.filterwarnings("ignore:.*has been renamed to:FutureWarning")
+    def test_assets_jobs_errors_and_groups_by_old_names(self, db_session):
+        chain = _chain(_maker())
+        for cls, args in [
+            (ErrorRecord, {"error": "an error"}),
+            (WorkerAsyncJob, {"function": print, "cpu_heavy": False}),
+        ]:
+            item = cls(**args, network=chain)
+            db.session.add(item)
+            db.session.flush()
+            assert item.chain is item.network is chain
+            assert item.chain_id == item.network_id == chain.id
+            assert cls.query.filter_by(network_id=chain.id).one() is item
+        for cls in (Asset, AssetChain):
+            assert cls.network_id is cls.chain_id
+        group = SyncGroup()
+        chain.sync_group = group
+        assert group.networks == group.chains == [chain]
+
     def test_the_old_growth_hook_runs(self, db_session):
         maker = _maker(chain_class=NewHooks)
         chain = _chain(maker, NewHooks)
         assert chain.async_post_grow_required is True
         OldHooks.calls.clear()
-        with pytest.warns(FutureWarning, match="TrialNetwork.async_post_grow_network"):
+        with pytest.warns(FutureWarning, match="BaseChain.*async_post_grow_network"):
             chain.call_async_post_grow_network()
         assert OldHooks.calls == ["old hook", "new hook"]
         with pytest.warns(FutureWarning, match="Chain.balance_across_networks"):

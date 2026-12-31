@@ -275,6 +275,7 @@ def count_viable_trials_for_node(node_id: int) -> int:
     return _count_viable_trials_for_nodes([node_id]).get(node_id, 0)
 
 
+@renamed_arguments(network_ids="chain_ids")
 def count_completed_trials_for_chains(
     chain_ids: Iterable[int],
 ) -> dict[int, int]:
@@ -299,6 +300,7 @@ def count_completed_trials_for_chains(
     return {chain_id: count for chain_id, count in rows}
 
 
+@renamed_arguments(network_id="chain_id")
 def count_completed_trials_for_chain(chain_id: int) -> int:
     """Count completed, non-failed, non-repeat trials in a chain."""
     return count_completed_trials_for_chains([chain_id]).get(chain_id, 0)
@@ -832,6 +834,7 @@ class ChainNode(TrialNode):
     chain = AttributeAlias("network")
     chain_id = AttributeAlias("network_id")
 
+    @renamed_arguments(network="chain")
     def __init__(
         self,
         *,
@@ -948,6 +951,7 @@ class ChainNode(TrialNode):
         self.seed = seed
         return definition
 
+    @renamed_arguments(network="chain")
     def set_chain(self, chain):
         super().set_chain(chain)
         self.target_n_trials = chain.trials_per_node
@@ -1173,7 +1177,7 @@ class ChainTrial(Trial):
         An object of class :class:`dallinger.models.Node` to which the
         :class:`~dallinger.models.Trial` object should be attached.
         Complex experiments are often organised around chains of nodes,
-        but in the simplest case one could just make one :class:`~dallinger.models.Network`
+        but in the simplest case one could just make one :class:`~psynet.trial.chain.Chain`
         for each type of trial and one :class:`~dallinger.models.Node` for each participant,
         and then assign the :class:`~dallinger.models.Trial`
         to this :class:`~dallinger.models.Node`.
@@ -1293,7 +1297,7 @@ class ChainTrial(Trial):
             # This is a latency fast path. The scheduled growth poller is still
             # responsible for eventual growth correctness if this callback is
             # missed or races with other work.
-            self.trial_maker.call_grow_chain(chain=self.chain)
+            self.trial_maker.call_grow_chain(self.chain)
 
 
 class ChainTrialMakerState(BaseChainTrialMakerState):
@@ -2163,7 +2167,7 @@ class ChainTrialMaker(BaseChainTrialMaker):
         assert self.chain_type == "across"
         chain = self.chain_class
         completed = (
-            select(Trial.network_id, func.count(Trial.id).label("n"))
+            select(Trial.network_id.label("chain_id"), func.count(Trial.id).label("n"))
             .where(
                 Trial.trial_maker_id == self.id,
                 Trial.failed.is_(False),
@@ -3257,6 +3261,7 @@ class ChainTrialMaker(BaseChainTrialMaker):
             node_cls.async_on_deploy_pending.is_(False),
         )
 
+    @renamed_arguments(network_cls="chain_cls")
     def chain_ready_to_grow_condition(self, chain_cls=None, node_cls=None):
         if chain_cls is None:
             chain_cls = self.chain_class
@@ -3269,6 +3274,7 @@ class ChainTrialMaker(BaseChainTrialMaker):
             self.local_head_ready_condition(node_cls),
         )
 
+    @renamed_arguments(network_ids="chain_ids")
     def ready_to_grow_chain_id_select(self, chain_ids: Optional[Iterable[int]] = None):
         query = (
             select(self.chain_class.id)
@@ -3281,17 +3287,19 @@ class ChainTrialMaker(BaseChainTrialMaker):
             query = query.where(self.chain_class.id.in_(list(chain_ids)))
         return query
 
+    @renamed_arguments(network_ids="chain_ids")
     def ready_to_grow_chain_query(self, chain_ids: Optional[Iterable[int]] = None):
         """
         Return a query for chains that are ready to grow.
 
         The scheduler uses the corresponding ID select as the authoritative
-        growth check for both within- and across-chains.
+        growth check for chains within and across participants.
         """
         return self.chain_class.query.filter(
             self.chain_class.id.in_(self.ready_to_grow_chain_id_select(chain_ids))
         ).populate_existing()
 
+    @renamed_arguments(network_ids="chain_ids")
     def get_chains_ready_to_grow(self, chain_ids: Optional[Iterable[int]] = None):
         # Lock only the chain IDs first. Loading full polymorphic chain
         # objects can introduce DISTINCT clauses, which PostgreSQL does not
@@ -3310,6 +3318,7 @@ class ChainTrialMaker(BaseChainTrialMaker):
             .all()
         )
 
+    @renamed_arguments(network="chain")
     def chain_is_ready_to_grow(self, chain):
         head = chain.head
         return (
@@ -3323,6 +3332,7 @@ class ChainTrialMaker(BaseChainTrialMaker):
             and len(head.pending_trials) == 0
         )
 
+    @renamed_arguments(network="chain")
     def call_grow_chain(self, chain, check_readiness=True):
         from psynet.experiment import get_experiment
 
@@ -3333,6 +3343,7 @@ class ChainTrialMaker(BaseChainTrialMaker):
         if grown:
             self._check_run_async_post_grow(chain)
 
+    @renamed_arguments(network="chain")
     @log_time_taken
     def grow_chain(self, chain, experiment, check_readiness=True):
         # We set participant = None because of Dallinger's constraint of not allowing participants
@@ -3374,4 +3385,14 @@ class ChainTrialMaker(BaseChainTrialMaker):
             participated.append(trial.chain_id)
 
 
-__getattr__ = renamed_classes(__name__, {"ChainNetwork": "Chain"})
+__getattr__ = renamed_classes(
+    __name__,
+    {
+        "ChainNetwork": "Chain",
+        "TrialNetwork": "BaseChain",
+        "NetworkTrialMaker": "BaseChainTrialMaker",
+        "NetworkTrialMakerState": "BaseChainTrialMakerState",
+        "count_completed_trials_for_networks": "count_completed_trials_for_chains",
+        "count_completed_trials_for_network": "count_completed_trials_for_chain",
+    },
+)

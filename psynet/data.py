@@ -1264,7 +1264,7 @@ def export_assets(
             "participant_id": asset.participant_id,
             "trial_id": asset.trial_id,
             "node_id": asset.node_id,
-            "chain_id": asset.network_id,
+            "chain_id": asset.chain_id,
             "description": asset.description,
             "storage": _asset_storage_kind(asset),
         }

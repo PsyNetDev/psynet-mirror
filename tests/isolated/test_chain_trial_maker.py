@@ -604,7 +604,7 @@ def test_static_selection_carries_context_to_on_trial_created(monkeypatch):
     participant = DummyParticipant()
     participant.module_state = DummyModuleState()
     chain = SimpleNamespace(id=3, block="default")
-    node = SimpleNamespace(id=2, chain=chain, chain_id=3, block="default")
+    node = SimpleNamespace(id=2, chain=chain, chain_id=3, network_id=3, block="default")
     trial = SimpleNamespace()
     calls = []
 

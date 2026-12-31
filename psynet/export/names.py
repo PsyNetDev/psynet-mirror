@@ -1,8 +1,8 @@
 """The names that exports use for tables and columns.
 
-PsyNet stores a chain in Dallinger's ``network`` table, and refers to it as
-``network_id``. Those names belong to Dallinger, so the database keeps them,
-but exports say ``chain``. Exports made before PsyNet 15 used the names of the
+PsyNet stores a chain in Dallinger's ``network`` table, and nodes and trials
+refer to it as ``network_id``. Those names belong to Dallinger, so the database
+keeps them, but exports say ``chain``. Exports made before PsyNet 15 used the names of the
 database, and so do the database templates that PsyNet deploys.
 
 Code that writes a table CSV gets its names from :func:`exported_table_name`
@@ -50,10 +50,13 @@ _COLUMNS = {
     },
 }
 
-#: Old to new values of the ``type`` column of the ``chain`` table.
+#: Old to new values of the ``type`` column of the ``chain`` table, for PsyNet's classes.
 CHAIN_TYPES = {
     f"psynet.trial.{module}.{old}": f"psynet.trial.{module}.{new}"
     for module, old, new in (
+        ("main", "TrialNetwork", "BaseChain"),
+        ("main", "GenericTrialNetwork", "CuedTrialContainer"),
+        ("static", "StaticNetwork", "StaticChain"),
         ("chain", "ChainNetwork", "Chain"),
         ("graph", "GraphChainNetwork", "GraphChain"),
         ("gibbs", "GibbsNetwork", "GibbsChain"),

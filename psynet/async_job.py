@@ -70,6 +70,7 @@ from .db import (
 )
 from .field import PythonDict, PythonObject
 from .notifier import _send_alert
+from .renames import RenamedAttribute, renamed_arguments
 from .serialize import prepare_function_for_serialization
 from .utils import get_logger
 
@@ -256,6 +257,8 @@ class AsyncJob(SQLBase, SQLMixin):
 
     chain_id = Column(Integer, ForeignKey("network.id"), index=True)
     chain = relationship("BaseChain", back_populates="async_jobs")
+    network = RenamedAttribute("chain")
+    network_id = RenamedAttribute("chain_id")
 
     node_id = Column(Integer, ForeignKey("node.id"), index=True)
     node = relationship("TrialNode", back_populates="async_jobs")
@@ -271,6 +274,7 @@ class AsyncJob(SQLBase, SQLMixin):
 
     errors = relationship("ErrorRecord")
 
+    @renamed_arguments(network="chain")
     def __init__(
         self,
         function,
@@ -995,6 +999,7 @@ class WorkerAsyncJob(AsyncJob):
         spec["queue"] = _queue_name(self.priority, self.cpu_heavy)
         return spec
 
+    @renamed_arguments(network="chain")
     def __init__(
         self,
         function,

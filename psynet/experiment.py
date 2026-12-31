@@ -153,6 +153,7 @@ from .recruiters import (  # noqa: F401
     named_recruiter_class,
 )
 from .redis import redis_vars
+from .renames import bridge_renamed_members
 from .serialize import serialize, unserialize
 from .server_logs import recorded_dozzle_url
 from .static_resources import (
@@ -1064,6 +1065,13 @@ dallinger.experiment.Experiment.experiment_routes.record_once(_keep_json_key_ord
 _PLACEHOLDER_TIMELINE = Timeline(InfoPage("Placeholder timeline", time_estimate=5))
 
 
+_RENAMED_EXPERIMENT_MEMBERS = {
+    "grow_networks": "grow_chains",
+    "grow_network": "grow_chain",
+    "call_async_post_grow_network": "call_async_post_grow",
+}
+
+
 class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     """
     The main experiment class from which to inherit when building experiments.
@@ -1316,6 +1324,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     session:
         The experiment's connection to the database.
     """
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        bridge_renamed_members(cls, _RENAMED_EXPERIMENT_MEMBERS)
 
     # Introduced this as a hotfix for a compatibility problem with macOS 10.13:
     # http://sealiesoftware.com/blog/archive/2017/6/5/Objective-C_and_fork_in_macOS_1013.html
@@ -2790,7 +2802,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         from psynet.timeline import _is_growable_trial_maker
 
         # The poller is the authoritative growth backstop for both across- and
-        # within-chains. Within-chain trial finalization still attempts
+        # within-participant chains. Within-chain trial finalization still attempts
         # immediate growth to reduce participant latency, but correctness does
         # not depend on that callback running. The readiness helpers use
         # ``skip_locked=True`` so maintenance can grow other chains rather
@@ -2993,8 +3005,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     def setup_experiment_config(self):
         if self.experiment_config is None:
             logger.info("Setting up ExperimentConfig.")
-            chain = ExperimentConfig()
-            db.session.add(chain)
+            db.session.add(ExperimentConfig())
             db.session.commit()
 
     @classproperty
@@ -3220,18 +3231,11 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         )
 
     def setup_experiment_variables(self):
-        # Note: the experiment chain must be setup first before we can set these variables.
+        # Note: the ExperimentConfig must be set up first before we can set these variables.
         for key, value in self.variables_initial_values.items():
             self.var.set(key, value)
 
         db.session.commit()
-
-    # def prepare_generic_trial_chain(self):
-    #     chain = CuedTrialContainer(experiment=self)
-    #     source = GenericTrialNode(chain=chain)
-    #     db.session.add(chain)
-    #     db.session.add(source)
-    #     db.session.commit()
 
     def process_timeline(self):
         for elt in self.timeline.all_elts:
@@ -3510,7 +3514,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         cls.check_max_concurrent_participants_support(config)
 
         if not config.get("clock_on"):
-            # We force the clock to be on because it's necessary for the check_chains functionality.
+            # We force the clock to be on because it grows the chains.
             raise RuntimeError(
                 "PsyNet requires the clock process to be enabled; please set clock_on = true in the "
                 + "'[Server]' section of the config.txt."
@@ -6955,6 +6959,9 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         return success_response()
 
     @experiment_route("/chain/<int:chain_id>/grow", methods=["POST"])
+    @experiment_route(
+        "/network/<int:chain_id>/grow", methods=["POST"]
+    )  # until PsyNet 16
     @classmethod
     @login_required
     @with_transaction
@@ -6972,6 +6979,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @experiment_route(
         "/chain/<int:chain_id>/call_async_post_grow",
+        methods=["POST"],
+    )
+    @experiment_route(  # until PsyNet 16
+        "/network/<int:chain_id>/call_async_post_grow_network",
         methods=["POST"],
     )
     @staticmethod
@@ -7904,12 +7915,13 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             if parent_type in parents:
                 parent = parents[parent_type]
                 for grandparent_type in types[(i + 1) :]:
-                    if (
-                        grandparent_type not in parents
-                        and hasattr(parent, grandparent_type)
-                        and getattr(parent, grandparent_type) is not None
-                    ):
-                        parents[grandparent_type] = getattr(parent, grandparent_type)
+                    attribute = grandparent_type
+                    if attribute == "chain" and parent_type in ("trial", "node"):
+                        # Those of cued trials belong to a container, not a chain.
+                        attribute = "network"
+                    grandparent = getattr(parent, attribute, None)
+                    if grandparent_type not in parents and grandparent is not None:
+                        parents[grandparent_type] = grandparent
         return {f"{key}_id": value.id for key, value in parents.items()}
 
     class HandledError(Exception):
@@ -9031,6 +9043,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             ) from None
 
 
+bridge_renamed_members(Experiment, _RENAMED_EXPERIMENT_MEMBERS)
 Experiment.SuccessfulEndLogic = SuccessfulEndLogic
 Experiment.UnsuccessfulEndLogic = UnsuccessfulEndLogic
 Experiment.RejectedConsentLogic = RejectedConsentLogic

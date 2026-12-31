@@ -202,6 +202,7 @@ from psynet.error import ErrorRecord
 from psynet.field import PythonClass, PythonDict, PythonObject
 from psynet.page import UnsuccessfulEndPage, WaitPage
 from psynet.participant import Participant, _lock_and_load_participant
+from psynet.renames import RenamedAttribute
 from psynet.serialize import SerializedCallable, serialize_callable
 from psynet.timeline import (
     TIME_LIMIT_GRACE_SECONDS,
@@ -5461,6 +5462,7 @@ class SyncGroup(SQLBase, SQLMixin):
     # Dissolution is queued because a member's row was busy; nobody has been
     # removed yet, and the barrier poller dissolves the group all at once.
     dissolving = Column(Boolean, default=False)
+    networks = RenamedAttribute("chains")
     # The grouper that formed the group. For a Regrouper, also the split that
     # formed it, shared by that split's other groups, and with ``within``, the
     # group it regrouped within.

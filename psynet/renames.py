@@ -2,10 +2,11 @@
 
 PsyNet 15 renamed the classes, arguments and hooks that said "network" where
 they meant a chain. Experiments and packages written for earlier versions use
-the old names in four ways, each with a helper here:
+the old names in these ways, each with a helper here:
 
 - import a class: :func:`renamed_classes`;
-- pass an argument: :func:`renamed_arguments`;
+- pass an argument: :func:`renamed_arguments`, or define a constructor that
+  takes one: :func:`bridge_renamed_constructor_arguments`;
 - read or set an attribute of an instance: :class:`RenamedAttribute`;
 - override a method, property or class attribute, or call the inherited one
   with ``super()``: :func:`bridge_renamed_members`.
@@ -32,7 +33,7 @@ def _warn(old, new):
 
 
 def renamed_classes(module, renames):
-    """Return a module ``__getattr__`` that finds classes by their old names."""
+    """Return a module ``__getattr__`` that finds classes and functions by their old names."""
 
     def __getattr__(name):
         if name not in renames:
@@ -63,6 +64,40 @@ def renamed_arguments(**renames):
         return wrapper
 
     return decorator
+
+
+def bridge_renamed_constructor_arguments(cls, renames):
+    """Let constructors that name an argument the old way receive the new name.
+
+    PsyNet creates objects of an experiment's classes, and passes arguments by
+    their new names. Call this from ``__init_subclass__``: each class in the
+    hierarchy whose ``__init__`` has a parameter with an old name, mixins
+    included, then accepts the new one too.
+    """
+    for klass in cls.__mro__:
+        init = klass.__dict__.get("__init__")
+        if not inspect.isfunction(init) or klass.__module__.startswith("dallinger."):
+            continue
+        parameters = inspect.signature(init).parameters
+        old_names = {
+            new: old
+            for old, new in renames.items()
+            if old in parameters and new not in parameters
+        }
+        if not old_names or hasattr(init, "_takes_new_names"):
+            continue
+        for new, old in old_names.items():
+            _warn(f"The {old} argument of {klass.__name__}", new)
+        klass.__init__ = _translate_arguments(init, old_names)
+
+
+def _translate_arguments(init, old_names):
+    @functools.wraps(init)
+    def wrapper(*args, **kwargs):
+        return init(*args, **{old_names.get(k, k): v for k, v in kwargs.items()})
+
+    wrapper._takes_new_names = True
+    return wrapper
 
 
 class RenamedAttribute:

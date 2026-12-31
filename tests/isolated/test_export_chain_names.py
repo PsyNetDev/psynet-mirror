@@ -19,9 +19,9 @@ from psynet.export.names import (
 )
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.trial.chain import Chain, ChainNode, ChainTrialMakerState
-from psynet.trial.main import GenericTrialNetwork
+from psynet.trial.main import CuedTrialContainer
 from psynet.trial.mcmcp import MCMCPChain
-from psynet.trial.static import StaticNetwork
+from psynet.trial.static import StaticChain
 
 # What exports called these before PsyNet 15.
 OLD_TABLES = {"chain": "network", "asset_chain": "asset_network"}
@@ -71,7 +71,7 @@ def _insert(table, rows):
 @pytest.fixture
 def export(db_session, tmp_path):
     db.init_db(drop_all=True)  # db_session is shared by the class
-    chains = [Chain, MCMCPChain, StaticNetwork]
+    chains = [Chain, MCMCPChain, StaticChain]
     _insert(
         "network",
         [
@@ -81,7 +81,7 @@ def export(db_session, tmp_path):
                 "trial_maker_id": "maker" if cls in chains else None,
                 "async_post_grow_requested": True,
             }
-            for i, cls in enumerate([*chains, GenericTrialNetwork], start=1)
+            for i, cls in enumerate([*chains, CuedTrialContainer], start=1)
         ],
     )
     node_type = ChainNode.__mapper__.polymorphic_identity
@@ -122,11 +122,11 @@ class TestExport:
         assert set(chains["type"]) == {
             "psynet.trial.chain.Chain",
             "psynet.trial.mcmcp.MCMCPChain",
-            "psynet.trial.static.StaticNetwork",
-            "psynet.trial.main.GenericTrialNetwork",
+            "psynet.trial.static.StaticChain",
+            "psynet.trial.main.CuedTrialContainer",
         }
         container = chains[chains["trial_maker_id"].isna()]
-        assert list(container["type"]) == ["psynet.trial.main.GenericTrialNetwork"]
+        assert list(container["type"]) == ["psynet.trial.main.CuedTrialContainer"]
 
     @pytest.mark.parametrize("era", ["new", "old"])
     @pytest.mark.parametrize("zipped", [True, False])

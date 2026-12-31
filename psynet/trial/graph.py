@@ -204,6 +204,7 @@ class GraphChainNode(ChainNode):
 
     """
 
+    @renamed_arguments(network="chain")
     def __init__(
         self,
         seed,
@@ -581,6 +582,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         ).all()
         return [row[0] for row in rows]
 
+    @renamed_arguments(network="chain")
     def grow_chain(self, chain, experiment, check_readiness=True):
         # We set participant = None because of Dallinger's constraint of not allowing participants
         # to create nodes after they have finished working.
@@ -626,6 +628,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         ]
         return bundle
 
+    @renamed_arguments(network_cls="chain_cls")
     def chain_ready_to_grow_condition(self, chain_cls=None, node_cls=None):
         if chain_cls is None:
             chain_cls = self.chain_class
@@ -668,6 +671,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             ~missing_ready_incoming,
         )
 
+    @renamed_arguments(network="chain")
     def chain_is_ready_to_grow(self, chain):
         if not super().chain_is_ready_to_grow(chain):
             return False
