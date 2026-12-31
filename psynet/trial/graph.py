@@ -297,7 +297,9 @@ def complete(n: int, label: Optional[str] = None) -> dict:
     )
 
 
-def lattice(rows: int, cols: int, label: Optional[str] = None) -> dict:
+def lattice(
+    rows: int, cols: int, label: Optional[str] = None, wrap: bool = False
+) -> dict:
     """
     Return a network structure of a grid, each vertex linked both ways to the vertices beside, above and below it.
 
@@ -310,20 +312,27 @@ def lattice(rows: int, cols: int, label: Optional[str] = None) -> dict:
     label :
         The population's condition label, if any.
 
+    wrap :
+        If ``True``, each edge of the grid joins the opposite edge, so that
+        every vertex has four neighbours. Needs at least three rows and three
+        columns.
+
     Returns
     -------
     dict
         A ``network_structure`` for :class:`GraphChainTrialMaker`. Add
         ``"blocks"`` or ``"participant_groups"`` to it as needed.
     """
+    if wrap and min(rows, cols) < 3:
+        raise ValueError("A lattice that wraps needs at least 3 rows and 3 columns.")
     pairs = []
     for r in range(rows):
         for c in range(cols):
             v = r * cols + c
-            if c + 1 < cols:
-                pairs.append((v, v + 1))
-            if r + 1 < rows:
-                pairs.append((v, v + cols))
+            if wrap or c + 1 < cols:
+                pairs.append((v, r * cols + (c + 1) % cols))
+            if wrap or r + 1 < rows:
+                pairs.append((v, (r + 1) % rows * cols + c))
     return _structure(range(rows * cols), pairs, label)
 
 

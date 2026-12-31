@@ -13,31 +13,44 @@ from psynet.trial.graph import (
     GraphChainNode,
     GraphChainTrial,
     GraphChainTrialMaker,
-    complete,
-    ring,
+    undirected_edges,
 )
 
 # The white keys from middle C to the C above, as MIDI note numbers.
 SCALE = [60, 62, 64, 65, 67, 69, 71, 72]
 NOTE_NAMES = ["C", "D", "E", "F", "G", "A", "B", "C'"]
 MELODY_LENGTH = 5
-VILLAGES = ["A", "B", "C", "D"]
+N_PLACES = 8
 N_GENERATIONS = 3
 
-# Two populations of four villages: on the ring each village hears two
-# others, and in the fully connected population it hears all three.
-RING = ring(4, label="ring")
-FULLY_CONNECTED = complete(4, label="fully connected")
-POPULATIONS = [RING, FULLY_CONNECTED]
+# Two networks in which every place has three neighbours, so that only the
+# shape differs: a ring whose opposite places are linked too, and two clusters
+# of four with two links between them.
+SHAPES = {
+    "even": [(i, (i + 1) % 8) for i in range(8)] + [(i, i + 4) for i in range(4)],
+    "clustered": [
+        *[(0, 2), (0, 3), (1, 2), (1, 3), (2, 3)],
+        *[(4, 6), (4, 7), (5, 6), (5, 7), (6, 7)],
+        *[(0, 4), (1, 5)],
+    ],
+}
+POPULATIONS = [
+    {
+        "vertices": list(range(N_PLACES)),
+        "edges": undirected_edges(pairs),
+        "label": label,
+    }
+    for label, pairs in SHAPES.items()
+]
 
 
 def get_timeline():
     return Timeline(
         InfoPage(
             Markup(
-                "<p>You'll hear short melodies from a few villages, each passed "
-                "down by people like you. Each time, choose your favourite, then "
-                "play it back from memory on a keyboard.</p>"
+                "<p>You'll hear four short melodies, passed on by people like "
+                "you. Choose your favourite, then play it back from memory on a "
+                "keyboard.</p>"
             ),
             time_estimate=5,
         ),
@@ -48,7 +61,7 @@ def get_timeline():
             network_structure=POPULATIONS,
             chain_type="across",
             # One trial each, so that what a participant heard reaches other
-            # villages only through the melody they play.
+            # places only through the melody they play.
             expected_trials_per_participant=1,
             max_trials_per_participant=1,
             chains_per_participant=1,
@@ -57,55 +70,43 @@ def get_timeline():
             check_performance_at_end=False,
             check_performance_every_trial=False,
             recruit_mode="n_trials",
+            # When every place is busy, wait for one to come free.
+            wait_for_networks=True,
             n_generations=N_GENERATIONS,
         ),
         InfoPage("Thank you, you finished the experiment!", time_estimate=0),
     )
 
 
-def random_melody():
-    return [random.choice(SCALE) for _ in range(MELODY_LENGTH)]
-
-
 class MelodyNode(GraphChainNode):
-    """A village's current melody, as MIDI note numbers."""
+    """A place's current melody, as MIDI note numbers."""
 
     @staticmethod
     def generate_class_seed(vertex=None):
-        return random_melody()
+        # The same melody at the same place in both networks, as in the study.
+        return random.Random(vertex).choices(SCALE, k=MELODY_LENGTH)
 
     def summarize_trials(self, trials: list, experiment, participant):
         return trials[0].answer["melody"]
 
 
 class MelodyTrial(GraphChainTrial):
-    """Choose a favourite among the village's melody and its neighbours', then play it from memory."""
+    """Choose a favourite among the place's melody and its neighbours', then play it from memory."""
 
     accumulate_answers = True
     time_estimate = 40
 
     def show_trial(self, experiment, participant):
-        own = VILLAGES[self.node.vertex_id]
         melodies = self.contents
         sources = [
-            {
-                "vertex": vertex,
-                "label": (
-                    f"Your village, {own}"
-                    if vertex == self.node.vertex_id
-                    else f"Village {VILLAGES[vertex]}"
-                ),
-            }
-            for vertex in melodies
+            {"vertex": vertex, "label": f"Melody {i}"}
+            for i, vertex in enumerate(melodies, start=1)
         ]
         return [
             ModularPage(
                 "choose",
-                Markup(
-                    f"<p>You live in village <strong>{own}</strong>. Listen to "
-                    "these melodies and choose your favourite. Next, you'll play "
-                    "it back from memory, so listen carefully.</p>"
-                ),
+                "Listen to these melodies and choose your favourite. Next, you'll "
+                "play it back from memory, so listen carefully.",
                 MelodyChoice(sources, melodies),
                 time_estimate=20,
                 bot_response=lambda: random.choice(list(melodies)),
@@ -192,17 +193,17 @@ class MelodyKeyboard(Control):
 
 
 class Exp(psynet.experiment.Experiment):
-    label = "Melodies spreading between villages"
+    label = "Melodies in networks of different shapes"
 
     timeline = get_timeline()
 
-    test_n_bots = len(POPULATIONS) * len(VILLAGES) * N_GENERATIONS
+    test_n_bots = len(POPULATIONS) * N_PLACES * N_GENERATIONS
 
     def test_check_bots(self, bots: List[Bot]):
         super().test_check_bots(bots)
         trial_maker = self.timeline.get_trial_maker("melodies")
         populations = {p.number: p.label for p in trial_maker.populations}
-        assert sorted(populations.values()) == ["fully connected", "ring"]
+        assert sorted(populations.values()) == sorted(SHAPES)
 
         nodes = MelodyNode.query.filter_by(trial_maker_id="melodies").all()
         trials = Counter(t.node_id for t in MelodyTrial.query.filter_by(failed=False))
@@ -211,7 +212,7 @@ class Exp(psynet.experiment.Experiment):
         )
         assert set(participants.values()) == {1}
         for trial in MelodyTrial.query.filter_by(failed=False):
-            # Each player chose their own village's melody or a neighbour's.
+            # Each player chose their own place's melody or a neighbour's.
             assert trial.answer["choose"] in [
                 trial.node.vertex_id,
                 *trial.node.incoming_vertex_ids,
@@ -219,9 +220,8 @@ class Exp(psynet.experiment.Experiment):
         for node in nodes:
             if node.generation < N_GENERATIONS:
                 assert trials[node.id] == 1
-            # Ring villages hear two others; fully connected ones hear three.
-            expected = 2 if populations[node.population] == "ring" else 3
-            assert len(node.incoming_contents) == expected
+            # Every place hears three others, whatever the network's shape.
+            assert len(node.incoming_contents) == 3
             if node.generation > 0:
                 (trial,) = node.parent.viable_trials
                 assert node.own_content == trial.answer["melody"]

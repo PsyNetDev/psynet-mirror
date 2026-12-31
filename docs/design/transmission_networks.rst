@@ -169,8 +169,8 @@ many chains but only one observation of the population as a whole.
 
 Populations can have different networks, which is how you compare conditions:
 for example, ten populations with a centralized network and ten with a
-decentralized one (Becker et al., 2017), or lattices and fully connected
-networks in the melody study below. Each population has its own chains
+decentralized one (Becker et al., 2017), or an even and a clustered
+network in the melody study below. Each population has its own chains
 and its own changes to the network. With different people at each step,
 participants can be kept to one population or allowed to visit several; with
 the same people throughout, each group is one population.
@@ -357,7 +357,7 @@ These studies show how the choices on this page combine. They differ in who
 answers the nodes and whether the network changes.
 
 **Stories passed through a network.** What happens to a story as people
-retell it? Every place on a grid starts with the same story. A participant
+retell it? Each place on a grid starts with a version of the same story. A participant
 reads the last stories from one place and its neighbours, chooses one, and
 writes their own version, which becomes that place's next story. Each
 person takes part once. Shiiku et al. (2026) ran this with PsyNet, and
@@ -366,20 +366,20 @@ the most creative stories, but these soon became alike; the people's stayed
 closer to the original and grew more diverse; the mixed networks combined
 both strengths.
 
-**Melodies spreading between villages.** Does the shape of a network decide
-whether a musical culture stays diverse or settles on a few tunes? Each chain
-is a village's singing tradition, and each node a melody. A participant hears
-the last melody of their own village and of the villages linked to it,
-chooses the one they like best, and sings or plays it back from memory; what
-they produce becomes their village's next melody. Choosing lets the
-melodies people prefer spread, as well as the ones they remember well.
-Different people sing at each step, so ordinary online
-recruitment can fill many populations: some on a lattice, where each village
-hears only its neighbours, and some fully connected, where every village
-hears every other. Each participant sings once, so what they heard reaches
-other villages only through the melody they sing. How quickly melodies become
-alike within and between villages, in each kind of population, answers the
-question. Marjieh et al. (2025) ran a study of this kind with PsyNet: 1,931
+**Melodies in networks of different shapes.** Does the shape of a network
+decide whether a musical culture stays diverse or settles on a few tunes?
+Each chain is a place in the network, and each node a melody. A participant
+hears the last melody of one place and of the places linked to it, chooses the
+one they like best, and sings or plays it back from memory; what they produce
+becomes that place's next melody. Choosing lets the melodies people prefer
+spread, as well as the ones they remember well. Different people sing at each
+step, so ordinary online recruitment can fill many populations: some whose
+links are spread evenly, and some split into clusters with few links between
+them. Every place has the same number of neighbours in both, so that people
+hear equally many melodies and only the shape differs. Each participant sings
+once, so what they heard reaches other places only through the melody they
+sing. How quickly melodies become alike, within and between clusters, answers
+the question. Marjieh et al. (2025) ran a study of this kind with PsyNet: 1,931
 people chose and sang back melodies from their neighbours. The melodies became
 more complex and more pleasant than in single chains, and differed between
 network shapes, but less so once biases in choosing or in reproducing the
@@ -393,7 +393,9 @@ together, each member holding one chain, and each node is a member's choice
 in one round: whether or not to pay to benefit everyone they are linked to.
 Every member sees what their neighbours chose in the last round. After
 each round, members may cut a link or ask for a new one, which forms when
-both people ask for it, and the next round's network follows. Because each change depends on the last round's
+both people ask for it, and the next round's network follows. Members aren't
+told when the last round is, as knowing it would give them a reason to stop
+cooperating. Because each change depends on the last round's
 choices, this is an adaptive network. Rand et al. (2011) found that
 cooperation lasted only when links could change often, which comparing
 populations with fixed and changing links tests again.

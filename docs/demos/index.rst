@@ -306,15 +306,15 @@ Chains
     ``GraphChainTrialMaker`` demo. :ref:`graph_chains`.
 
 `experiments/network_melodies <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/network_melodies>`__
-    Melodies spreading between four villages, on a ring and fully
-    connected. Participants hear their own village's melody and its
-    neighbours', choose a favourite and play it back from memory on a
-    keyboard. Each participant plays once, and what they play becomes their
-    village's next melody. :doc:`/design/transmission_networks`.
+    Melodies passed on in two networks of different shapes, after Marjieh et
+    al. (2025). Participants hear the last melodies from their place and its
+    neighbours, choose a favourite and play it back from memory on a
+    keyboard. Every place has three neighbours in both networks, so only the
+    shape differs. :doc:`/design/transmission_networks`.
 
 `experiments/network_cooperation <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/network_cooperation>`__
-    Cooperation in groups of four with the same people throughout. Each
-    round, members choose whether to pay to benefit their neighbours, and in
+    Cooperation in groups of four with the same people throughout, after
+    Rand et al. (2011). Each round, members choose whether to pay to benefit their neighbours, and in
     half the groups they can also cut links and ask for new ones, which
     ``plan_generation`` applies to the next round's network.
     :doc:`/design/transmission_networks`.

@@ -3165,6 +3165,11 @@ def test_network_shapes():
         (1, 4),
         (2, 5),
     }
+    torus = undirected_pairs(lattice(3, 4, wrap=True)["edges"])
+    assert {(0, 3), (0, 8), (0, 1), (0, 4)} == {pair for pair in torus if 0 in pair}
+    assert len(torus) == 24 and all(sum(v in p for p in torus) == 4 for v in range(12))
+    with pytest.raises(ValueError, match="at least 3 rows"):
+        lattice(2, 3, wrap=True)
 
 
 def test_graph_outputs_need_a_finished_generation():
