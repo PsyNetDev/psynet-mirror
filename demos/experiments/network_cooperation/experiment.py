@@ -179,7 +179,7 @@ class ChoiceTrial(GraphChainTrial):
                     ).format(picture),
                     CheckboxControl(
                         list(actions),
-                        [link_label(players[v], text) for v, text in actions.values()],
+                        [player_row(players[v], text) for v, text in actions.values()],
                     ),
                     css=[LINKS_STYLE],
                     time_estimate=15,
@@ -209,10 +209,12 @@ def choice_label(text, cost, benefit):
 LINKS_STYLE = ".psynet-option input { order: 1 } .vspace { display: none }"
 
 
-def link_label(player, text):
+def player_row(player, text):
+    """Put the text under the name, so that rows match on phones even with long names."""
     return Markup(
-        '<span class="d-flex align-items-center justify-content-between">{} {}</span>'
-    ).format(identity(player), text)
+        '<span class="d-flex align-items-center gap-2 lh-sm"><span class="small">{}</span>'
+        "<span><strong>{}</strong><br>{}</span></span>"
+    ).format(player.sticker_html, player.name, text)
 
 
 def network_picture(me, players, links):
@@ -245,13 +247,6 @@ def network_picture(me, players, links):
 YOU = Markup('<strong class="d-block bg-white border rounded px-1">You</strong>')
 
 
-def identity(player):
-    """Keep the animal sticker and name together on small screens."""
-    return Markup(
-        '<span class="d-inline-block"><span class="small">{}</span> <strong>{}</strong></span>'
-    ).format(player.sticker_html, player.name)
-
-
 def neighbour_list(neighbours, players):
     if not neighbours:
         return Markup("<p>You have no neighbours this round.</p>")
@@ -266,9 +261,9 @@ def neighbour_list(neighbours, players):
         else:
             status = "didn't cooperate"
         rows.append(
-            Markup(
-                '<li class="d-flex align-items-center justify-content-between">{} {}</li>'
-            ).format(identity(players[vertex]), status)
+            Markup('<li class="mb-2">{}</li>').format(
+                player_row(players[vertex], status)
+            )
         )
     return Markup(
         '<p class="mb-1">Your neighbours{}:</p><ul class="list-unstyled">{}</ul>'
