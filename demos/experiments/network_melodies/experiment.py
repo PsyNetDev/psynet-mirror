@@ -16,9 +16,10 @@ from psynet.trial.graph import (
     undirected_edges,
 )
 
-# The white keys from middle C to the C above, as MIDI note numbers.
-SCALE = [60, 62, 64, 65, 67, 69, 71, 72]
-NOTE_NAMES = ["C", "D", "E", "F", "G", "A", "B", "C'"]
+# The pads' pitches from low to high, as MIDI note numbers, which can be
+# fractions. These divide an octave into seven equal steps, which don't form a
+# Western scale. Change the list to use other pitches.
+PITCHES = [60 + 12 * step / 7 for step in range(8)]
 MELODY_LENGTH = 5
 N_PLACES = 8
 N_GENERATIONS = 3
@@ -50,7 +51,7 @@ def get_timeline():
             Markup(
                 "<p>You'll hear four short melodies, passed on by people like "
                 "you. Choose your favourite, then play it back from memory on a "
-                "keyboard.</p>"
+                "row of pads.</p>"
             ),
             time_estimate=5,
         ),
@@ -74,17 +75,16 @@ def get_timeline():
             wait_for_networks=True,
             n_generations=N_GENERATIONS,
         ),
-        InfoPage("Thank you, you finished the experiment!", time_estimate=0),
     )
 
 
 class MelodyNode(GraphChainNode):
-    """A place's current melody, as MIDI note numbers."""
+    """A place's current melody, as pad numbers, with 0 for the lowest pad."""
 
     @staticmethod
     def generate_class_seed(vertex=None):
         # The same melody at the same place in both networks, as in the study.
-        return random.Random(vertex).choices(SCALE, k=MELODY_LENGTH)
+        return random.Random(vertex).choices(range(len(PITCHES)), k=MELODY_LENGTH)
 
     def summarize_trials(self, trials: list, experiment, participant):
         return trials[0].answer["melody"]
@@ -110,7 +110,7 @@ class MelodyTrial(GraphChainTrial):
             ModularPage(
                 "melody",
                 f"Play your favourite melody from memory: {MELODY_LENGTH} notes.",
-                MelodyKeyboard(),
+                MelodyPads(),
                 time_estimate=20,
                 bot_response=lambda participant: remembered_melody(
                     melodies[participant.answer["choose"]]
@@ -124,8 +124,7 @@ def remembered_melody(melody):
     remembered = []
     for note in melody:
         if random.random() < 0.15:
-            step = SCALE.index(note) + random.choice([-1, 1])
-            note = SCALE[min(max(step, 0), len(SCALE) - 1)]
+            note = min(max(note + random.choice([-1, 1]), 0), len(PITCHES) - 1)
         remembered.append(note)
     return remembered
 
@@ -133,13 +132,13 @@ def remembered_melody(melody):
 class MelodyControl(Control):
     """What the two response pages share."""
 
-    external_template = "melody-keyboard.html"
+    external_template = "melody-pads.html"
 
     def get_js_page_modules(self):
-        return ["/static/melody-keyboard.js"]
+        return ["/static/melody-pads.js"]
 
     def get_css_links(self):
-        return ["/static/melody-keyboard.css"]
+        return ["/static/melody-pads.css"]
 
 
 class MelodyChoice(MelodyControl):
@@ -151,9 +150,9 @@ class MelodyChoice(MelodyControl):
         super().__init__()
         self.melodies = melodies
         self.config = {
-            "sources": [
-                {"vertex": vertex, "label": f"Melody {i}", "melody": melody}
-                for i, (vertex, melody) in enumerate(melodies.items(), start=1)
+            "melodies": [
+                {"vertex": vertex, "pitches": [PITCHES[pad] for pad in melody]}
+                for vertex, melody in melodies.items()
             ]
         }
 
@@ -163,25 +162,21 @@ class MelodyChoice(MelodyControl):
         return None
 
 
-class MelodyKeyboard(MelodyControl):
-    """Enter a melody on an on-screen keyboard."""
+class MelodyPads(MelodyControl):
+    """Enter a melody on a row of plain pads, from low to high."""
 
-    macro = "melody_keyboard"
+    macro = "melody_pads"
 
     def __init__(self):
         super().__init__()
-        self.config = {
-            "scale": SCALE,
-            "noteNames": NOTE_NAMES,
-            "length": MELODY_LENGTH,
-        }
+        self.config = {"pitches": PITCHES, "length": MELODY_LENGTH}
 
     def validate(self, response, **kwargs):
         melody = response.answer
         if (
             not isinstance(melody, list)
             or len(melody) != MELODY_LENGTH
-            or any(note not in SCALE for note in melody)
+            or any(note not in range(len(PITCHES)) for note in melody)
         ):
             return FailedValidation(f"Please play exactly {MELODY_LENGTH} notes.")
         return None

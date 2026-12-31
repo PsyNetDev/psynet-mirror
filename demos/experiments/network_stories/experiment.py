@@ -23,24 +23,41 @@ N_GENERATIONS = 3
 MIN_WORDS, MAX_WORDS = 15, 80
 
 # Each place starts with its own version of one story.
-OPENING = (
+FIRST_STORIES = [
     "Mina opened the old piano to find out why one key made no sound. Behind it "
-    "lay a folded map of her own street, with a red cross on the house next door. "
-)
-ENDINGS = [
+    "lay a folded map of her street, with a red cross on the house next door. "
     "Nobody had lived there for years, but tonight the lights were on.",
-    "She rang the bell, and a stranger handed her the missing key.",
-    "On the back, in her own handwriting, it said: not yet.",
-    "The next morning, the cross had moved to her house.",
-    "She started digging that night, and so did her neighbour.",
-    "Through the wall, someone began to play the missing note.",
-    "The map was dated tomorrow.",
-    "Her neighbour had found the same map, with a cross on hers.",
-    "The cat went ahead, as if it knew the way.",
+    "One key of the piano had never worked. When Mina finally lifted the lid, she "
+    "found a map under the strings, and a red cross marked the empty house next "
+    "door. That evening, someone was at its window.",
+    "On the night of the storm, a piano key fell silent. Mina reached inside and "
+    "pulled out a map of her own street. The house next door, empty for years, was "
+    "marked with a cross, and its door stood open.",
+    "The piano tuner left in a hurry, saying only that something was stuck inside. "
+    "Mina looked, and found a map with a red cross on the house next door. She had "
+    "always been told that nobody lived there.",
+    "Her grandmother had warned Mina never to open the piano. But one key was "
+    "silent, so she did. A folded map fell out, with a cross on the empty house "
+    "next door. Its lights came on as she read.",
+    "Hidden behind a silent piano key, a map had waited for sixty years. Mina "
+    "unfolded it on the floor. The red cross was on the house next door, where "
+    "nobody lived, and where somebody had just lit a candle.",
+    "It began with a missing note. Mina took the piano apart to look for it and "
+    "found a map of her street instead. A red cross marked the empty house next "
+    "door, and through the wall she heard the note.",
+    "Every evening Mina played the same tune, and every evening one key stayed "
+    "silent. Behind it she found a map, with a cross on the empty house next door. "
+    "That night, somebody there played the tune back.",
+    "Why would anyone hide a map in a piano? Mina found it behind a key that made "
+    "no sound. A red cross marked the house next door. It had been empty for "
+    "years, but there were fresh footprints on the path.",
 ]
 STORY_STYLE = (
-    "width: 100%; max-width: 40rem; text-align: left; color: #222; background: white"
+    "width: 100%; max-width: 40rem; text-align: left; font-weight: normal; "
+    "color: #222; background: white"
 )
+# Close up the space around the text box.
+LESS_SPACE = "#text-input-container { padding: 0 0 8px } .vspace { display: none }"
 
 
 # A turn is choosing one of the stories and writing the next one. The task's
@@ -56,7 +73,7 @@ WRITE = (
 class StoryNode(GraphChainNode):
     @staticmethod
     def generate_class_seed(vertex=None):
-        return OPENING + ENDINGS[vertex]
+        return FIRST_STORIES[vertex]
 
     def summarize_trials(self, trials, experiment, participant):
         (trial,) = trials
@@ -102,6 +119,9 @@ class StoryTrial(GraphChainTrial):
                 "<p>{}</p>"
             ).format(story, WRITE),
             TextControl(one_line=False, width="100%", height="12rem"),
+            css=[LESS_SPACE],
+            js_page_modules=["/static/word-count.js"],
+            page_config={"minWords": MIN_WORDS, "maxWords": MAX_WORDS},
             time_estimate=120,
             validate=check_length,
             bot_response=lambda: bot_story(story),
@@ -173,7 +193,6 @@ class Exp(psynet.experiment.Experiment):
             check_performance_at_end=False,
             check_performance_every_trial=False,
         ),
-        InfoPage("Thank you for taking part!", time_estimate=0),
     )
 
     test_n_bots = len(NETWORK["vertices"]) * N_GENERATIONS
@@ -189,7 +208,7 @@ class Exp(psynet.experiment.Experiment):
         nodes = {(n.vertex_id, n.generation): n for n in StoryNode.query.all()}
         for (vertex, generation), node in nodes.items():
             if generation == 0:
-                assert node.own_content == OPENING + ENDINGS[vertex]
+                assert node.own_content == FIRST_STORIES[vertex]
                 assert len(node.contents) == 5
             else:
                 # People read the last stories from their place and its neighbours.

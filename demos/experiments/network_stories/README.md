@@ -41,7 +41,7 @@ person takes part once, so stories spread only along the links.
 | Participants | 27 | 625 |
 
 Change `lattice(3, 3, wrap=True)` and `N_GENERATIONS`, give every place a first
-story in `ENDINGS`, and add your own consent form. The
+story in `FIRST_STORIES`, and add your own consent form. The
 published paper is larger, with 1,473 people and 8,590 AI agents across all its
 parts. Someone who arrives when every place is busy waits up to a minute for
 one, then finishes without writing.

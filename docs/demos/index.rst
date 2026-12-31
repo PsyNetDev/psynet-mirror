@@ -309,7 +309,7 @@ Chains
     Melodies passed on in two networks of different shapes, after Marjieh et
     al. (2025). Participants hear the last melodies from their place and its
     neighbours, choose a favourite and play it back from memory on a
-    keyboard. Every place has three neighbours in both networks, so only the
+    row of pads. Every place has three neighbours in both networks, so only the
     shape differs. :doc:`/design/transmission_networks`.
 
 `experiments/network_cooperation <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/network_cooperation>`__

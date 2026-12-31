@@ -1,9 +1,11 @@
+import math
 from typing import List
 
 from markupsafe import Markup
 
 import psynet.experiment
 from psynet.bot import Bot
+from psynet.end import SuccessfulEndLogic
 from psynet.modular_page import CheckboxControl, ModularPage, PushButtonControl
 from psynet.page import InfoPage
 from psynet.sync import SimpleGrouper
@@ -67,7 +69,7 @@ def get_timeline():
             sync_group_late_after=120,
             sync_group_late_action="leave_group",
         ),
-        InfoPage("Thank you, you finished the experiment!", time_estimate=0),
+        successful_end=EndWithScore(),
     )
 
 
@@ -79,6 +81,23 @@ def network_for_group(group, population_number):
         len(group.participants),
         label=CONDITIONS[population_number % len(CONDITIONS)],
     )
+
+
+def total_points(participant):
+    """Add up the points from the rounds scored so far."""
+    trials = ChoiceTrial.query.filter_by(participant_id=participant.id, failed=False)
+    return sum(trial.node.score or 0 for trial in trials)
+
+
+class EndWithScore(SuccessfulEndLogic):
+    """PsyNet's last page, with its Finish button, showing the final score."""
+
+    def debrief_participant(self, experiment, participant):
+        content = Markup(
+            "<h3>The game is over</h3><p>You earned <strong>{} points</strong>. "
+            "Thank you for taking part.</p>"
+        ).format(total_points(participant))
+        return self.debrief_page(content, experiment, participant)
 
 
 def to_action(answer):
@@ -120,21 +139,27 @@ class ChoiceTrial(GraphChainTrial):
         neighbours = {
             v: action for v, action in self.incoming_contents.items() if v in players
         }
+        edges = self.trial_maker.get_network_structure(
+            self.node.generation, self.node.population
+        )["edges"]
+        picture = network_picture(me, players, undirected_pairs(edges))
         pages = [
             ModularPage(
                 "choice",
-                Markup(
-                    f"<h3>Round {self.node.generation + 1}</h3>"
-                    "<p>You are {}.</p>{}{}"
-                    f"<p>Cooperating costs you <strong>{COST * len(neighbours)} points</strong> "
-                    f"in total and gives each neighbour {BENEFIT} points.</p>"
-                ).format(
-                    identity(players[me]),
-                    self.last_round_summary(),
+                Markup("<h3>Round {}</h3>{}{}{}").format(
+                    self.node.generation + 1,
+                    picture,
+                    self.last_round_summary(participant),
                     neighbour_list(neighbours, players),
                 ),
                 PushButtonControl(
-                    ["cooperate", "keep"], ["Cooperate", "Don't cooperate"]
+                    ["cooperate", "keep"],
+                    [
+                        choice_label("Cooperate", COST * len(neighbours), BENEFIT),
+                        choice_label("Don't cooperate", 0, 0),
+                    ],
+                    arrange_vertically=False,
+                    style="flex: 1; min-width: 9rem; max-width: 14rem",
                 ),
                 time_estimate=15,
                 bot_response=lambda: bot_choice(me, neighbours),
@@ -143,36 +168,81 @@ class ChoiceTrial(GraphChainTrial):
         if self.node.population_label == "changing":
             # Shown in the last round too, so that it doesn't give the ending away.
             others = [v for v in players if v != me and v not in neighbours]
-            choices = [f"cut_{v}" for v in neighbours] + [f"link_{v}" for v in others]
-            labels = [
-                Markup("Cut my link with {}").format(identity(players[v]))
-                for v in neighbours
-            ] + [
-                Markup("Ask to link with {}").format(identity(players[v]))
-                for v in others
-            ]
+            actions = {f"cut_{v}": (v, "Cut link") for v in neighbours}
+            actions |= {f"link_{v}": (v, "Ask to link") for v in others}
             pages.append(
                 ModularPage(
                     "links",
-                    "You can now cut your link with any neighbour, and ask to link "
-                    "with anyone else. A new link forms when both of you ask for it. "
-                    "Changes apply from the next round, if there is one. Tick any you "
-                    "want, or none.",
-                    CheckboxControl(choices, labels),
+                    Markup(
+                        "<h3>Your links</h3>{}<p>A new link needs both people to ask. "
+                        "Changes apply from the next round, if there is one.</p>"
+                    ).format(picture),
+                    CheckboxControl(
+                        list(actions),
+                        [link_label(players[v], text) for v, text in actions.values()],
+                    ),
+                    css=[LINKS_STYLE],
                     time_estimate=15,
                     bot_response=lambda: bot_links(me, neighbours, others),
                 )
             )
         return pages
 
-    def last_round_summary(self):
-        """Say what the participant chose last round and how many points it earned."""
+    def last_round_summary(self, participant):
+        """Say what the participant chose last round, what it earned, and their total."""
         if self.node.generation == 0:
             return ""
         verb = "cooperated" if self.own_content["cooperate"] else "didn't cooperate"
         return Markup(
-            "<p>Last round you {} and earned <strong>{} points</strong>.</p>"
-        ).format(verb, self.node.parent.score)
+            "<p>Last round you {} and earned {} points. "
+            "<strong>Your total: {} points</strong></p>"
+        ).format(verb, self.node.parent.score, total_points(participant))
+
+
+def choice_label(text, cost, benefit):
+    return Markup("<strong>{}</strong><br>You pay {}<br>Each neighbour gets {}").format(
+        text, cost, benefit
+    )
+
+
+# Put the tick box at the end of each row, beside what it does.
+LINKS_STYLE = ".psynet-option input { order: 1 } .vspace { display: none }"
+
+
+def link_label(player, text):
+    return Markup(
+        '<span class="d-flex align-items-center justify-content-between">{} {}</span>'
+    ).format(identity(player), text)
+
+
+def network_picture(me, players, links):
+    """Draw the players in a circle, with ``me`` at the bottom, and a line for each link."""
+    order = sorted(players, key=lambda v: (v < me, v))
+    angles = {v: 2 * math.pi * i / len(order) for i, v in enumerate(order)}
+    x = {v: 50 - 38 * math.sin(angle) for v, angle in angles.items()}
+    y = {v: 50 + 38 * math.cos(angle) for v, angle in angles.items()}
+    links = [(a, b) for a, b in sorted(links) if a in players and b in players]
+    lines = Markup("").join(
+        Markup('<line x1="{}" y1="{}" x2="{}" y2="{}"/>').format(x[a], y[a], x[b], y[b])
+        for a, b in links
+    )
+    stickers = Markup("").join(
+        Markup(
+            '<span class="position-absolute translate-middle text-center small" '
+            'style="left: {}%; top: {}%; line-height: 1">{}{}</span>'
+        ).format(x[v], y[v], players[v].sticker_html, "" if v != me else YOU)
+        for v in order
+    )
+    names = {v: "you" if v == me else players[v].name for v in players}
+    description = ", ".join(f"{names[a]} and {names[b]}" for a, b in links) or "none"
+    return Markup(
+        '<div role="img" aria-label="Links: {}" class="position-relative mx-auto mb-3" '
+        'style="width: 11rem; height: 11rem"><svg viewBox="0 0 100 100" stroke="#555" '
+        'stroke-width="2">{}</svg>{}</div>'
+    ).format(description, lines, stickers)
+
+
+YOU = Markup('<strong class="d-block bg-white border rounded px-1">You</strong>')
 
 
 def identity(player):
@@ -185,22 +255,24 @@ def identity(player):
 def neighbour_list(neighbours, players):
     if not neighbours:
         return Markup("<p>You have no neighbours this round.</p>")
+    first_round = any(a["cooperate"] is None for a in neighbours.values())
+    when = "" if first_round else " last round"
     rows = []
     for vertex, action in neighbours.items():
         if action["cooperate"] is None:
             status = "hasn't played yet"
         elif action["cooperate"]:
-            status = "cooperated last round"
+            status = "cooperated"
         else:
-            status = "didn't cooperate last round"
+            status = "didn't cooperate"
         rows.append(
-            Markup('<li class="py-1">{} {}</li>').format(
-                identity(players[vertex]), status
-            )
+            Markup(
+                '<li class="d-flex align-items-center justify-content-between">{} {}</li>'
+            ).format(identity(players[vertex]), status)
         )
     return Markup(
-        '<p class="mb-1">Your neighbours:</p><ul class="list-unstyled">{}</ul>'
-    ).format(Markup("").join(rows))
+        '<p class="mb-1">Your neighbours{}:</p><ul class="list-unstyled">{}</ul>'
+    ).format(when, Markup("").join(rows))
 
 
 def bot_choice(me, neighbours):
