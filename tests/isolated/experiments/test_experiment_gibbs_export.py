@@ -118,17 +118,17 @@ class TestExpWithExport:
         # Physical COPY exports use SQLAlchemy polymorphic identity strings.
         assert (participants["type"] == "psynet.bot.Bot").all()
 
-    def test_networks_and_trials_files(self, database_dir):
-        networks = load_export_table(database_dir, "network")
+    def test_chains_and_trials_files(self, database_dir):
+        chains = load_export_table(database_dir, "chain")
         trials = load_export_table(database_dir, "trial")
         nodes = load_export_table(database_dir, "node")
 
-        assert networks.shape[0] == 8
-        assert not networks.failed.any()
+        assert chains.shape[0] == 8
+        assert not chains.failed.any()
 
-        network_node_counts = Counter(nodes.network_id)
-        for network_id in networks.id:
-            assert network_node_counts[network_id] > 0
+        chain_node_counts = Counter(nodes.chain_id)
+        for chain_id in chains.id:
+            assert chain_node_counts[chain_id] > 0
 
         assert trials.shape[0] > 0
 
@@ -205,8 +205,10 @@ class TestExpWithExport:
         manifest = json.loads(
             Path(database_dir).parent.joinpath("manifest.json").read_text()
         )
+        exported_names = {"network": "chain", "asset_network": "asset_chain"}
         db_tables = sorted(
-            set(dallinger.db.Base.metadata.tables.keys()) - _UNEXPORTED_TABLES
+            exported_names.get(table, table)
+            for table in set(dallinger.db.Base.metadata.tables) - _UNEXPORTED_TABLES
         )
         assert sorted(manifest["table_row_counts"]) == db_tables
         for table, count in manifest["table_row_counts"].items():
