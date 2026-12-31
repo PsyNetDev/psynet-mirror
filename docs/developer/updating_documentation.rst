@@ -66,7 +66,7 @@ Treat Sphinx warnings as errors with:
 
 To read a merge request's rendered documentation, click **View app** on its
 page once the ``docs_preview`` job has passed. No sign-in is needed. The
-button moves to the latest version each time the ``docs`` job passes, and a
+button moves to the latest version each time ``docs_preview`` passes, and a
 preview lasts about two weeks. If a merge request targets another feature
 branch, first start its ``docs`` job by hand. If there is no button, for
 example on a merge request from a fork, open the pipeline's ``docs_preview``

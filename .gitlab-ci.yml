@@ -123,7 +123,8 @@ check_already_tested:
 # `playwright_e2e_nightly`. Other schedules run the usual jobs.
 .default_rules: &default_rules
   rules:
-    - if: $NIGHTLY_BENCHMARKS == "1" || $WEEKLY_LINKCHECK == "1" || $NIGHTLY_E2E == "1"
+    - &skip_special_schedules
+      if: $NIGHTLY_BENCHMARKS == "1" || $WEEKLY_LINKCHECK == "1" || $NIGHTLY_E2E == "1"
       when: never
     - if: $CI_MERGE_REQUEST_ID
       when: always
@@ -683,9 +684,10 @@ docs:
     - *stacked_mr_manual
     - !reference [.default_rules, rules]
   script:
-    - echo "DOCS_JOB_ID=$CI_JOB_ID" > docs_job.env
     - psynet dev docs make --strict
     - psynet dev docs linkcheck --no-clean
+    # Last, so that `docs_preview` only gets the ID of a job that passed.
+    - echo "DOCS_JOB_ID=$CI_JOB_ID" > docs_job.env
   after_script:
     # When this job passes, only `docs_preview` needs the HTML, so keep it
     # only in merge request pipelines outside merge trains.
@@ -717,9 +719,10 @@ docs_preview:
     GIT_STRATEGY: none
   before_script: []
   script:
-    - test -f docs/_build/html/index.html
+    # On stacked MRs `docs` may fail without stopping this job.
+    - test -n "$DOCS_JOB_ID"
     # Artifact addresses use the project path without its top-level group.
-    - DOCS_PREVIEW_URL="https://$CI_PROJECT_ROOT_NAMESPACE.$CI_PAGES_DOMAIN/-/${CI_PROJECT_PATH#*/}/-/jobs/$DOCS_JOB_ID/artifacts/docs/_build/html/index.html"
+    - DOCS_PREVIEW_URL="https://$CI_PROJECT_ROOT_NAMESPACE.gitlab.io/-/${CI_PROJECT_PATH#*/}/-/jobs/$DOCS_JOB_ID/artifacts/docs/_build/html/index.html"
     - echo "DOCS_PREVIEW_URL=$DOCS_PREVIEW_URL" > docs_preview.env
     - echo "Rendered docs at $DOCS_PREVIEW_URL"
   environment:
@@ -733,6 +736,7 @@ docs_preview:
   allow_failure: true
   rules:
     - *skip_nightly_mr
+    - *skip_special_schedules
     - if: $CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
