@@ -932,7 +932,8 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
     def dashboard_summary(self) -> str:
         """Return a short description of this node's content for the graph chain dashboard.
 
-        This runs for every node at each refresh, so don't query the database
+        This runs for the last node of every chain at each refresh, and once for
+        earlier ones, whose descriptions are kept. Don't query the database
         here: it would be slow, and a failed query would break the page.
         """
         return repr(self.own_content)

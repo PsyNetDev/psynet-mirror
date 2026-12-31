@@ -17,9 +17,11 @@ shares its conditions with network growth; don't reimplement them here.
 """
 
 from dallinger.models import timenow
-from sqlalchemy import select
+from sqlalchemy import inspect, select
+from sqlalchemy.orm import defer, undefer
 
 from psynet.data import db
+from psynet.field import PythonObject
 from psynet.sync import SyncGroup
 from psynet.trial.chain import (
     _answer_count,
@@ -32,6 +34,9 @@ from psynet.trial.main import Trial
 from psynet.utils import get_logger
 
 SUMMARY_LENGTH = 80
+# Node contents and answers can be large, and the page shows only the start of
+# each. So load them this many at a time, and keep the text of settled ones.
+CONTENT_BATCH = 50
 logger = get_logger()
 
 
@@ -233,8 +238,12 @@ def _node_states(trial_maker, populations, ended, planned):
     ).all()
     if not rows:
         return {}
-    nodes = _by_id(node_cls, [row[0] for row in rows])
     networks = _by_id(network_cls, {row[1] for row in rows})
+    nodes, contents = _load_nodes(
+        node_cls,
+        [row[0] for row in rows],
+        heads={network.head_id for network in networks.values()},
+    )
     holders = isinstance(trial_maker, HeldGraphChainTrialMaker)
     trials = _trials_by_node(nodes, holders)
 
@@ -277,8 +286,8 @@ def _node_states(trial_maker, populations, ended, planned):
             "n_completed_trials": total - n_pending,
             "n_pending_trials": n_pending,
             "target_n_trials": node.target_n_trials,
-            "summary": _summarize_content(node),
-            "output": _summarize_output(node.output) if node.has_output else None,
+            "summary": contents[node.id][0],
+            "output": contents[node.id][1],
             "output_without_responses": node.output_without_responses,
             "trials": answers,
             # Failing the answer doesn't release the holder's assignment.
@@ -360,6 +369,70 @@ def _by_id(cls, ids):
     return {obj.id: obj for obj in cls.query.filter(cls.id.in_(list(ids)))}
 
 
+def _load_nodes(node_cls, ids, heads):
+    """Return the nodes by ID, without their contents, and a summary of each one's content and output."""
+    columns = [
+        getattr(node_cls, attr.key)
+        for attr in inspect(node_cls).column_attrs
+        if isinstance(attr.columns[0].type, PythonObject)
+    ]
+    query = node_cls.query.options(*[defer(column) for column in columns])
+    nodes = {node.id: node for node in query.filter(node_cls.id.in_(ids))}
+
+    def load(batch):
+        full = (
+            node_cls.query.options(*[undefer(column) for column in columns])
+            .filter(node_cls.id.in_(batch))
+            .populate_existing()
+        )
+        for node in full:
+            yield (
+                node.id,
+                (
+                    _summarize_content(node),
+                    _summarize_output(node.output) if node.has_output else None,
+                ),
+            )
+            # Free the content before loading the next batch.
+            db.session.expire(node, [column.key for column in columns])
+
+    # A chain's earlier nodes no longer change; its head still can.
+    contents = _summaries(nodes.values(), lambda node: node.id not in heads, load)
+    return nodes, contents
+
+
+# The summaries of settled nodes and trials, by class, ID and creation time.
+_settled_summaries = {}
+
+
+def _summaries(rows, is_settled, load):
+    """Return a summary of each row by ID, loading only those not kept from an earlier refresh.
+
+    ``load`` takes a list of IDs and yields pairs of ID and summary.
+    """
+    keys = {row.id: (type(row), row.id, row.creation_time) for row in rows}
+    settled = {row.id for row in rows if is_settled(row)}
+    summaries = {
+        id_: _settled_summaries[key]
+        for id_, key in keys.items()
+        if id_ in settled and key in _settled_summaries
+    }
+    missing = [id_ for id_ in keys if id_ not in summaries]
+    for i in range(0, len(missing), CONTENT_BATCH):
+        for id_, summary in load(missing[i : i + CONTENT_BATCH]):
+            summaries[id_] = summary
+            if id_ in settled:
+                _settled_summaries[keys[id_]] = summary
+    return summaries
+
+
+def _load_answers(ids):
+    for id_, answer in db.session.execute(
+        select(Trial.id, Trial.answer).where(Trial.id.in_(ids))
+    ):
+        yield id_, _summarize_answer(answer)
+
+
 def _trials_by_node(nodes, holders):
     now = timenow()
     trials = {}
@@ -377,12 +450,12 @@ def _trials_by_node(nodes, holders):
             Trial.async_post_trial_pending.label("async_post_trial_pending"),
             Trial.asset_deposit_pending.label("asset_deposit_pending"),
             Trial.creation_time,
-            Trial.answer,
             Trial.failed_reason,
         )
         .where(Trial.node_id.in_(list(nodes)))
         .order_by(Trial.id)
-    )
+    ).all()
+    answers = _summaries(query, lambda trial: trial.finalized, _load_answers)
     for trial in query:
         status = _trial_status(
             trial,
@@ -407,7 +480,7 @@ def _trials_by_node(nodes, holders):
                 "seconds_since_start": max(
                     0, int((now - trial.creation_time).total_seconds())
                 ),
-                "answer": _summarize_answer(trial.answer),
+                "answer": answers[trial.id],
                 "failed_reason": trial.failed_reason if trial.failed else None,
             }
         )

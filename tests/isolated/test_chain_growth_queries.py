@@ -1986,6 +1986,39 @@ def test_graph_dashboard_survives_a_broken_summary(db_session, monkeypatch):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_dashboard_summarizes_earlier_nodes_only_once(
+    db_session, participant, monkeypatch
+):
+    maker = make_graph_trial_maker({"vertices": [1, 2], "edges": []}, n_generations=2)
+    maker.create_networks_across(get_experiment())
+    finish_heads(maker, participant, [1])
+    maker.prepare_to_grow(get_experiment())
+    for network in maker.get_networks_ready_to_grow():
+        maker.call_grow_network(network)
+    db.session.commit()
+    summarized = []
+
+    def summary(node):
+        summarized.append((node.network.vertex_id, node.degree))
+        return f"content {node.degree}"
+
+    monkeypatch.setattr(maker.node_class, "dashboard_summary", summary)
+    first, second = (maker.dashboard_data()["populations"][0] for _ in range(2))
+    assert first["nodes"] == second["nodes"]
+    assert [n["summary"] for n in first["nodes"]] == [
+        "content 0",
+        "content 0",
+        "content 1",
+    ]
+    assert first["nodes"][0]["trials"][0]["answer"] is not None
+    # The heads can still change, so they are read again.
+    assert sorted(summarized) == [(1, 0), (1, 1), (1, 1), (2, 0), (2, 0)]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 def test_graph_dashboard_data_explains_waiting(db_session, participant):
     trial_maker = make_graph_trial_maker(
         {"vertices": [1, 2], "edges": [{"origin": 2, "target": 1}]},
