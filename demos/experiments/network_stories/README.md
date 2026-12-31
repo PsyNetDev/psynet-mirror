@@ -22,8 +22,8 @@ Every place on a grid starts with the same story. Each participant is given
 one place, reads the last stories from there and from the places next to it,
 and chooses one. They then write their own version, adding details and
 ideas. Their version becomes that place's next story. Each person takes part
-once, so stories spread only along the links. In the first generation there is only
-one story, so there is nothing to choose.
+once, so stories spread only along the links. In the first generation there is
+only one story to choose.
 
 ## What it shows
 
@@ -41,12 +41,14 @@ one story, so there is nothing to choose.
 | Participants | 27 | 625 |
 
 Change `lattice(3, 3)` and `N_GENERATIONS`, and add your own consent form. The
-published paper is larger, with 1,473 people and 8,590 AI agents in all.
+published paper is larger, with 1,473 people and 8,590 AI agents across all its
+parts. Someone who arrives when every place is busy waits up to a minute for
+one, then finishes without writing.
 
 This demo leaves out:
 
-- the AI-only and mixed networks. To add AI participants, a good place to
-  start is a bot whose `bot_response` asks a language model for the story;
+- the AI-only and mixed networks. To add AI participants, start from
+  PsyNet's agent skill `turn-pure-experiment-to-ai-hybrid`;
 - the separate study in which other people rated the stories' creativity,
   and the analysis of how similar they were;
 - the study's own starting story: this one was written for the demo. The

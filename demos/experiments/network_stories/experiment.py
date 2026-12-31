@@ -27,6 +27,9 @@ FIRST_STORY = (
     "lay a folded map of her own street, with a red cross on the house next door. "
     "Nobody had lived there for years, but tonight the lights were on."
 )
+STORY_STYLE = (
+    "width: 100%; max-width: 40rem; text-align: left; color: #222; background: white"
+)
 
 
 class StoryNode(GraphChainNode):
@@ -49,9 +52,6 @@ class StoryTrial(GraphChainTrial):
         return list(dict.fromkeys(self.contents.values()))
 
     def show_trial(self, experiment, participant):
-        if len(self.stories) == 1:
-            # Everyone in the first generation gets the same story.
-            return self.write_page(self.stories[0])
         return [
             self.choose_page(),
             # A PageMaker waits for the choice before making the page.
@@ -66,12 +66,11 @@ class StoryTrial(GraphChainTrial):
     def choose_page(self):
         return ModularPage(
             "choice",
-            "Which story would you most like to build on?",
+            "Tap the story you would like to build on.",
             PushButtonControl(
                 choices=list(range(len(self.stories))),
                 labels=self.stories,
-                style="width: 100%; max-width: 40rem; text-align: left; "
-                "color: #222; background: white",
+                style=STORY_STYLE,
             ),
             time_estimate=60,
             bot_response=lambda: random.randrange(len(self.stories)),
@@ -89,7 +88,7 @@ class StoryTrial(GraphChainTrial):
             TextControl(one_line=False, width="100%", height="12rem"),
             time_estimate=120,
             validate=check_length,
-            bot_response=lambda: f"{story} {random.choice(BOT_SENTENCES)}",
+            bot_response=lambda: new_ending(story),
         )
 
 
@@ -108,6 +107,16 @@ BOT_SENTENCES = [
     "She knocked, and the door opened by itself.",
     "Somebody inside was playing the missing note.",
 ]
+
+
+def new_ending(story):
+    """A bot's version of a story, with a new last sentence."""
+    return f"{beginning(story)}. {random.choice(BOT_SENTENCES)}"
+
+
+def beginning(story):
+    """Return a story without its last sentence."""
+    return story.rsplit(". ", 1)[0]
 
 
 class Exp(psynet.experiment.Experiment):
@@ -133,10 +142,12 @@ class Exp(psynet.experiment.Experiment):
             trials_per_node=1,
             n_generations=N_GENERATIONS,
             recruit_mode="n_trials",
+            # When every place is busy, wait for one to come free.
+            wait_for_networks=True,
             check_performance_at_end=False,
             check_performance_every_trial=False,
         ),
-        InfoPage("Thank you! Your story is now part of the network.", time_estimate=0),
+        InfoPage("Thank you for taking part!", time_estimate=0),
     )
 
     test_n_bots = len(NETWORK["vertices"]) * N_GENERATIONS
@@ -160,6 +171,6 @@ class Exp(psynet.experiment.Experiment):
                     for v in [vertex, *node.incoming_vertex_ids]
                 }
         for trial in trials:
-            chosen = trial.stories[int(trial.answer.get("choice", 0))]
+            chosen = trial.stories[int(trial.answer["choice"])]
             assert trial.node.output == trial.answer["story"]
-            assert trial.node.output.startswith(chosen)
+            assert trial.node.output.startswith(beginning(chosen))
