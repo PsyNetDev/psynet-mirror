@@ -65,11 +65,12 @@ The data is saved in ``exports/latest/``. See :ref:`data` for what it contains.
 
 .. warning::
 
-    Export the data before you run or debug any experiment on this computer,
-    including this one with ``psynet debug local``, another ID or an empty
-    database. That replaces the database that ``psynet export local`` reads. If
-    you have already done so, first resume the snapshot that has your data,
-    under the ID that you collected it with. Then export.
+    Export the data before you run or debug anything else on this computer.
+    That includes debugging this same experiment, or starting it with another
+    ID or an empty database. All of these replace the database that ``psynet
+    export local`` reads. If you have already done one of them, first resume the
+    snapshot that has your data, under the ID that you collected it with. Then
+    export.
 
 Common situations
 -----------------
@@ -235,8 +236,10 @@ PsyNet saves one:
 - before another experiment replaces the local database, if there is unsaved
   data. If saving fails, the other experiment doesn't start.
 
-Data from ``psynet debug local`` is not saved. The next experiment replaces it
-without asking.
+Data from ``psynet debug local`` is not saved as a snapshot, even if you started
+from one with ``--archive``. The next experiment replaces it without asking. The
+exception is ``--adopt-existing``, which saves whatever is in the local
+database, so don't add it straight after debugging.
 
 ``psynet load`` replaces the local database without saving it first. Stop your
 study with Ctrl-C before you use it. The next time you resume the study, the
