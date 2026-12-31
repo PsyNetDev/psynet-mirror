@@ -7,8 +7,6 @@ class ImitationChain(Chain):
     The class of imitation chains.
     """
 
-    polymorphic_identity = "psynet.trial.imitation_chain.ImitationChainNetwork"
-
     def make_definition(self):
         return {}
 

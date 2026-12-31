@@ -30,8 +30,6 @@ class AudioImitationChain(MediaImitationChain):
     The class of audio imitation chains.
     """
 
-    polymorphic_identity = "psynet.trial.audio.AudioImitationChainNetwork"
-
     pass
 
 

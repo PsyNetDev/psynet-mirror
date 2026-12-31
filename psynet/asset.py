@@ -754,8 +754,9 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
         else:
             id_types = ["network", "degree", "node", "trial"]
 
+        labels = {"network": "chain"}
         return [
-            f"{id_type}_{ancestors[id_type]}"
+            f"{labels.get(id_type, id_type)}_{ancestors[id_type]}"
             for id_type in id_types
             if ancestors[id_type] is not None
         ]

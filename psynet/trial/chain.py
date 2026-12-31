@@ -240,7 +240,7 @@ def _network_needs_trials(network):
     :meth:`ChainTrialMaker._busy_candidates_need_trials`.
     """
     head = network.head
-    if network.async_post_grow_network_pending or (
+    if network.async_post_grow_pending or (
         head is not None and head.async_on_deploy_pending
     ):
         return True
@@ -429,8 +429,6 @@ class Chain(TrialNetwork):
         Most paradigms have this equal to 1.
         Set by default in the ``__init__`` function.
     """
-
-    polymorphic_identity = "psynet.trial.chain.ChainNetwork"
 
     nodes_can_spawn = True
 
@@ -1301,13 +1299,17 @@ class ChainTrial(Trial):
 class ChainTrialMakerState(NetworkTrialMakerState):
     block_order = Column(PythonList)
     block_position = Column(Integer)
-    participated_networks = Column(PythonList, default=lambda: [])
+    participated_chains = Column(PythonList, default=lambda: [])
     # The chain the participant is working through when interleave_chains=False.
     current_chain_id = Column(Integer)
-    # The planned sequence of network IDs for the current block, when the
+    # The planned sequence of chain IDs for the current block, when the
     # block's order is "listed" or a callable; None otherwise.
-    planned_network_ids = Column(PythonList)
+    planned_chain_ids = Column(PythonList)
     plan_position = Column(Integer)
+
+    participated_networks = RenamedAttribute("participated_chains")
+    planned_network_ids = RenamedAttribute("planned_chain_ids")
+
     # Blocks the participant finished early because every eligible chain or
     # node was busy, one still needed trials, and wait_for_chains=False;
     # performance tests report it.
@@ -1333,7 +1335,7 @@ class ChainTrialMakerState(NetworkTrialMakerState):
         """Move to block ``i`` and clear the previous block's chain and plan."""
         self.block_position = i
         self.current_chain_id = None
-        self.planned_network_ids = None
+        self.planned_chain_ids = None
         self.plan_position = None
 
 
@@ -1983,7 +1985,7 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     def init_participant(self, experiment, participant):
         super().init_participant(experiment, participant)
-        participant.module_state.participated_networks = []
+        participant.module_state.participated_chains = []
 
         sync_group = self._active_sync_group(participant)
         if self.sync_group_type is not None and sync_group is None:
@@ -2150,7 +2152,7 @@ class ChainTrialMaker(NetworkTrialMaker):
                 cls.participant_id == participant.id,
                 cls.trial_maker_id == self.id,
                 or_(
-                    cls.async_post_grow_network_pending,
+                    cls.async_post_grow_pending,
                     self.node_class.async_on_deploy_pending,
                 ),
             )
@@ -2524,11 +2526,11 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     def _focus_network_id(self, state):
         """Return the network the participant is committed to in this block, if any."""
-        if state.planned_network_ids is not None:
+        if state.planned_chain_ids is not None:
             if self._plan_wraps:
                 return None
-            if state.plan_position < len(state.planned_network_ids):
-                return state.planned_network_ids[state.plan_position]
+            if state.plan_position < len(state.planned_chain_ids):
+                return state.planned_chain_ids[state.plan_position]
             return None
         return state.current_chain_id
 
@@ -2552,7 +2554,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         if focus is not None:
             query = query.filter(network.id == focus)
         elif focused and self._rotating_plan(module_state) is not None:
-            query = query.filter(network.id.in_(module_state.planned_network_ids))
+            query = query.filter(network.id.in_(module_state.planned_chain_ids))
 
         if self.chain_type == "within":
             if self.sync_group_type is not None:
@@ -2601,7 +2603,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         """Return a SQL condition for candidates not awaiting an async job."""
         return and_(
             # The pending flags are nullable; NULL means not pending.
-            self.chain_class.async_post_grow_network_pending.is_not(True),
+            self.chain_class.async_post_grow_pending.is_not(True),
             self.node_class.async_on_deploy_pending.is_not(True),
         )
 
@@ -2864,7 +2866,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         """Return a ``Selection``, ``"wait"``, ``"exit"``, or ``None`` when nothing is left here."""
         state = participant.module_state
         if (
-            state.planned_network_ids is not None
+            state.planned_chain_ids is not None
             and not self._plan_wraps
             and self._focus_network_id(state) is None
         ):
@@ -2919,7 +2921,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         focus = self._focus_network_id(state)
         if focus is None:
             return False
-        if state.planned_network_ids is None:
+        if state.planned_chain_ids is None:
             logger.debug("Chain %i is finished for this participant.", focus)
             self._update_group_states(participant, current_chain_id=None)
             return True
@@ -2938,7 +2940,7 @@ class ChainTrialMaker(NetworkTrialMaker):
     def _rotating_plan(self, state):
         """Return the planned chains when they are taken in turn, else ``None``."""
         if self._plan_wraps:
-            return state.planned_network_ids
+            return state.planned_chain_ids
         return None
 
     @property
@@ -2947,7 +2949,7 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     def _on_node_claimed(self, node, participant):
         state = participant.module_state
-        plan = state.planned_network_ids
+        plan = state.planned_chain_ids
         if plan is not None:
             if self._plan_wraps:
                 position = (plan.index(node.network_id) + 1) % len(plan)
@@ -2963,7 +2965,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         """Plan the current block's sequence on entry when its order is planned."""
         state = participant.module_state
         order = self._order_for_block(state.block)
-        if state.planned_network_ids is not None or not _is_planned_order(order):
+        if state.planned_chain_ids is not None or not _is_planned_order(order):
             return
         networks = (
             self._candidate_query(participant, experiment, focused=False)
@@ -3001,7 +3003,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             state.block,
         )
         self._update_group_states(
-            participant, planned_network_ids=network_ids, plan_position=0
+            participant, planned_chain_ids=network_ids, plan_position=0
         )
 
     def _warn_if_plan_length_is_unexpected(self, n_planned, state):
@@ -3203,9 +3205,7 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     def exclude_participated(self, chains, participant):
         return chains.filter(
-            not_(
-                self.chain_class.id.in_(participant.module_state.participated_networks)
-            )
+            not_(self.chain_class.id.in_(participant.module_state.participated_chains))
         )
 
     @staticmethod
@@ -3267,7 +3267,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         return and_(
             network_cls.failed.is_(False),
             network_cls.full.is_(False),
-            network_cls.async_post_grow_network_pending.is_(False),
+            network_cls.async_post_grow_pending.is_(False),
             self.local_head_ready_condition(node_cls),
         )
 
@@ -3319,7 +3319,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         return (
             not network.failed
             and not network.full
-            and not network.async_post_grow_network_pending
+            and not network.async_post_grow_pending
             and head is not None
             and head.can_spawn
             and not head.async_on_deploy_pending
@@ -3375,7 +3375,7 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     def finalize_trial(self, answer, trial, experiment, participant):
         super().finalize_trial(answer, trial, experiment, participant)
-        participated = participant.module_state.participated_networks
+        participated = participant.module_state.participated_chains
         if trial.network_id not in participated:
             participated.append(trial.network_id)
 

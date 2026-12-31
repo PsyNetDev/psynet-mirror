@@ -92,8 +92,6 @@ class MediaGibbsChain(GibbsChain):
         stimuli is instead determined by the media generation function.
     """
 
-    polymorphic_identity = "psynet.trial.media_gibbs.MediaGibbsNetwork"
-
 
 class MediaGibbsTrial(GibbsTrial):
     """
@@ -438,8 +436,6 @@ class MediaGibbsTrialMaker(GibbsTrialMaker):
 
 
 class AudioGibbsChain(MediaGibbsChain):
-    polymorphic_identity = "psynet.trial.media_gibbs.AudioGibbsNetwork"
-
     modality = "audio"
     pass
 
@@ -489,8 +485,6 @@ class AudioGibbsTrialMaker(MediaGibbsTrialMaker):
 
 
 class ImageGibbsChain(MediaGibbsChain):
-    polymorphic_identity = "psynet.trial.media_gibbs.ImageGibbsNetwork"
-
     modality = "image"
 
 
@@ -550,8 +544,6 @@ class ImageGibbsTrialMaker(MediaGibbsTrialMaker):
 
 
 class HtmlGibbsChain(MediaGibbsChain):
-    polymorphic_identity = "psynet.trial.media_gibbs.HtmlGibbsNetwork"
-
     modality = "html"
 
 
@@ -611,8 +603,6 @@ class HtmlGibbsTrialMaker(MediaGibbsTrialMaker):
 
 
 class VideoGibbsChain(MediaGibbsChain):
-    polymorphic_identity = "psynet.trial.media_gibbs.VideoGibbsNetwork"
-
     modality = "video"
 
 

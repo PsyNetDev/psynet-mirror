@@ -176,7 +176,7 @@ Group membership, for groups formed by a grouper (see
 
 In a static trial maker, groups can share nodes. The chains of
 within-chain trial makers with ``sync_group_type`` record the group in the
-``sync_group_id`` column of the ``network`` table.
+``sync_group_id`` column of ``chain.csv``.
 
 ``trial.position`` is the zero-based position of a trial among the
 participant's own trials from that trial maker, so it differs from

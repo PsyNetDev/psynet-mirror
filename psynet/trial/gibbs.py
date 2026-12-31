@@ -18,8 +18,6 @@ class GibbsChain(Chain):
     The class of Gibbs sampler chains.
     """
 
-    polymorphic_identity = "psynet.trial.gibbs.GibbsNetwork"
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         trial_maker = self.trial_maker

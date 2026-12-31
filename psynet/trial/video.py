@@ -30,8 +30,6 @@ class CameraImitationChain(MediaImitationChain):
     The class of camera imitation chains.
     """
 
-    polymorphic_identity = "psynet.trial.video.CameraImitationChainNetwork"
-
     media_extension = ".webm"
 
 

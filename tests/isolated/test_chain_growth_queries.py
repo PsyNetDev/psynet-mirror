@@ -138,7 +138,7 @@ def static_trial_maker(
 def initialize_trial_maker_state(trial_maker, participant):
     state = trial_maker.state_class(trial_maker, participant)
     state.participant_group = "default"
-    state.participated_networks = []
+    state.participated_chains = []
     state.block_order = ["default"]
     state.set_block_position(0)
     participant.module_state = state
@@ -1131,7 +1131,7 @@ def static_selection_fixture(
     ]
     nodes = [network.head for network in networks]
     initialize_trial_maker_state(trial_maker, participant)
-    participant.module_state.participated_networks = [networks[0].id]
+    participant.module_state.participated_chains = [networks[0].id]
     nodes[1].async_on_deploy_requested = True
     networks[2].participant_group = "other"
     db.session.flush()

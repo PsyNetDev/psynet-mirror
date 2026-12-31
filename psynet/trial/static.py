@@ -556,8 +556,8 @@ class StaticTrialMaker(ChainTrialMaker):
             t.network_id for t in kept
         }
         state = participant.module_state
-        state.participated_networks = [
-            n for n in state.participated_networks if n not in failed_networks
+        state.participated_chains = [
+            n for n in state.participated_chains if n not in failed_networks
         ]
         new_trials, status = self._prepare_trials(
             experiment,
@@ -601,7 +601,7 @@ class StaticTrialMaker(ChainTrialMaker):
             trials.append(trial)
             # Selection skips nodes once their trials are finalized, which
             # trials waiting their turn aren't yet.
-            participated = participant.module_state.participated_networks
+            participated = participant.module_state.participated_chains
             if trial.network_id not in participated:
                 participated.append(trial.network_id)
         if trials:

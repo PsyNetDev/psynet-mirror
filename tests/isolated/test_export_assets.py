@@ -171,7 +171,7 @@ class TestAssetExport:
         import pandas as pd
 
         assert os.path.isdir(path)
-        for name in ["participant.csv", "response.csv", "network.csv", "trial.csv"]:
+        for name in ["participant.csv", "response.csv", "chain.csv", "trial.csv"]:
             assert os.path.exists(os.path.join(path, name))
 
         asset_csv = pd.read_csv(os.path.join(path, "asset.csv"))

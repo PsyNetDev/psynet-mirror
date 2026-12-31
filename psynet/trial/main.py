@@ -4549,28 +4549,34 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
         viewonly=True,
     )
 
-    async_post_grow_network_required = Column(Boolean, default=False, index=True)
-    async_post_grow_network_requested = Column(Boolean, default=False, index=True)
-    async_post_grow_network_complete = Column(Boolean, default=False, index=True)
-    async_post_grow_network_failed = Column(Boolean, default=False, index=True)
+    async_post_grow_required = Column(Boolean, default=False, index=True)
+    async_post_grow_requested = Column(Boolean, default=False, index=True)
+    async_post_grow_complete = Column(Boolean, default=False, index=True)
+    async_post_grow_failed = Column(Boolean, default=False, index=True)
 
     @hybrid_property
-    def async_post_grow_network_pending(self):
-        return self.async_post_grow_network_requested and not (
-            self.async_post_grow_network_complete or self.async_post_grow_network_failed
+    def async_post_grow_pending(self):
+        return self.async_post_grow_requested and not (
+            self.async_post_grow_complete or self.async_post_grow_failed
         )
 
-    @async_post_grow_network_pending.expression
-    def async_post_grow_network_pending(cls):
+    @async_post_grow_pending.expression
+    def async_post_grow_pending(cls):
         return and_(
-            cls.async_post_grow_network_requested,
+            cls.async_post_grow_requested,
             not_(
                 or_(
-                    cls.async_post_grow_network_complete,
-                    cls.async_post_grow_network_failed,
+                    cls.async_post_grow_complete,
+                    cls.async_post_grow_failed,
                 )
             ),
         )
+
+    async_post_grow_network_required = RenamedAttribute("async_post_grow_required")
+    async_post_grow_network_requested = RenamedAttribute("async_post_grow_requested")
+    async_post_grow_network_complete = RenamedAttribute("async_post_grow_complete")
+    async_post_grow_network_failed = RenamedAttribute("async_post_grow_failed")
+    async_post_grow_network_pending = RenamedAttribute("async_post_grow_pending")
 
     id_within_participant = Column(Integer)
 
@@ -4670,12 +4676,12 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
 
         self.module_id = module_id
 
-        self.async_post_grow_network_required = is_method_overridden(
+        self.async_post_grow_required = is_method_overridden(
             self, TrialNetwork, "async_post_grow"
         )
-        self.async_post_grow_network_requested = False
-        self.async_post_grow_network_complete = False
-        self.async_post_grow_network_failed = False
+        self.async_post_grow_requested = False
+        self.async_post_grow_complete = False
+        self.async_post_grow_failed = False
 
     run_async_post_grow = None
     async_post_grow_cpu_heavy = None
@@ -4701,9 +4707,9 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
         try:
             self.async_post_grow()
         except Exception:
-            self.async_post_grow_network_failed = True
+            self.async_post_grow_failed = True
             raise
-        self.async_post_grow_network_complete = True
+        self.async_post_grow_complete = True
 
 
 bridge_renamed_members(TrialNetwork, _RENAMED_NETWORK_MEMBERS)

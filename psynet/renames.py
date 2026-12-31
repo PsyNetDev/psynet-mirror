@@ -66,7 +66,7 @@ def renamed_arguments(**renames):
 
 
 class RenamedAttribute:
-    """An instance attribute's old name, which warns when used."""
+    """An attribute's old name, which warns when used on an instance or in a query."""
 
     def __init__(self, new):
         self.new = new
@@ -75,10 +75,10 @@ class RenamedAttribute:
         self.old = name
 
     def __get__(self, instance, owner):
-        if instance is None:
+        if instance is None and not hasattr(owner, self.new):
             return self
         _warn(self.old, self.new)
-        return getattr(instance, self.new)
+        return getattr(owner if instance is None else instance, self.new)
 
     def __set__(self, instance, value):
         _warn(self.old, self.new)

@@ -40,7 +40,7 @@ def make_state(block_order):
     state = BlockState()
     state.block_order = block_order
     state.set_block_position(0)
-    state.planned_network_ids = [1, 2]
+    state.planned_chain_ids = [1, 2]
     state.plan_position = 1
     state.module_id = "tm"
     return state
@@ -63,5 +63,5 @@ def test_next_block_moves_the_sync_group_and_clears_plans():
     for state in states:
         assert state.block == "B"
         assert state.is_last_block
-        assert state.planned_network_ids is None
+        assert state.planned_chain_ids is None
         assert state.plan_position is None

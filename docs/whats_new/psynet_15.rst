@@ -185,11 +185,62 @@ Use ``node.chain`` and ``trial.chain`` for a node's or trial's chain, and
 ``MyTrial.query.filter_by(chain=chain)``. ``node.network`` and
 ``trial.network`` stay, without a warning.
 
-**Your data doesn't change.** The database and exports still have a
-``network`` table and ``network_id`` columns, and their ``type`` column still
-says, for example, ``psynet.trial.chain.ChainNetwork``, so analysis scripts
-keep working. Only the dashboard shows the new class names. If you rename your
-own class, such as ``ColorNetwork`` above, its ``type`` changes in new data.
+**Exports say "chain" too, so analysis scripts that read their files need
+changing.** These names are different in every export made with PsyNet 15,
+including one of data that you loaded from an older export:
+
+.. list-table::
+   :header-rows: 1
+
+   * - File
+     - Before
+     - Now
+   * - ``database/``
+     - ``network.csv``
+     - ``chain.csv``
+   * - ``database/``
+     - ``asset_network.csv``
+     - ``asset_chain.csv``
+   * - ``asset.csv``, ``asset_chain.csv``, ``async_job.csv``, ``error.csv``,
+       ``info.csv``, ``node.csv``, ``transformation.csv``,
+       ``transmission.csv``, ``trial.csv``, ``vector.csv``, and
+       ``assets/manifest.csv``
+     - ``network_id``
+     - ``chain_id``
+   * - ``chain.csv``
+     - ``async_post_grow_network_required``, ``..._requested``,
+       ``..._complete``, ``..._failed``
+     - ``async_post_grow_required``, ``..._requested``, ``..._complete``,
+       ``..._failed``
+   * - ``chain.csv``, ``type`` column
+     - ``psynet.trial.chain.ChainNetwork``, and the same for the other
+       renamed classes
+     - ``psynet.trial.chain.Chain``
+   * - ``module_state.csv``
+     - ``participated_networks``, ``planned_network_ids``
+     - ``participated_chains``, ``planned_chain_ids``
+   * - Names of files in ``assets/``
+     - ``network_3__degree_1__...``
+     - ``chain_3__degree_1__...``
+
+``manifest.json`` uses the new names as well. ``load_export_table`` gives
+older exports the new names, so a script that uses it can read both. If your
+experiment defines its own ``chain`` table, or a ``chain_id`` column on one of
+these tables, the old name stays for that one.
+
+``chain.csv`` has some rows that aren't chains: PsyNet keeps the trials that
+a module makes with :meth:`Trial.cue <psynet.trial.main.Trial.cue>` under one
+row, whose ``type`` is ``psynet.trial.main.GenericTrialNetwork`` and whose
+``trial_maker_id`` is empty.
+
+The live database keeps the ``network`` table and the ``network_id`` columns,
+which belong to Dallinger. In Python, use ``chain_id``; only SQL queries
+that you write yourself need the old names.
+
+``psynet load`` and ``--archive`` accept the old names. The database's other
+columns differ between versions too, though, so archives from PsyNet 14 don't
+load. Finish a study with the PsyNet version that it started with: don't move
+a running one to PsyNet 15 with ``--update``, which keeps its database.
 
 The graph trial maker's ``network_structure`` keeps its name, because it does
 describe a network.

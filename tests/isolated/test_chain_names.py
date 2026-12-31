@@ -5,13 +5,20 @@ import warnings
 
 import pytest
 from dallinger import db
-from sqlalchemy import Column, String, text
+from sqlalchemy import Column, String
 from sqlalchemy.orm import aliased, joinedload
 
 from psynet.experiment import get_experiment
+from psynet.export.names import CHAIN_TYPES
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.serialize import serialize, unserialize
-from psynet.trial.chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
+from psynet.trial.chain import (
+    Chain,
+    ChainNode,
+    ChainTrial,
+    ChainTrialMaker,
+    ChainTrialMakerState,
+)
 from psynet.trial.create_and_rate import (
     CreateAndRateNode,
     CreateAndRateTrialMakerMixin,
@@ -51,8 +58,10 @@ def test_old_class_names(module, old, new):
         cls = getattr(module, old)
     assert w[0].filename == __file__
     assert cls is getattr(module, new)
-    # Stored rows, and so exports from every version, name the class like this.
-    assert cls.__mapper__.polymorphic_identity == f"{module.__name__}.{old}"
+    # Older exports name the class the old way.
+    identity = cls.__mapper__.polymorphic_identity
+    assert identity == f"{module.__name__}.{new}"
+    assert CHAIN_TYPES[f"{module.__name__}.{old}"] == identity
 
 
 # PsyNet 14 modules that only imported these classes; experiments import them from there.
@@ -494,22 +503,30 @@ class TestStoredChains:
         assert OwnChainNode.query.filter_by(chain="mine").one().network is chain
         assert not hasattr(GenericTrialNode, "chain")
 
-    def test_rows_and_references_keep_their_names(self, db_session):
+    def test_references_by_old_class_names(self, db_session):
         chain = _chain(_maker())
-        stored = db.session.execute(
-            text("SELECT type FROM network WHERE id = :id"), {"id": chain.id}
-        ).scalar_one()
-        assert stored == "psynet.trial.chain.ChainNetwork"
         reference = serialize(chain)
         assert unserialize(reference) is chain
         with pytest.warns(FutureWarning, match="ChainNetwork"):
             old = reference.replace("chain.Chain", "chain.ChainNetwork")
             assert unserialize(old) is chain
 
+    def test_old_names_of_stored_attributes(self, db_session):
+        chain = _chain(_maker(chain_class=NewHooks), NewHooks)
+        old = "async_post_grow_network_required"
+        with pytest.warns(FutureWarning, match=f"{old} has been renamed"):
+            assert getattr(chain, old) is True
+        with pytest.warns(FutureWarning, match=f"{old} has been renamed"):
+            assert Chain.query.filter_by(**{old: True}).one() is chain
+        state = ChainTrialMakerState(_maker(), participant=None)
+        with pytest.warns(FutureWarning, match="participated_networks"):
+            state.participated_networks = [chain.id]
+        assert state.participated_chains == [chain.id]
+
     def test_the_old_growth_hook_runs(self, db_session):
         maker = _maker(chain_class=NewHooks)
         chain = _chain(maker, NewHooks)
-        assert chain.async_post_grow_network_required is True
+        assert chain.async_post_grow_required is True
         OldHooks.calls.clear()
         with pytest.warns(FutureWarning, match="TrialNetwork.async_post_grow_network"):
             chain.call_async_post_grow_network()

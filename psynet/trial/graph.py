@@ -87,8 +87,6 @@ class GraphChain(Chain):
 
     """
 
-    polymorphic_identity = "psynet.trial.graph.GraphChainNetwork"
-
     vertex_id = Column(Integer)
     source_seed = Column(PythonObject)
 
@@ -143,7 +141,7 @@ class GraphChain(Chain):
 
 
 Index(
-    "ix_graph_chain_network_trial_maker_vertex",
+    "ix_graph_chain_trial_maker_vertex",
     GraphChain.trial_maker_id,
     GraphChain.vertex_id,
 )
@@ -346,7 +344,7 @@ class GraphChainNode(ChainNode):
 
 
 Index(
-    "ix_graph_chain_node_network_degree",
+    "ix_graph_chain_node_chain_degree",
     GraphChainNode.network_id,
     GraphChainNode.degree,
 )

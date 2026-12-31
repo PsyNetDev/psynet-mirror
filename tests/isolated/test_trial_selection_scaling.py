@@ -41,7 +41,7 @@ def _loads_to_prepare_one_trial(n_nodes):
     db.session.flush()
     state = trial_maker.state_class(trial_maker, participant)
     state.participant_group = "default"
-    state.participated_networks = []
+    state.participated_chains = []
     state.block_order = ["default"]
     state.set_block_position(0)
     participant.module_state = state

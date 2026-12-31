@@ -10,8 +10,6 @@ class MCMCPChain(Chain):
     The class of MCMCP chains.
     """
 
-    polymorphic_identity = "psynet.trial.mcmcp.MCMCPNetwork"
-
     def make_definition(self):
         return {}
 

@@ -47,7 +47,7 @@ class DummyModuleState:
     def set_block_position(self, position):
         self.block_position = position
         self.current_chain_id = None
-        self.planned_network_ids = None
+        self.planned_chain_ids = None
         self.plan_position = None
 
 
