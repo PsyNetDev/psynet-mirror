@@ -1363,7 +1363,7 @@ class ChainTrialMaker(NetworkTrialMaker):
     ----------
 
     node_class
-        The class of the chains that this maker creates.
+        The class of the nodes that this maker creates.
         This should subclass :class:`~psynet.trial.chain.ChainNode`.
 
     trial_class

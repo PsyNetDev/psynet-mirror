@@ -90,7 +90,8 @@ class AttributeAlias:
 
     SQLAlchemy's ``synonym`` would refuse an experiment's class that defines a
     column with the alias's name; this gives way to it. A property would work
-    on instances only, and make ``filter_by`` silently match nothing.
+    on instances only, and make ``filter_by`` silently match nothing. A selected
+    column keeps the target's name in the results, unless it is labelled.
     """
 
     def __init__(self, target):

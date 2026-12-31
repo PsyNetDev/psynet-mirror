@@ -243,8 +243,10 @@ row, whose ``type`` is ``psynet.trial.main.GenericTrialNetwork`` and whose
 ``trial_maker_id`` is empty.
 
 The live database keeps the ``network`` table and the ``network_id`` columns,
-which belong to Dallinger. In Python, use ``chain_id``; only SQL queries
-that you write yourself need the old names.
+which belong to Dallinger. In Python, chain nodes and trials (subclasses of
+``ChainNode`` and ``ChainTrial``) also have ``chain_id``. Other classes, such
+as ``Asset`` and the base ``Trial``, and your own SQL queries still use
+``network_id``.
 
 ``psynet load`` and ``--archive`` accept the old names. The database's other
 columns differ between versions too, though, so archives from PsyNet 14 don't

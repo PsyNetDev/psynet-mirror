@@ -3737,7 +3737,7 @@ class NetworkTrialMaker(TrialMaker):
         The class object for trials administered by this maker.
 
     chain_class
-        The class object for the networks used by this maker.
+        The class object for the chains used by this maker.
         This should subclass :class`~psynet.trial.main.TrialNetwork`.
 
     expected_trials_per_participant
@@ -3797,7 +3797,7 @@ class NetworkTrialMaker(TrialMaker):
 
     wait_for_chains
         If ``True``, then the participant will be made to wait if there are
-        still more networks to participate in, but these networks are pending async jobs.
+        still more chains to participate in, but these chains are pending async jobs.
 
     sync_group_type
         Optional SyncGroup type to use for synchronizing participant allocation to nodes.
