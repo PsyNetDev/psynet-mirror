@@ -1,4 +1,4 @@
-Added `HeldGraphChainTrialMaker` (in `psynet.trial.held_graph`) for social transmission networks with the same people throughout. See the `features/graph_vertex_holders` demo.
+Added `HeldGraphChainTrialMaker` (in `psynet.trial.held_graph`) for social transmission networks with the same people throughout. See the `experiments/network_cooperation` demo.
 
 - Each sync group gets its own population, built from `network_structure` or from a function of the group and the population number. Every generation is a round, and every vertex grows once the whole group has finished. `plan_generation` runs before each round after the first. If setup, computing outputs, scoring, planning, growth or trial assignment fails, PsyNet rolls back the transition, records the error, notifies the researcher, fails the group's members and closes the group. Transient database conflicts are retried.
 - Members keep their vertex until they leave or the plan removes it. `replace_leavers=True` keeps a leaver's vertex for a newcomer. Admissions close when holders start the last round.

@@ -299,14 +299,11 @@ Chains
     ``GeometricStaircaseTrialMaker``: a 2-up/1-down pitch discrimination
     staircase.
 
-`experiments/graph <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/graph>`__
-    ``GraphChainTrialMaker`` with chains on a lattice, using necklaces of
-    colored beads, in two independent populations. :ref:`graph_chains`.
-
-`features/graph_vertex_holders <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/graph_vertex_holders>`__
-    The same people throughout: groups of three each hold three vertices of
-    their own four-person ring for every round, and the empty vertex keeps
-    its estimate. :ref:`graph_chains_vertex_holders`.
+`experiments/network_stories <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/network_stories>`__
+    Stories passed through a network, after Shiiku et al. (2026).
+    Participants read the last stories from their place on a grid and its
+    neighbours, choose one and write their own version. The simplest
+    ``GraphChainTrialMaker`` demo. :ref:`graph_chains`.
 
 `experiments/network_melodies <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/network_melodies>`__
     Melodies spreading between four villages, on a ring and fully

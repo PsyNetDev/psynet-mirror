@@ -1,15 +1,17 @@
-import random
+"""
+A graph chain with the same people throughout, in groups of three on a ring of four.
+
+The fourth vertex has nobody on it, so its output comes from
+``content_without_responses`` in every round.
+"""
+
 from collections import Counter
 from statistics import mean
 from typing import List
 
-from markupsafe import Markup
-
 import psynet.experiment
 from psynet.bot import Bot
-from psynet.graphics import Circle, Frame, GraphicPrompt
 from psynet.modular_page import ModularPage, NumberControl
-from psynet.page import InfoPage
 from psynet.sync import SimpleGrouper
 from psynet.timeline import Timeline
 from psynet.trial.graph import GraphChainNode, GraphChainTrial, ring
@@ -23,31 +25,6 @@ N_GENERATIONS = 3
 # and keeps its starting estimate, which its neighbours still see.
 NETWORK = ring(4)
 STARTING_ESTIMATES = {0: 10, 1: 30, 2: 50, 3: 70}
-DOT_COUNT = 43
-
-
-def dot_prompt():
-    """Show everyone the same briefly visible, non-overlapping dots."""
-    rng = random.Random(27)
-    cells = rng.sample(range(12 * 7), DOT_COUNT)
-    dots = [
-        Circle(
-            f"dot_{i}",
-            x=20 + 40 * (cell % 12) + rng.randint(-9, 9),
-            y=20 + 40 * (cell // 12) + rng.randint(-9, 9),
-            radius=8,
-            attributes={"fill": "#225c91", "stroke": "none"},
-        )
-        for i, cell in enumerate(cells)
-    ]
-    return GraphicPrompt(
-        text="How many dots did you see? Give your own estimate first.",
-        dimensions=[480, 280],
-        viewport_width=0.9,
-        max_viewport_height=0.4,
-        frames=[Frame(dots, duration=1.5), Frame([], activate_control_submit=True)],
-        prevent_control_submit=True,
-    )
 
 
 class EstimateNode(GraphChainNode):
@@ -67,7 +44,7 @@ class EstimateTrial(GraphChainTrial):
         first = self.node.generation == 0
         return ModularPage(
             "estimate",
-            dot_prompt() if first else self.revision_prompt(),
+            f"Earlier estimates: {self.contents}. What is yours?",
             NumberControl(),
             time_estimate=self.time_estimate,
             bot_response=lambda: (
@@ -77,50 +54,13 @@ class EstimateTrial(GraphChainTrial):
             ),
         )
 
-    def revision_prompt(self):
-        """Show the previous estimates, naming only people who gave one."""
-        rows = []
-        for vertex, node in self.incoming_nodes.items():
-            if node.output_without_responses:
-                source = "Carried over (no answer)"
-            else:
-                # Each occupied seat has one trial, even if its holder later left.
-                (trial,) = node.all_trials
-                name = trial.participant.pseudonym
-                source = Markup("{} {}").format(name.sticker_html, name.name)
-            rows.append(
-                Markup(
-                    '<div class="d-flex align-items-center gap-2 border-bottom py-2">'
-                    '{} <strong class="ms-auto">{}</strong></div>'
-                ).format(source, self.incoming_contents[vertex])
-            )
-        return Markup(
-            "<h3>Round {} of {}</h3>"
-            "<p>You estimated <strong>{} dots</strong> last round. "
-            "Here are the estimates from the seats beside you.</p>"
-            '<div class="mx-auto mb-3" style="max-width: 22rem">{}</div>'
-            "<p>How many dots do you think there were? You can keep your estimate or change it.</p>"
-        ).format(
-            self.node.generation + 1,
-            N_GENERATIONS,
-            self.own_content,
-            Markup("").join(rows),
-        )
-
 
 class Exp(psynet.experiment.Experiment):
-    label = "Graph chain vertex holders demo"
+    label = "Graph vertex holders"
     test_n_bots = GROUP_SIZE * N_GROUPS
     test_mode = "parallel"
 
     timeline = Timeline(
-        InfoPage(
-            "A pattern of dots will flash up just once. Estimate how many you see. "
-            "Then you’ll have two chances to revise your guess using estimates "
-            "from the seats beside you. Three of you sit in a circle of four. "
-            "The empty seat keeps its starting estimate.",
-            time_estimate=10,
-        ),
         SimpleGrouper(
             group_type="society",
             initial_group_size=GROUP_SIZE,
@@ -139,9 +79,6 @@ class Exp(psynet.experiment.Experiment):
             # Someone who stops answering leaves the group, and the rest carry on.
             sync_group_late_after=60,
             sync_group_late_action="leave_group",
-        ),
-        InfoPage(
-            f"There were {DOT_COUNT} dots. Thank you for playing!", time_estimate=3
         ),
     )
 
