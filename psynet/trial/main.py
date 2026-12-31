@@ -55,6 +55,7 @@ from ..error import (  # noqa  # Importing the error module is important to ensu
 from ..field import PythonDict, PythonObject, VarStore
 from ..page import InfoPage, UnsuccessfulEndPage, WaitPage, wait_while
 from ..participant import Participant
+from ..renames import RenamedAttribute, bridge_renamed_members, renamed_arguments
 from ..sync import (
     _TRIAL_MAKER_RELEASE_CANDIDATE_OPTIONS,
     INTERRUPTED_BY_RELEASE,
@@ -3895,6 +3896,23 @@ class NetworkTrialMaker(TrialMaker):
 
     state_class = NetworkTrialMakerState
 
+    network_class = RenamedAttribute("chain_class")
+    wait_for_networks = RenamedAttribute("wait_for_chains")
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        bridge_renamed_members(
+            cls,
+            {
+                "default_network_class": "default_chain_class",
+                "randomize_dimension_order_per_network": "randomize_dimension_order_per_chain",
+            },
+        )
+
+    @renamed_arguments(
+        network_class="chain_class",
+        wait_for_networks="wait_for_chains",
+    )
     def __init__(
         self,
         *,
@@ -4434,6 +4452,13 @@ class NetworkTrialMaker(TrialMaker):
         return res
 
 
+_RENAMED_NETWORK_MEMBERS = {
+    "async_post_grow_network": "async_post_grow",
+    "run_async_post_grow_network": "run_async_post_grow",
+    "balance_across_networks": "balance_across_chains",
+}
+
+
 class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
     """
     A network class to be used by :class:`~psynet.trial.main.NetworkTrialMaker`.
@@ -4493,6 +4518,10 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
         defines ``async_post_grow`` must set it to ``True`` or
         ``False``, or creating its trial maker fails.
     """
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        bridge_renamed_members(cls, _RENAMED_NETWORK_MEMBERS)
 
     def __repr__(self):
         return ("<Network-{}-{} with {} nodes>").format(
@@ -4675,6 +4704,9 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
             self.async_post_grow_network_failed = True
             raise
         self.async_post_grow_network_complete = True
+
+
+bridge_renamed_members(TrialNetwork, _RENAMED_NETWORK_MEMBERS)
 
 
 class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):

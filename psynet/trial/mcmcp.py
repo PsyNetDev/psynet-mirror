@@ -1,6 +1,7 @@
 import random
 from collections import Counter
 
+from ..renames import renamed_classes
 from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 
 
@@ -8,6 +9,8 @@ class MCMCPChain(Chain):
     """
     A Network class for MCMCP chains.
     """
+
+    polymorphic_identity = "psynet.trial.mcmcp.MCMCPNetwork"
 
     def make_definition(self):
         return {}
@@ -188,3 +191,6 @@ class MCMCPTrialMaker(ChainTrialMaker):
     @property
     def default_chain_class(self):
         return MCMCPChain
+
+
+__getattr__ = renamed_classes(__name__, {"MCMCPNetwork": "MCMCPChain"})

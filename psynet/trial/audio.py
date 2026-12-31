@@ -1,4 +1,5 @@
 from ..media import recode_wav
+from ..renames import renamed_classes
 from ..utils import get_logger
 from .record import (
     MediaImitationChain,
@@ -28,6 +29,8 @@ class AudioImitationChain(MediaImitationChain):
     """
     A Network class for audio imitation chains.
     """
+
+    polymorphic_identity = "psynet.trial.audio.AudioImitationChainNetwork"
 
     pass
 
@@ -62,3 +65,8 @@ class AudioImitationChainTrialMaker(MediaImitationChainTrialMaker):
     @property
     def default_chain_class(self):
         return AudioImitationChain
+
+
+__getattr__ = renamed_classes(
+    __name__, {"AudioImitationChainNetwork": "AudioImitationChain"}
+)

@@ -22,6 +22,7 @@ from sqlalchemy import Column, func
 from sqlalchemy.orm import declared_attr, deferred
 
 from psynet.field import PythonObject
+from psynet.renames import renamed_arguments
 from psynet.trial import ChainNode
 from psynet.trial.chain import ChainTrial, _trial_order_docs_url, _uses_planned_order
 from psynet.trial.main import TrialMaker
@@ -396,6 +397,12 @@ class CreateAndRateTrialMakerMixin(object):
     CREATOR_ROLE = "creator"
     RATER_ROLE = "rater"
 
+    # split_kwargs drops arguments that it doesn't know, so rename them first.
+    @renamed_arguments(
+        network_class="chain_class",
+        wait_for_networks="wait_for_chains",
+        allow_revisiting_networks_in_across_chains="allow_revisiting_chains",
+    )
     def __init__(self, **kwargs):
         if _uses_planned_order(kwargs.get("chain_order", "random")):
             raise ValueError(

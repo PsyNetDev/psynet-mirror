@@ -13,6 +13,7 @@ from sqlalchemy import Column, DateTime, Integer, String
 
 from ..asset import FileAsset
 from ..field import PythonDict, claim_var
+from ..renames import renamed_classes
 from ..utils import get_logger
 from .imitation_chain import (
     ImitationChain,
@@ -206,6 +207,8 @@ class MediaImitationChain(ImitationChain):
     A Network class for media imitation chains.
     """
 
+    polymorphic_identity = "psynet.trial.record.MediaImitationChainNetwork"
+
     pass
 
 
@@ -260,3 +263,8 @@ class MediaImitationChainTrialMaker(ImitationChainTrialMaker):
     @property
     def default_chain_class(self):
         return MediaImitationChain
+
+
+__getattr__ = renamed_classes(
+    __name__, {"MediaImitationChainNetwork": "MediaImitationChain"}
+)

@@ -1,3 +1,4 @@
+from ..renames import renamed_classes
 from ..utils import get_logger
 from .record import (
     MediaImitationChain,
@@ -28,6 +29,8 @@ class CameraImitationChain(MediaImitationChain):
     """
     A Network class for camera imitation chains.
     """
+
+    polymorphic_identity = "psynet.trial.video.CameraImitationChainNetwork"
 
     media_extension = ".webm"
 
@@ -64,3 +67,8 @@ class CameraImitationChainTrialMaker(MediaImitationChainTrialMaker):
     @property
     def default_chain_class(self):
         return CameraImitationChain
+
+
+__getattr__ = renamed_classes(
+    __name__, {"CameraImitationChainNetwork": "CameraImitationChain"}
+)

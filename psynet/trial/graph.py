@@ -6,6 +6,7 @@ from sqlalchemy.orm import aliased
 
 from ..data import SQLBase, SQLMixin, register_table
 from ..field import PythonObject
+from ..renames import renamed_arguments, renamed_classes
 from ..sync import LateAction
 from ..utils import NoArgumentProvided
 from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
@@ -85,6 +86,8 @@ class GraphChain(Chain):
         Source seed to use when initializing the graph in the trialmaker.
 
     """
+
+    polymorphic_identity = "psynet.trial.graph.GraphChainNetwork"
 
     vertex_id = Column(Integer)
     source_seed = Column(PythonObject)
@@ -368,6 +371,10 @@ class GraphChainTrialMaker(ChainTrialMaker):
         E.g. {"vertices": [1,2], "edges": [{"origin": 1, "target": 2}], "blocks": {1: "block1", 2: "block2"], "participant_groups": {1: "group1", 2: "group2"}}
     """
 
+    @renamed_arguments(
+        wait_for_networks="wait_for_chains",
+        allow_revisiting_networks_in_across_chains="allow_revisiting_chains",
+    )
     def __init__(
         self,
         *,
@@ -698,3 +705,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 ]
             bundles = bundles + [{"vertex_id": center["vertex_id"], "bundle": bundle}]
         return bundles
+
+
+__getattr__ = renamed_classes(__name__, {"GraphChainNetwork": "GraphChain"})

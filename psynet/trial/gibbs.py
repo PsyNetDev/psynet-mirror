@@ -6,6 +6,7 @@ from sqlalchemy.orm import declared_attr, deferred
 
 from psynet.field import _PythonList
 
+from ..renames import renamed_classes
 from ..utils import get_logger
 from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 
@@ -16,6 +17,8 @@ class GibbsChain(Chain):
     """
     A Network class for Gibbs sampler chains.
     """
+
+    polymorphic_identity = "psynet.trial.gibbs.GibbsNetwork"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -440,3 +443,6 @@ class GibbsTrialMaker(ChainTrialMaker):
     @property
     def default_chain_class(self):
         return GibbsChain
+
+
+__getattr__ = renamed_classes(__name__, {"GibbsNetwork": "GibbsChain"})

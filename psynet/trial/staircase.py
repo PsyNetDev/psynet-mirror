@@ -4,6 +4,7 @@ from typing import Callable, Literal, Optional, Sequence, Type, Union
 from sqlalchemy import Boolean, Column, Float, Integer, String
 
 from ..field import PythonObject
+from ..renames import renamed_arguments
 from ..sync import LateAction
 from ..utils import NoArgumentProvided, get_args
 from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
@@ -198,6 +199,9 @@ class GeometricStaircaseTrialMaker(ChainTrialMaker):
     def default_chain_class(self):
         return GeometricStaircaseChain
 
+    @renamed_arguments(
+        network_class="chain_class",
+    )
     def __init__(
         self,
         *,

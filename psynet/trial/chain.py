@@ -58,6 +58,12 @@ from ..db import forbid_commits
 from ..field import PythonList, PythonObject, VarStore
 from ..page import wait_while
 from ..participant import Participant
+from ..renames import (
+    AttributeAlias,
+    RenamedAttribute,
+    renamed_arguments,
+    renamed_classes,
+)
 from ..sync import LateAction, SyncGroup
 from ..timeline import is_list_of
 from ..utils import (
@@ -423,6 +429,8 @@ class Chain(TrialNetwork):
         Most paradigms have this equal to 1.
         Set by default in the ``__init__`` function.
     """
+
+    polymorphic_identity = "psynet.trial.chain.ChainNetwork"
 
     nodes_can_spawn = True
 
@@ -823,13 +831,8 @@ class ChainNode(TrialNode):
         post_update=True,
     )
 
-    @property
-    def chain(self):
-        return self.network
-
-    @chain.setter
-    def chain(self, value):
-        self.network = value
+    chain = AttributeAlias("network")
+    chain_id = AttributeAlias("network_id")
 
     def __init__(
         self,
@@ -1244,13 +1247,8 @@ class ChainTrial(Trial):
     block_position = Column(Integer, index=True)
     block = Column(String, index=True)
 
-    @property
-    def chain(self):
-        return self.network
-
-    @chain.setter
-    def chain(self, value):
-        self.network = value
+    chain = AttributeAlias("network")
+    chain_id = AttributeAlias("network_id")
 
     def __init__(self, experiment, node, participant, *args, **kwargs):
         super().__init__(experiment, node, participant, *args, **kwargs)
@@ -1623,6 +1621,15 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     state_class = ChainTrialMakerState
 
+    allow_revisiting_networks_in_across_chains = RenamedAttribute(
+        "allow_revisiting_chains"
+    )
+
+    @renamed_arguments(
+        network_class="chain_class",
+        wait_for_networks="wait_for_chains",
+        allow_revisiting_networks_in_across_chains="allow_revisiting_chains",
+    )
     def __init__(
         self,
         *,
@@ -3371,3 +3378,6 @@ class ChainTrialMaker(NetworkTrialMaker):
         participated = participant.module_state.participated_networks
         if trial.network_id not in participated:
             participated.append(trial.network_id)
+
+
+__getattr__ = renamed_classes(__name__, {"ChainNetwork": "Chain"})

@@ -1,3 +1,4 @@
+from ..renames import renamed_classes
 from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 
 
@@ -5,6 +6,8 @@ class ImitationChain(Chain):
     """
     A Network class for imitation chains.
     """
+
+    polymorphic_identity = "psynet.trial.imitation_chain.ImitationChainNetwork"
 
     def make_definition(self):
         return {}
@@ -130,3 +133,6 @@ class ImitationChainTrialMaker(ChainTrialMaker):
     @property
     def default_chain_class(self):
         return ImitationChain
+
+
+__getattr__ = renamed_classes(__name__, {"ImitationChainNetwork": "ImitationChain"})

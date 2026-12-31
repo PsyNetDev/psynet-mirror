@@ -19,6 +19,7 @@ from ..modular_page import (
     ModularPage,
     VideoSliderControl,
 )
+from ..renames import renamed_classes
 from ..timeline import MediaSpec
 from ..utils import get_logger, linspace
 from .gibbs import GibbsChain, GibbsNode, GibbsTrial, GibbsTrialMaker
@@ -90,6 +91,8 @@ class MediaGibbsChain(GibbsChain):
         If ``granularity`` is equal to ``"custom"``, then the spacing of the
         stimuli is instead determined by the media generation function.
     """
+
+    polymorphic_identity = "psynet.trial.media_gibbs.MediaGibbsNetwork"
 
 
 class MediaGibbsTrial(GibbsTrial):
@@ -435,6 +438,8 @@ class MediaGibbsTrialMaker(GibbsTrialMaker):
 
 
 class AudioGibbsChain(MediaGibbsChain):
+    polymorphic_identity = "psynet.trial.media_gibbs.AudioGibbsNetwork"
+
     modality = "audio"
     pass
 
@@ -484,6 +489,8 @@ class AudioGibbsTrialMaker(MediaGibbsTrialMaker):
 
 
 class ImageGibbsChain(MediaGibbsChain):
+    polymorphic_identity = "psynet.trial.media_gibbs.ImageGibbsNetwork"
+
     modality = "image"
 
 
@@ -543,6 +550,8 @@ class ImageGibbsTrialMaker(MediaGibbsTrialMaker):
 
 
 class HtmlGibbsChain(MediaGibbsChain):
+    polymorphic_identity = "psynet.trial.media_gibbs.HtmlGibbsNetwork"
+
     modality = "html"
 
 
@@ -602,6 +611,8 @@ class HtmlGibbsTrialMaker(MediaGibbsTrialMaker):
 
 
 class VideoGibbsChain(MediaGibbsChain):
+    polymorphic_identity = "psynet.trial.media_gibbs.VideoGibbsNetwork"
+
     modality = "video"
 
 
@@ -653,3 +664,15 @@ class VideoGibbsTrialMaker(MediaGibbsTrialMaker):
     @property
     def default_chain_class(self):
         return VideoGibbsChain
+
+
+__getattr__ = renamed_classes(
+    __name__,
+    {
+        "MediaGibbsNetwork": "MediaGibbsChain",
+        "AudioGibbsNetwork": "AudioGibbsChain",
+        "ImageGibbsNetwork": "ImageGibbsChain",
+        "HtmlGibbsNetwork": "HtmlGibbsChain",
+        "VideoGibbsNetwork": "VideoGibbsChain",
+    },
+)
