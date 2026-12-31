@@ -65,12 +65,11 @@ Treat Sphinx warnings as errors with:
   psynet dev docs make --strict
 
 To read a merge request's rendered documentation, click **View app** on its
-page once the ``docs_preview`` job has passed. No sign-in is needed. The
-button moves to the latest version each time ``docs_preview`` passes, and a
-preview lasts about two weeks. If a merge request targets another feature
-branch, first start its ``docs`` job by hand. If there is no button, for
-example on a merge request from a fork, open the pipeline's ``docs_preview``
-job and follow the link at the end of its log.
+page once the ``docs_preview`` job has passed. No sign-in is needed for
+branches of the main PsyNet project. Previews last about two weeks. If a merge
+request targets another feature branch, first start its ``docs`` job by hand.
+If there is no button, for example on a merge request from a fork, open the
+pipeline's ``docs_preview`` job and follow the link at the end of its log.
 
 To check documentation links, run:
 
