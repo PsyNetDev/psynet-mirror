@@ -112,6 +112,11 @@ class Exp(psynet.experiment.Experiment):
             (empty,) = [v for v, node in nodes[0].items() if not node.viable_trials]
             for generation in range(N_GENERATIONS):
                 for vertex, node in nodes[generation].items():
+                    if generation > 0:
+                        assert node.incoming_nodes == {
+                            v: nodes[generation - 1][v]
+                            for v in node.incoming_vertex_ids
+                        }
                     child = nodes[generation + 1][vertex]
                     if vertex == empty:
                         # Nobody holds it, so it keeps its estimate, and says so.
