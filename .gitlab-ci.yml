@@ -683,14 +683,59 @@ docs:
     - *stacked_mr_manual
     - !reference [.default_rules, rules]
   script:
+    - echo "DOCS_JOB_ID=$CI_JOB_ID" > docs_job.env
     - psynet dev docs make --strict
     - psynet dev docs linkcheck --no-clean
+  after_script:
+    # When this job passes, only `docs_preview` needs the HTML, so keep it
+    # only in merge request pipelines outside merge trains.
+    - |
+      case "$CI_JOB_STATUS:${CI_MERGE_REQUEST_EVENT_TYPE:-none}" in
+        success:none|success:merge_train) rm -rf docs/_build/html docs/_build/linkcheck ;;
+      esac
   artifacts:
-    when: on_failure
+    when: always
     paths:
       - docs/_build/html/
       - docs/_build/linkcheck/
-    expire_in: 1 week
+    reports:
+      dotenv: docs_job.env
+    expire_in: 2 weeks
+
+# Link each merge request to its rendered docs with a "View app" button.
+# GitLab already serves the HTML artifacts of the `docs` job, so this job
+# deploys nothing; it only records their address. It is separate from `docs`
+# so that `master`, tags and merge trains, where `docs` may be skipped without
+# building any HTML, never change the link.
+docs_preview:
+  image: python:3.14-alpine
+  stage: test
+  needs:
+    - docs
+  services: []
+  variables:
+    GIT_STRATEGY: none
+  before_script: []
+  script:
+    - test -f docs/_build/html/index.html
+    # Artifact addresses use the project path without its top-level group.
+    - DOCS_PREVIEW_URL="https://$CI_PROJECT_ROOT_NAMESPACE.$CI_PAGES_DOMAIN/-/${CI_PROJECT_PATH#*/}/-/jobs/$DOCS_JOB_ID/artifacts/docs/_build/html/index.html"
+    - echo "DOCS_PREVIEW_URL=$DOCS_PREVIEW_URL" > docs_preview.env
+    - echo "Rendered docs at $DOCS_PREVIEW_URL"
+  environment:
+    name: docs/mr-$CI_MERGE_REQUEST_IID
+    url: $DOCS_PREVIEW_URL
+    deployment_tier: development
+    auto_stop_in: 2 weeks
+  artifacts:
+    reports:
+      dotenv: docs_preview.env
+  allow_failure: true
+  rules:
+    - *skip_nightly_mr
+    - if: $CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
 # Weekly strict linkcheck on the default branch. The `docs` job above fails
 # only on links that mean the docs are wrong (internal links, missing
