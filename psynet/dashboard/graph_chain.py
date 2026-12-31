@@ -76,8 +76,9 @@ def graph_chain_dashboard_data(trial_maker):
         )
     )
     populations = {p.number: p for p in trial_maker.populations}
-    ended = _ended_populations(populations.values()) if held else set()
+    ended, short = _group_states(populations.values()) if held else (set(), {})
     nodes = _node_states(trial_maker, populations, ended, planned)
+    _show_newcomer_waits(nodes, short)
     return {
         "trial_maker_id": trial_maker.id,
         "plans_generations": trial_maker.plans_generations and not held,
@@ -164,16 +165,43 @@ def _population_data(trial_maker, population, nodes, vertices, edges, generation
     }
 
 
-def _ended_populations(populations):
-    """Return the numbers of the populations whose sync group has closed."""
-    active = {
-        group_id
-        for (group_id,) in db.session.query(SyncGroup.id).filter(
+def _group_states(populations):
+    """Return the populations whose group has closed, and those whose group waits for newcomers.
+
+    The first is a set of population numbers. The second gives, by population
+    number, how many members the group has and how many it waits for at the
+    round barrier: see :func:`psynet.sync._group_barrier_outcome`, whose
+    ``top_up_wait`` this ignores.
+    """
+    groups = {
+        group.id: group
+        for group in SyncGroup.query.filter(
             SyncGroup.id.in_([p.sync_group_id for p in populations if p.sync_group_id]),
             SyncGroup.active.is_(True),
         )
     }
-    return {p.number for p in populations if p.sync_group_id not in active}
+    ended, short = set(), {}
+    for population in populations:
+        group = groups.get(population.sync_group_id)
+        if group is None:
+            ended.add(population.number)
+        elif group.accepts_top_ups:
+            members = group.n_active_participants
+            needed = max(group.quorum or 1, group.target_group_size or 0)
+            if members < needed:
+                short[population.number] = {"members": members, "needed": needed}
+    return ended, short
+
+
+def _show_newcomer_waits(nodes, short):
+    """Say that a population waits for newcomers once no member is still answering."""
+    for number, counts in short.items():
+        states = nodes.get(number, [])
+        if any(state["status"] in ("collecting", "processing") for state in states):
+            continue
+        for state in states:
+            if state["status"] == "waiting":
+                state["waiting_for"] = {"incoming": [], "newcomers": counts}
 
 
 def _node_states(trial_maker, populations, ended, planned):
@@ -220,8 +248,6 @@ def _node_states(trial_maker, populations, ended, planned):
         if key not in shown or rank > shown[key][0]:
             shown[key] = (rank, row)
 
-    if holders:
-        started_rounds = {(nodes[i].population, nodes[i].degree) for i in trials}
     head_generations = {
         network.id: nodes[network.head_id].degree
         for network in networks.values()
@@ -297,17 +323,13 @@ def _node_states(trial_maker, populations, ended, planned):
             and not n_pending
             and not any(t["status"] == "complete" for t in answers)
         ):
-            # If the plan removed every member's vertex, the round starts only
-            # once pending newcomers are admitted.
-            started = (network.population, node.degree) in started_rounds
             state["status"] = "waiting"
             state["waiting_for"] = {
                 "incoming": [],
                 "unplanned": False,
-                "round": started,
-                "vacant": started and not answers,
+                "round": True,
+                "vacant": not answers,
                 "no_answer": bool(answers),
-                "newcomers": not started,
             }
         elif not ready:
             state["status"] = "collecting"

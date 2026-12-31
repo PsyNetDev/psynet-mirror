@@ -3554,11 +3554,42 @@ def test_vertex_holders_newcomers_play_after_the_plan_removes_every_member(db_se
     assert group.n_active_participants == 0
     nodes = trial_maker.dashboard_data()["populations"][0]["nodes"]
     (head,) = [n for n in nodes if n["generation"] == 1 and n["vertex_id"] == 2]
-    assert head["waiting_for"]["newcomers"] and not head["waiting_for"]["round"]
+    assert head["waiting_for"]["newcomers"] == {"members": 0, "needed": 1}
     # A newcomer who was pending meanwhile plays the round nobody played.
     group.add_participant(c)
     assert play_round(trial_maker, group, [c]) == {c: 2}
     assert c.current_trial.node.degree == 1
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("setting", ["quorum", "target_group_size"])
+def test_dashboard_says_when_a_short_group_waits_for_newcomers(db_session, setting):
+    trial_maker = held_trial_maker(replace_leavers=True)
+    a, b, c = [new_participant() for _ in range(3)]
+    group = holders_group([a, b, c])
+    group.accepts_top_ups = True
+    setattr(group, setting, 2)
+
+    def waits():
+        nodes = trial_maker.dashboard_data()["populations"][0]["nodes"]
+        return [(n["waiting_for"] or {}).get("newcomers") for n in nodes]
+
+    play_round(trial_maker, group, [a, b, c], unfinished=[a, b, c])
+    group.remove_participant(b, reason="late")
+    group.remove_participant(c, reason="late")
+    # a is still answering, so the round isn't waiting for anyone else yet.
+    assert waits() == [None, None, None]
+    trial = a.current_trial
+    trial.answer = a.id
+    trial.complete = trial.finalized = True
+    db.session.flush()
+    assert waits() == [{"members": 1, "needed": 2}] * 3
+    group.add_participant(new_participant())
+    group.check_numbers()
+    assert waits() == [None, None, None]
 
 
 @pytest.mark.parametrize(

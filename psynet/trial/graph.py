@@ -921,7 +921,11 @@ class GraphChainNode(_SeedBundleMixin, ChainNode):
         return _population_label(self.trial_maker_id, self.population)
 
     def dashboard_summary(self) -> str:
-        """Return a short description of this node's content for the graph chain dashboard."""
+        """Return a short description of this node's content for the graph chain dashboard.
+
+        This runs for every node at each refresh, so don't query the database
+        here: it would be slow, and a failed query would break the page.
+        """
         return repr(self.own_content)
 
     @property

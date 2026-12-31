@@ -383,7 +383,8 @@
             return `Waiting for ${count} repeat trial${count === 1 ? "" : "s"}. Repeats do not count toward the target.`;
         }
         if (node.waiting_for.newcomers) {
-            return "Waiting for newcomers to start the round.";
+            const { members, needed } = node.waiting_for.newcomers;
+            return `Waiting for newcomers: the group has ${members} of the ${needed} member${needed === 1 ? "" : "s"} it needs.`;
         }
         if (node.waiting_for.vacant) {
             return `Nobody holds this vertex in round ${next - 1}, so once the group finishes the round it passes on content_without_responses.`;
@@ -410,7 +411,9 @@
         let html = reasons.length
             ? `Waiting to ${action} because ${reasons.join(" and ")}.`
             : `About to ${action} into generation ${next}.`;
-        if ((node.waiting_for.unplanned || node.waiting_for.unscored) && data.waits_for_previous_generation) {
+        const errorHint = " If this doesn't change, look for an error on the Monitor > Errors page.";
+        const undecided = node.waiting_for.unplanned || node.waiting_for.unscored;
+        if (undecided && data.waits_for_previous_generation) {
             const missing = new Set(data.unfinished_vertices[next - 1]);
             const unfinished = data.nodes.filter(
                 (n) => missing.has(n.vertex_id) && !incoming.includes(n.vertex_id)
@@ -420,8 +423,10 @@
                 const held = unfinished.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} (${escapeHtml(blockerLabel(n))})`);
                 html += ` Generation ${next} waits for every vertex to finish generation ${next - 1}. Still unfinished: ${held.join(", ")}.`;
             } else if (!missing.size) {
-                html += " If this doesn't change, look for an error on the Monitor > Errors page.";
+                html += errorHint;
             }
+        } else if (!incoming.length && (undecided || node.status === "not_started")) {
+            html += errorHint;
         }
         const roots = rootBlockers(node);
         const direct = roots.every((n) => incoming.includes(n.vertex_id) && n.generation === next - 1);

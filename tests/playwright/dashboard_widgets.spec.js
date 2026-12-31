@@ -105,6 +105,17 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
     }
     stored.output = "done";
     data.populations[1].unfinished_vertices = { 0: [pending.vertex_id] };
+    // Vertex 1 failed at generation 1 and will be replaced from generation 0,
+    // which is what holds vertex 0 up. Only the plan holds vertex 2 up.
+    const retrying = { ...initial, number: 2, label: "Retrying", max_generation: 1, planned_generations: [1], unfinished_vertices: { 1: [] } };
+    const node = (vertex_id, generation, fields) => ({ ...initial.nodes[0], vertex_id, generation, output: null, waiting_for: null, ...fields });
+    retrying.nodes = [
+      node(1, 0, { status: "collecting" }),
+      node(1, 1, { status: "failed", network_failed: false, replaced_from_generation: 0 }),
+      node(0, 1, { status: "waiting", waiting_for: { incoming: [1] } }),
+      node(2, 1, { status: "waiting", output: "done", waiting_for: { incoming: [], unplanned: true } })
+    ];
+    data.populations.push(retrying);
     await page.route("**/dashboard/trial_maker/data?*", route => route.fulfill({ json: data }));
 
     const live = page.locator("#graph-chain-live");
@@ -152,6 +163,15 @@ test("graph dashboard follows growth and lets you inspect earlier generations", 
     await page.locator(`td[data-vertex="${waiting.vertex_id}"][data-generation="0"]`).click();
     await expect(details).toContainText(`vertex ${pending.vertex_id} (repeat pending)`);
     await expect(details).not.toContainText(`vertex ${stored.vertex_id} (repeat pending)`);
+    await population.selectOption("2");
+    const cell = (vertex, generation) => page.locator(`td[data-vertex="${vertex}"][data-generation="${generation}"]`);
+    await cell(1, 1).click();
+    await expect(details).toContainText("This node failed and will be replaced");
+    await cell(0, 1).click();
+    await expect(details).toContainText("Waiting on vertex 1 at generation 0");
+    await expect(details).not.toContainText("Errors page");
+    await cell(2, 1).click();
+    await expect(details).toContainText("Monitor > Errors page");
     await population.selectOption("0");
     await live.check();
     await expect(change).toContainText("added vertices 4");
