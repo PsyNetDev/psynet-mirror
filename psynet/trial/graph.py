@@ -1837,7 +1837,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         from ..experiment import Experiment
 
         reported = self.__dict__.setdefault("_reported_growth_errors", set())
-        if message in reported:
+        key = (message, type(error))
+        if key in reported:
             logger.warning("%s (%s: %s)", message, type(error).__name__, error)
             return
         logger.error(message)
@@ -1852,7 +1853,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         def after_commit():
             # Only once the error record is saved, so a rolled-back poll
             # reports the error again.
-            reported.add(message)
+            reported.add(key)
             notify()
 
         _call_after_commit(after_commit)
@@ -2198,11 +2199,13 @@ class GraphChainTrialMaker(ChainTrialMaker):
             )
 
         vertex_id, population = network.vertex_id, network.population
+        generation = network.head.degree + 1
         succeeded = self._try_growth_step(
             f"{type(self).__name__} growing a vertex",
             grow,
             f"Trial maker {self.id!r} could not grow vertex {vertex_id} of "
-            f"population {population}; retrying on the next poll.",
+            f"population {population} to generation {generation}; retrying on the "
+            "next poll.",
         )
         return succeeded and grown
 
