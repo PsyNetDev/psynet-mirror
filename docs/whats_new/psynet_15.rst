@@ -126,11 +126,16 @@ Chains are called chains
 **PsyNet's names now say "chain" where they said "network".** A "network" was
 how PsyNet stored a chain, and the word also suggested a social network. The
 old names keep working until PsyNet 16, with a warning that points at the
-line to change. Two uses need changing now: set a renamed class attribute,
-such as ``run_async_post_grow_network``, in the class body rather than on the
-finished class, and write ``relationship("psynet.trial.chain.Chain")`` instead
-of ``relationship("ChainNetwork")`` in a table of your own. Rename these in
-your experiment:
+line to change. Three uses need changing now:
+
+- set a renamed class attribute, such as ``run_async_post_grow_network``, in
+  the class body rather than on the finished class;
+- write ``relationship("psynet.trial.chain.Chain")`` instead of
+  ``relationship("ChainNetwork")`` in a table of your own;
+- import a chain class by name if you relied on ``import *``, for example
+  ``from psynet.trial.gibbs import GibbsChain``.
+
+Rename these in your experiment:
 
 .. list-table::
    :header-rows: 1
@@ -180,14 +185,18 @@ For example:
 
     GibbsTrialMaker(chain_class=ColorChain, wait_for_chains=True, ...)
 
+You don't have to rename your own classes, such as ``ColorNetwork`` above. The
+database and exports record each chain's class by name, so if you will load
+data collected before the change (``psynet load`` or ``--archive``), keep the
+old class name: PsyNet can't match the stored chains to a renamed class.
+
 Use ``node.chain`` and ``trial.chain`` for a node's or trial's chain, and
 ``chain_id`` for its ID. They also work in queries, such as
 ``MyTrial.query.filter_by(chain=chain)``. ``node.network`` and
 ``trial.network`` stay, without a warning.
 
 **Exports say "chain" too, so analysis scripts that read their files need
-changing.** These names are different in every export made with PsyNet 15,
-including one of data that you loaded from an older export:
+changing.** These names are different in exports made with PsyNet 15:
 
 .. list-table::
    :header-rows: 1
@@ -221,7 +230,7 @@ including one of data that you loaded from an older export:
      - ``participated_chains``, ``planned_chain_ids``
    * - Names of files in ``assets/``
      - ``network_3__degree_1__...``
-     - ``chain_3__degree_1__...``
+     - ``chain_3__degree_1__...``, for assets created with PsyNet 15
 
 ``manifest.json`` uses the new names as well. ``load_export_table`` gives
 older exports the new names, so a script that uses it can read both. If your

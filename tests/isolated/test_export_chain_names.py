@@ -158,7 +158,9 @@ class TestExport:
         _make_old(export / "database", tmp_path / "old")
         old = str(tmp_path / "old")
         assert load_export_table(old, "node")["chain_id"].notna().all()
-        assert "async_post_grow_requested" in load_export_table(old, "chain")
+        assert load_export_table(old, "chain").equals(
+            load_export_table(str(export), "chain")
+        )
         assert load_export_table(str(export), "network").equals(
             load_export_table(str(export), "chain")
         )

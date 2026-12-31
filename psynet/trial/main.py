@@ -3904,6 +3904,9 @@ class NetworkTrialMaker(TrialMaker):
         bridge_renamed_members(
             cls,
             {
+                "network_class": "chain_class",
+                "wait_for_networks": "wait_for_chains",
+                "allow_revisiting_networks_in_across_chains": "allow_revisiting_chains",
                 "default_network_class": "default_chain_class",
                 "randomize_dimension_order_per_network": "randomize_dimension_order_per_chain",
             },

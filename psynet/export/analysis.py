@@ -10,7 +10,7 @@ from typing import Optional, Union
 import pandas as pd
 from jsonpickle.tags import JSON_KEY
 
-from .names import exported_column_names, stored_table_name
+from .names import CHAIN_TYPES, exported_column_names, stored_table_name
 from .paths import (
     is_zip_path,
     resolve_database_dir,
@@ -31,6 +31,8 @@ def _read_table_csv(handle, table) -> pd.DataFrame:
         true_values=_CSV_TRUE_VALUES,
         false_values=_CSV_FALSE_VALUES,
     )
+    if table == "network" and "type" in data:
+        data["type"] = data["type"].replace(CHAIN_TYPES)
     return data.rename(columns=exported_column_names(table, data.columns))
 
 
@@ -53,7 +55,8 @@ def load_export_table(
     -----
     Exports made before PsyNet 15 say ``network`` where newer ones say
     ``chain``. This function finds their ``network`` table as ``chain``, and
-    gives their columns the new names, for example ``chain_id``.
+    gives their columns, and PsyNet's own chain classes in ``type``, the new
+    names, for example ``chain_id``.
 
     Boolean cells are parsed as bool, whether the CSV uses ``True`` / ``False``
     (current exports) or PostgreSQL COPY's ``t`` / ``f`` (archives from PsyNet

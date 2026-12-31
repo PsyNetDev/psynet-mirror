@@ -294,6 +294,25 @@ def test_old_names_of_plain_attributes_can_be_set_and_read_on_instances():
         assert maker.randomize_dimension_order_per_network == "changed"
 
 
+def test_old_names_see_methods_replaced_on_an_instance():
+    chain = Chain.__new__(Chain)
+    chain.__dict__["balance_across_chains"] = lambda values: "replaced"
+    with pytest.warns(FutureWarning, match="balance_across_networks"):
+        assert chain.balance_across_networks([1]) == "replaced"
+
+
+def test_class_defaults_under_old_argument_names():
+    with pytest.warns(FutureWarning, match="WithDefault.wait_for_networks"):
+
+        class WithDefault(ChainTrialMaker):
+            wait_for_networks = False
+
+    assert WithDefault.wait_for_chains is False
+    maker = _maker(WithDefault, wait_for_chains=True)
+    with pytest.warns(FutureWarning, match="WithDefault.wait_for_networks"):
+        assert maker.wait_for_networks is True
+
+
 def test_every_kind_of_member_works_by_its_old_name():
     with pytest.warns(FutureWarning, match="StaticMethod.balance_across_networks"):
         assert StaticMethod.__new__(StaticMethod).balance_across_networks([1]) == [1]

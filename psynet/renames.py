@@ -121,10 +121,11 @@ class _RenamedMember:
     def __get__(self, instance, owner):
         self._warn()
         member = self.owner.__dict__[self.new]
+        if instance is not None and not isinstance(member, property):
+            if self.new in vars(instance):
+                return vars(instance)[self.new]
         if hasattr(type(member), "__get__"):
             return member.__get__(instance, owner)
-        if instance is not None and self.new in vars(instance):
-            return vars(instance)[self.new]
         return member
 
     def __set__(self, instance, value):
@@ -145,7 +146,9 @@ def bridge_renamed_members(cls, renames):
     for klass in reversed(cls.__mro__):
         for old, new in renames.items():
             has_old, has_new = old in klass.__dict__, new in klass.__dict__
-            if has_old == has_new:
+            if has_old == has_new or isinstance(
+                klass.__dict__.get(old), RenamedAttribute
+            ):
                 continue
             if has_old:
                 _warn(f"{klass.__name__}.{old}", new)
