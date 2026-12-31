@@ -1,3 +1,11 @@
+"""
+A graph chain whose nodes are answered by teams of two playing a live game.
+
+``summarize_trials`` turns the game's outcome, which is every teammate's
+answer, into the node's output. If time runs out before anyone guesses, the
+node keeps its own content.
+"""
+
 from statistics import mean
 from typing import List
 
@@ -23,8 +31,6 @@ N_GENERATIONS = 2
 # Two chains of teams, each learning from the other's previous team.
 NETWORK = complete(2)
 STARTING_ESTIMATES = {0: 20, 1: 80}
-# jar-0.webp and jar-1.webp show opposite sides of the same pile.
-BEAN_COUNT = 57
 
 
 class Guess(LiveMessage):
@@ -92,24 +98,12 @@ class EstimateTrial(GraphChainTrial):
             page=LiveGamePage(
                 "team_estimate",
                 tags.div(
-                    tags.h3("How many jelly beans are in the jar?"),
-                    tags.img(
-                        id="jar",
-                        alt="Glass jar filled with colourful jelly beans",
-                        style="height: min(31vh, 260px); max-width: 100%; object-fit: contain",
-                    ),
+                    tags.h3("Guess the number"),
                     tags.p(
                         f"{source}: ",
                         tags.strong(" and ".join(map(str, previous))),
-                        cls="mt-2",
                     ),
-                    tags.div(
-                        tags.span(id="partner-sticker"),
-                        tags.span(
-                            "Joining your teammate…", id="game-status", role="status"
-                        ),
-                        cls="d-flex justify-content-center align-items-center gap-2 mb-3",
-                    ),
+                    tags.div("Joining your teammate…", id="game-status", role="status"),
                     tags.div(
                         tags.input_(
                             type="number",
@@ -117,20 +111,15 @@ class EstimateTrial(GraphChainTrial):
                             step=1,
                             required=True,
                             id="guess-number",
-                            aria_label="Your estimate in beans",
-                            cls="form-control",
-                            style="max-width: 8em",
+                            aria_label="Your guess",
                         ),
                         tags.button(
                             "Submit guess",
                             type="button",
                             id="guess",
-                            cls="btn btn-primary",
                         ),
-                        cls="d-flex justify-content-center gap-2",
                     ),
                     tags.p(id="game-error", role="alert", cls="text-danger"),
-                    cls="text-center",
                 ),
                 module="/static/team-estimate.js",
                 time_estimate=self.time_estimate,
@@ -140,25 +129,17 @@ class EstimateTrial(GraphChainTrial):
     def show_feedback(self, experiment, participant):
         if self.answer and self.answer["estimate"] is not None:
             return InfoPage(
-                f"Your team estimated {self.answer['estimate']} jelly beans. "
-                f"The jar holds {BEAN_COUNT}.",
+                f"Your team guessed {self.answer['estimate']} on average.",
                 time_estimate=3,
             )
 
 
 class Exp(psynet.experiment.Experiment):
-    label = "Graph chain live game demo"
+    label = "Graph chain live game"
     test_n_bots = TEAM_SIZE * len(NETWORK["vertices"]) * N_GENERATIONS
     test_mode = "parallel"
 
     timeline = Timeline(
-        InfoPage(
-            "You and a teammate will see opposite sides of the same jar. "
-            "Each of you will guess how many jelly beans are inside, including "
-            "the ones you can’t see. We’ll average your guesses to get your team’s "
-            "estimate. Later teams can use it to help them decide.",
-            time_estimate=10,
-        ),
         SimpleGrouper(group_type="team", initial_group_size=TEAM_SIZE),
         GraphChainTrialMaker(
             id_="team_estimates",
@@ -177,7 +158,6 @@ class Exp(psynet.experiment.Experiment):
             wait_for_networks=True,
             sync_group_type="team",
         ),
-        InfoPage("You finished the experiment!", time_estimate=0),
     )
 
     def test_check_bots(self, bots: List[Bot]):

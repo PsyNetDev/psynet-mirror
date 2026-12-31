@@ -303,21 +303,6 @@ Chains
     ``GraphChainTrialMaker`` with chains on a lattice, using necklaces of
     colored beads, in two independent populations. :ref:`graph_chains`.
 
-`experiments/graph_turnover <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/experiments/graph_turnover>`__
-    Lineage turnover in a graph of transmission chains: each generation,
-    the lineage whose estimate strays furthest from the group's ends, and a
-    newcomer starts from two random lineages' estimates.
-    :ref:`graph_chains`.
-
-`features/graph_network_changes <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/graph_network_changes>`__
-    ``GraphChainTrialMaker.plan_generation`` adding a row to a grid and
-    then removing a corner, on a fixed schedule. :ref:`graph_chains`.
-
-`features/graph_live_game <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/graph_live_game>`__
-    Teams of two answer each node of a ``GraphChainTrialMaker`` by playing a
-    live game, and each team's estimate passes to the next team down its
-    chain and along its link. :doc:`/design/transmission_networks`.
-
 `features/graph_vertex_holders <https://gitlab.com/PsyNetDev/PsyNet/-/tree/master/demos/features/graph_vertex_holders>`__
     The same people throughout: groups of three each hold three vertices of
     their own four-person ring for every round, and the empty vertex keeps

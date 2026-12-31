@@ -1,1 +1,1 @@
-Updated the transmission network demos with a jelly bean guessing game, brief dot-counting tasks, a radio listening task and a necklace memory task. The multiplayer demos now use PsyNet’s animal stickers and pseudonyms to identify teammates and neighbours.
+The `experiments/graph` demo now uses a necklace memory task. The multiplayer demos now use PsyNet’s animal stickers and pseudonyms to identify teammates and neighbours.
