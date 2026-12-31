@@ -44,7 +44,7 @@ test("missing answer expires and the unaffected imitation chain completes @inpla
         await p.locator("#next-button").click();
       }
     }
-    // The fixture also checks persisted failure/finalization, separate networks,
+    // The fixture also checks persisted failure/finalization, separate chains,
     // skipped analysis of missing media, and the ordinary 2/3 performance score.
     await expect(p.locator("#main-body")).toContainText("Chain checks passed.", {timeout:60000});
     expect(uploads).toBe(3);
