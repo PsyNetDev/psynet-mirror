@@ -237,9 +237,10 @@ older exports the new names, so a script that uses it can read both. If your
 experiment defines its own ``chain`` table, or a ``chain_id`` column on one of
 these tables, the old name stays for that one.
 
-``chain.csv`` has some rows that aren't chains: PsyNet keeps the trials that
-a module makes with :meth:`Trial.cue <psynet.trial.main.Trial.cue>` under one
-row, whose ``type`` is ``psynet.trial.main.GenericTrialNetwork`` and whose
+``chain.csv`` has some rows that aren't chains. They hold the nodes of trials
+made with :meth:`Trial.cue <psynet.trial.main.Trial.cue>`, and a module can
+have several: usually one for each node that you give the module. Their
+``type`` is ``psynet.trial.main.GenericTrialNetwork`` and their
 ``trial_maker_id`` is empty.
 
 The live database keeps the ``network`` table and the ``network_id`` columns,
