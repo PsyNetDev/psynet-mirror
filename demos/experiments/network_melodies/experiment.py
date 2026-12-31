@@ -48,7 +48,7 @@ def get_timeline():
             network_structure=POPULATIONS,
             chain_type="across",
             # One trial each, so that what a participant heard reaches other
-            # villages only through the melody they sing.
+            # villages only through the melody they play.
             expected_trials_per_participant=1,
             max_trials_per_participant=1,
             chains_per_participant=1,

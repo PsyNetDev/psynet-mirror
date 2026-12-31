@@ -58,14 +58,22 @@ def get_timeline():
             check_performance_every_trial=False,
             n_generations=N_ROUNDS,
             sync_group_type="society",
+            # Someone who stops answering leaves the group, and the rest carry on.
+            sync_group_late_after=120,
+            sync_group_late_action="leave_group",
         ),
         InfoPage("Thank you, you finished the experiment!", time_estimate=0),
     )
 
 
-def network_for_group(population_number):
+def network_for_group(group, population_number):
     """Start every group on a ring, alternating between the two conditions."""
-    return ring(GROUP_SIZE, label=CONDITIONS[population_number % len(CONDITIONS)])
+    # Someone may have left since the group formed. An empty place on the ring
+    # would cost its neighbours points for someone they can't see.
+    return ring(
+        len(group.participants),
+        label=CONDITIONS[population_number % len(CONDITIONS)],
+    )
 
 
 def to_action(answer):

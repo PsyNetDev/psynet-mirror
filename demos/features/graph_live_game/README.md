@@ -9,6 +9,8 @@ Two teammates see opposite views of the same jar of jelly beans. They see
 the two starting estimates or, later, the two previous teams' estimates.
 Each guesses the total privately. They then learn their team's rounded mean
 and the actual count. Both chains receive the team estimate, not the count.
+If a team runs out of time before anyone guesses, its chain keeps the previous
+team's estimate.
 
 ## What it shows
 
@@ -22,7 +24,8 @@ and the actual count. Both chains receive the team estimate, not the count.
 ## Data you get
 
 The node and trial tables, with each trial's `sync_group_id` identifying the
-team, and the live game's own records of each game.
+team, and the live game's own records of each game. A trial whose answer has
+an `estimate` of `None` belongs to a team that didn't guess.
 
 ## Usage
 

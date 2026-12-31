@@ -17,7 +17,10 @@ next necklace.
   one population.
 - Blocks and participant groups on a graph: each row of the grid is a block
   and each column a participant group, so each participant answers one
-  vertex in each row of their column.
+  vertex in each row of their column. These vertices are linked, so
+  participants can also carry ideas between them in memory. If your study
+  needs chains to influence each other only along the links, give each
+  participant one trial.
 
 ## Data you get
 

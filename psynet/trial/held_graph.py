@@ -39,6 +39,7 @@ from .graph import (
     GraphChainTrial,
     GraphChainTrialMaker,
     GraphChainVertex,
+    _check_structure,
 )
 from .main import TrialNode, _PrepareTrialBarrier, _record_sync_group
 
@@ -101,6 +102,13 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
 
     sync_group_type
         The type of group whose members hold the vertices.
+
+    sync_group_late_after
+        How long, in seconds, a member may hold up a round before
+        ``sync_group_late_action`` applies to them. Set this for most studies:
+        without it, members who wait more than ``sync_group_max_wait_time``
+        (45 seconds by default) are failed, including members without a
+        vertex, who wait for the whole round.
 
     n_generations
         How many rounds the group plays. The final nodes, at generation
@@ -203,7 +211,8 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         )
 
     # Members who sit out a round wait at the round's barrier, whose own
-    # settings limit the wait. A class attribute, because the timeline is
+    # settings limit the wait: 45 seconds by default, or no limit with
+    # ``sync_group_late_after``. A class attribute, because the timeline is
     # built during ``__init__``.
     max_time_waiting_for_trial = None
 
@@ -215,6 +224,8 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
                 "one network structure, or a function that returns one for a "
                 "group, not a list."
             )
+        if not callable(network_structure):
+            _check_structure(id_, network_structure)
         return []
 
     @property

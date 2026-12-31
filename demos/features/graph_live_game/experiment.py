@@ -73,7 +73,8 @@ class EstimateNode(GraphChainNode):
     def summarize_trials(self, trials, experiment, participant):
         # Each teammate's answer is the game's outcome, so they all agree.
         (estimate,) = {trial.answer["estimate"] for trial in trials}
-        return estimate
+        # If time ran out before anyone guessed, the lineage keeps its estimate.
+        return self.own_content if estimate is None else estimate
 
 
 class EstimateTrial(GraphChainTrial):

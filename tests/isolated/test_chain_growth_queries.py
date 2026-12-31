@@ -2497,16 +2497,29 @@ def test_failing_a_graph_node_whose_output_was_read_fails_its_chain(
 
 
 @pytest.mark.parametrize(
-    "edges, message",
+    "structure, message",
     [
-        ([{"origin": 1, "target": 2}] * 2, "repeats the edges"),
-        ([{"origin": 1, "target": 1}], "itself"),
+        ({"edges": [{"origin": 1, "target": 2}] * 2}, "repeats the edges"),
+        ({"edges": [{"origin": 1, "target": 1}]}, "itself"),
+        ({"edges": [{"origin": 1, "target": 5}]}, "vertex 5, which isn't in"),
+        ({"vertices": [1, 1]}, "repeats the vertices"),
+        ({"blocks": {"1": "a"}}, "'blocks' names vertices"),
+        ({"participant_groups": {3: "a"}}, "'participant_groups' names vertices"),
     ],
 )
-def test_graph_network_structure_refuses_invalid_edges(edges, message):
-    trial_maker = make_graph_trial_maker({"vertices": [1, 2], "edges": edges})
+@pytest.mark.parametrize("held", [False, True])
+def test_graph_network_structure_refuses_mistakes(structure, message, held):
+    structure = {"vertices": [1, 2], "edges": [], **structure}
     with pytest.raises(ValueError, match=message):
-        trial_maker.create_graph_topology(trial_maker.network_structure, {}, {})
+        if held:
+            held_trial_maker(network_structure=structure)
+        else:
+            make_graph_trial_maker([ring(2), structure])
+
+
+def test_graph_needs_at_least_one_population():
+    with pytest.raises(ValueError, match="no populations"):
+        make_graph_trial_maker([])
 
 
 def test_graph_needs_at_least_one_generation():

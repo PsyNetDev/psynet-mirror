@@ -136,6 +136,9 @@ class Exp(psynet.experiment.Experiment):
             check_performance_every_trial=False,
             n_generations=N_GENERATIONS,
             sync_group_type="society",
+            # Someone who stops answering leaves the group, and the rest carry on.
+            sync_group_late_after=60,
+            sync_group_late_action="leave_group",
         ),
         InfoPage(
             f"There were {DOT_COUNT} dots. Thank you for playing!", time_estimate=3
