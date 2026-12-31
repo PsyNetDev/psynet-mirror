@@ -97,6 +97,9 @@ class EndWithScore(SuccessfulEndLogic):
             "<h3>The game is over</h3><p>You earned <strong>{} points</strong>. "
             "Thank you for taking part.</p>"
         ).format(total_points(participant))
+        if self.should_show_reward:
+            reward = self.summarize_reward(experiment, participant)
+            content += Markup("<p>{}</p>").format(Markup(reward))
         return self.debrief_page(content, experiment, participant)
 
 
@@ -179,7 +182,7 @@ class ChoiceTrial(GraphChainTrial):
                     ).format(picture),
                     CheckboxControl(
                         list(actions),
-                        [link_label(players[v], text) for v, text in actions.values()],
+                        [player_row(players[v], text) for v, text in actions.values()],
                     ),
                     css=[LINKS_STYLE],
                     time_estimate=15,
@@ -209,10 +212,12 @@ def choice_label(text, cost, benefit):
 LINKS_STYLE = ".psynet-option input { order: 1 } .vspace { display: none }"
 
 
-def link_label(player, text):
+def player_row(player, text):
+    """Put the text under the name, so that rows match on phones even with long names."""
     return Markup(
-        '<span class="d-flex align-items-center justify-content-between">{} {}</span>'
-    ).format(identity(player), text)
+        '<span class="d-flex align-items-center gap-2 lh-sm"><span class="small">{}</span>'
+        "<span><strong>{}</strong><br>{}</span></span>"
+    ).format(player.sticker_html, player.name, text)
 
 
 def network_picture(me, players, links):
@@ -245,13 +250,6 @@ def network_picture(me, players, links):
 YOU = Markup('<strong class="d-block bg-white border rounded px-1">You</strong>')
 
 
-def identity(player):
-    """Keep the animal sticker and name together on small screens."""
-    return Markup(
-        '<span class="d-inline-block"><span class="small">{}</span> <strong>{}</strong></span>'
-    ).format(player.sticker_html, player.name)
-
-
 def neighbour_list(neighbours, players):
     if not neighbours:
         return Markup("<p>You have no neighbours this round.</p>")
@@ -266,9 +264,9 @@ def neighbour_list(neighbours, players):
         else:
             status = "didn't cooperate"
         rows.append(
-            Markup(
-                '<li class="d-flex align-items-center justify-content-between">{} {}</li>'
-            ).format(identity(players[vertex]), status)
+            Markup('<li class="mb-2">{}</li>').format(
+                player_row(players[vertex], status)
+            )
         )
     return Markup(
         '<p class="mb-1">Your neighbours{}:</p><ul class="list-unstyled">{}</ul>'
@@ -361,6 +359,7 @@ class Exp(psynet.experiment.Experiment):
 
         # In round 1 everyone but the free rider pays for two neighbours, and
         # earns from those who cooperated. Later rounds were scored too.
+        total = 0
         for population in populations:
             for generation in range(N_ROUNDS):
                 scores = {
@@ -370,6 +369,9 @@ class Exp(psynet.experiment.Experiment):
                 if generation == 0:
                     assert scores == {FREE_RIDER: 200, 1: 0, 2: 100, 3: 0}
                 assert None not in scores.values()
+                total += sum(scores.values())
+        # The totals that participants see add up to the same points.
+        assert sum(total_points(bot) for bot in bots) == total
 
         ring = links(populations[0], 0)
         for population in populations:

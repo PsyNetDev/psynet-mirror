@@ -163,13 +163,15 @@ the previous generation's answers. If the changes are fixed in advance, as
 here, pass ``wait_for_previous_generation=False``: then PsyNet plans a
 generation as soon as any vertex is ready to start it, while other vertices
 may still be finishing the previous one. If ``plan_generation`` raises, the
-error appears on the dashboard's errors page, the researcher is notified
-once, and PsyNet tries again on every poll; that population's next
+error appears on the dashboard's errors page, the researcher is notified the
+first time (or once from each server process that meets it), and PsyNet tries again on every poll; that population's next
 generation waits until the plan succeeds, but other populations carry on.
 An error while making a vertex's next node is handled in the same way: the
 vertex keeps its answers and waits, and so do the vertices that depend on it.
 Until you fix the error, their remaining trials still count as needed, so
-recruitment by ``n_trials`` stays open.
+recruitment by ``n_trials`` stays open. An error in ``summarize_trials`` is
+different: it fails the trials being summarized, and their vertex collects new
+ones.
 
 Inside ``plan_generation``:
 

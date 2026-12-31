@@ -64,6 +64,7 @@ function activatePads(container, psynet) {
   const { pitches, length } = JSON.parse(container.dataset.config);
   const melody = [];
   const slots = container.querySelector(".slots");
+  const playOwn = container.querySelector(".play-own");
   slots.innerHTML = '<div class="slot"></div>'.repeat(length);
 
   const pads = pitches.map((midi, i) => {
@@ -88,8 +89,12 @@ function activatePads(container, psynet) {
     [...slots.children].forEach((slot, i) => {
       slot.classList.toggle("filled", i < melody.length);
     });
-    slots.setAttribute("aria-label", `${melody.length} of ${length} notes entered`);
-    pads.forEach((pad) => (pad.disabled = melody.length >= length));
+    const full = melody.length >= length;
+    container.querySelector("[role=status]").textContent =
+      `${melody.length} of ${length} notes entered`;
+    // Disabling a pad would drop the keyboard focus, so move it on first.
+    if (full) playOwn.focus({ preventScroll: true });
+    pads.forEach((pad) => (pad.disabled = full));
   }
 
   container.querySelector(".undo").addEventListener("click", () => {
@@ -100,14 +105,13 @@ function activatePads(container, psynet) {
     melody.length = 0;
     render();
   });
-  container.querySelector(".play-own").addEventListener("click", (event) => {
-    const button = event.currentTarget;
-    button.disabled = true;
+  playOwn.addEventListener("click", () => {
+    playOwn.disabled = true;
     playPitches(melody.map((i) => pitches[i]), (note) => {
       [...slots.children].forEach((slot, i) => {
         slot.classList.toggle("playing", i === note);
       });
-      button.disabled = note !== null;
+      playOwn.disabled = note !== null;
     });
   });
 

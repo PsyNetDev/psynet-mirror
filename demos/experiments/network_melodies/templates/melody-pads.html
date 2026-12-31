@@ -4,7 +4,8 @@
 
 {% macro melody_pads(params) %}
 <div class="melody-pads" data-config='{{ params.config | tojson }}'>
-  <div class="slots" role="img"></div>
+  <div class="slots"></div>
+  <div class="visually-hidden" role="status"></div>
   <div class="pads"></div>
   <div class="ends"><span>Low</span><span>High</span></div>
   <div class="actions">

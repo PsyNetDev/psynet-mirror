@@ -2,7 +2,7 @@
 .melody-choice { display: grid; gap: 8px; }
 .melody-choice .source {
   display: flex; align-items: center; gap: 12px; cursor: pointer;
-  padding: 10px 14px; border: 2px solid #ccc; border-radius: 8px;
+  padding: 10px 14px; border: 2px solid #767676; border-radius: 8px;
 }
 .melody-choice .source span { flex: 1; }
 .melody-choice .source input { width: 20px; height: 20px; }
