@@ -16,7 +16,9 @@ and migration.
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import logging
 import os
@@ -64,6 +66,8 @@ DATABASE_READ_TIMEOUT_SECONDS = 10
 # A full COPY can be large. Bound the lock wait like other reads, but let the
 # copy itself run longer than a metadata query.
 SNAPSHOT_STATEMENT_TIMEOUT_SECONDS = 120
+
+SET_ASIDE_ID_PATTERN = re.compile(r"-old-\d{4}-\d{2}-\d{2}-\d{4}(-\d+)?$")
 
 logger = logging.getLogger("psynet")
 
@@ -186,6 +190,83 @@ def snapshots_directory(experiment_path: Path | str, local_id: str) -> Path:
     """Return the directory containing snapshots for ``local_id``."""
     validate_local_id(local_id)
     return Path(experiment_path).resolve() / "data" / "snapshots" / local_id
+
+
+def is_set_aside(local_id: str) -> bool:
+    """Return whether ``local_id`` names a run that a reset has set aside."""
+    return SET_ASIDE_ID_PATTERN.search(local_id) is not None
+
+
+def set_aside_local_deployment(experiment_path: Path | str, local_id: str) -> str:
+    """Move the snapshots and exports of ``local_id`` to an ID of their own.
+
+    The new ID, such as ``gibbs-old-2026-12-31-1432``, works like any other. The
+    original one no longer has any data, so the two can't be confused. The
+    caller must first save and empty the local database: otherwise, the next
+    launch would save it as the first snapshot of ``local_id``.
+    """
+    root = Path(experiment_path).resolve()
+    stem = f"{local_id}-old-{datetime.now():%Y-%m-%d-%H%M}"
+    old_id, attempt = stem, 1
+    while snapshots_directory(root, old_id).exists():
+        attempt += 1
+        old_id = f"{stem}-{attempt}"
+    launches = {
+        event.get("deployment_id")
+        for event in load_deployment_events(root)
+        if event.get("id") == local_id and event.get("deployment_id")
+    }
+    os.rename(snapshots_directory(root, local_id), snapshots_directory(root, old_id))
+    record_deployment_event(root, "deploy.reset", local_id, set_aside_as=old_id)
+
+    exports = root / "exports"
+    for export in [exports / "latest", *sorted((exports / "history").glob("*"))]:
+        try:
+            manifest = json.loads((export / "manifest.json").read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        if manifest.get("deployment_id") in launches:
+            (exports / old_id).mkdir(exist_ok=True)
+            os.rename(export, exports / old_id / export.name)
+    return old_id
+
+
+def missing_asset_files(snapshot: Snapshot) -> tuple[list[str], int]:
+    """Check that the asset files which a snapshot refers to are still there.
+
+    Snapshots don't contain them. Only files in :class:`~psynet.asset.LocalStorage`
+    are checked. A file of the wrong size counts as missing: losing power while
+    it is written can leave part of it.
+
+    Returns
+    -------
+    The names of the missing files, and the number of files checked.
+    """
+    missing, checked = [], 0
+    csv.field_size_limit(sys.maxsize)
+    with zipfile.ZipFile(snapshot.path) as archive:
+        members = [name for name in archive.namelist() if name.endswith("/asset.csv")]
+        for member in members:
+            with archive.open(member) as file:
+                for row in csv.DictReader(io.TextIOWrapper(file, "utf-8", newline="")):
+                    storage = json.loads(row.get("storage") or "null") or {}
+                    if (
+                        storage.get("py/object") != "psynet.asset.LocalStorage"
+                        or row.get("deposited") != "t"
+                        or not row.get("host_path")
+                    ):
+                        continue
+                    checked += 1
+                    root = storage.get("_root") or "~/psynet-data/assets"
+                    path = Path(root).expanduser() / row["host_path"]
+                    size_mb = row.get("size_mb")
+                    if not path.exists() or (
+                        path.is_file()
+                        and size_mb
+                        and round(float(size_mb) * 1024 * 1024) != path.stat().st_size
+                    ):
+                        missing.append(row.get("export_path") or row["host_path"])
+    return missing, checked
 
 
 def _snapshot_from_files(path: Path) -> Snapshot:
@@ -582,7 +663,7 @@ def choose_snapshot(
                 if snapshot.participant_count is None
                 else str(snapshot.participant_count),
             )
-        table.add_row("0", "none", "", "new database", "")
+        table.add_row("0", "none", "", "reset (new database)", "")
         console.print(table)
         choice = IntPrompt.ask(
             "Resume from",

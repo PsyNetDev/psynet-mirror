@@ -424,7 +424,15 @@ def event_detail(event: dict) -> Text:
         if len(error_text) > _ERROR_DISPLAY_MAX:
             error_text = error_text[: _ERROR_DISPLAY_MAX - 1] + "…"
         pieces.append(f"error={error_text}")
-    for key in ("snapshot", "sequence", "sequences", "path", "deployment_id", "reason"):
+    for key in (
+        "snapshot",
+        "sequence",
+        "sequences",
+        "set_aside_as",
+        "path",
+        "deployment_id",
+        "reason",
+    ):
         value = event.get(key)
         if value is not None and value != "":
             pieces.append(f"{key}={value}")

@@ -31,7 +31,8 @@ if the link opens there: browsers block the microphone and camera on such links.
 To use several devices, deploy to a server instead (see
 :doc:`how_deployment_works`).
 
-**2. Stop the study.** Press Ctrl-C in the terminal, and wait until the command
+**2. Stop the study.** Wait until participants have finished, so that their last
+recordings are saved. Press Ctrl-C in the terminal, and wait until the command
 finishes. PsyNet saves a snapshot, which is a copy of the study's database, if
 the latest one is out of date.
 
@@ -65,22 +66,52 @@ testing. The export is your backup: it is complete, whereas the snapshots stay o
 this computer and leave out recordings. It contains participants' data, so keep
 the copy somewhere secure.
 
-Common situations
------------------
+Reset a study
+-------------
 
-Start again with an empty database
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-For example, you might do this after a pilot. Choose ``0`` when PsyNet asks
-which snapshot to resume, or run:
+Reset a study to start again with no participants, for example after a pilot, or
+when you have changed the experiment. Stop the study with Ctrl-C, and run:
 
 .. code-block:: bash
 
-    psynet deploy local --id gibbs --snapshot none
+    psynet deploy local --id gibbs --reset
 
-This doesn't delete the earlier snapshots. You can still resume them, but the
-new run becomes the default, both for resuming and for exporting. Export the
-earlier data first if you want to keep it.
+PsyNet asks you to confirm, keeps the old data under an ID of its own, and starts
+``gibbs`` with an empty database. Choosing ``0`` when PsyNet asks which snapshot
+to resume does the same.
+
+The old data can't be confused with the new. Its snapshots and exports move to
+their own folders, named after the date and time of the reset:
+
+.. code-block:: text
+
+    data/snapshots/gibbs/                        the new run
+    data/snapshots/gibbs-old-2026-12-31-1432/    the old run
+    exports/latest/                              your next export of the new run
+    exports/gibbs-old-2026-12-31-1432/           exports of the old run
+
+From now on, ``--id gibbs`` resumes and exports only the new run. To export the
+old run, use its own ID. The export goes in the old run's folder, not in
+``exports/latest/``:
+
+.. code-block:: bash
+
+    psynet export local --id gibbs-old-2026-12-31-1432
+
+To carry on with the old run, use the same ID with ``psynet deploy local``.
+Participants are numbered from 1 in both runs, so keep the two exports apart
+when you analyze them.
+
+**To delete old data for good**, reset the study first. Then delete the old run's
+two folders, and any copies that you made. Its recordings are also in
+``~/psynet-data/assets/`` and ``~/psynet-data/cache/``, mixed with those of every
+other study on this computer, and PsyNet can't yet delete one study's recordings.
+Deleting those folders removes the recordings of all studies, so first export
+every study that you want to keep. You can't resume those studies with their
+recordings afterwards.
+
+Common situations
+-----------------
 
 Collect a second wave of participants
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -91,8 +122,7 @@ To collect the second wave in a new, empty database, use a new ID:
 
     psynet deploy local --id gibbs-wave2
 
-You can then export or resume either wave by its ID. With the same ID and
-``--snapshot none``, you could add new participants to the wrong wave by mistake.
+You can then export or resume either wave by its ID.
 
 Move or rename the experiment directory
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -240,10 +270,11 @@ data you loaded can appear as the latest snapshot, so check the list before you
 press Enter.
 
 Snapshots contain participants' data, and are **not anonymized**. PsyNet keeps
-them out of Git. They don't contain asset files, such as recordings, which are
-stored separately on the same computer (by default in
-``~/psynet-data/assets/``). Don't delete those files before you have exported
-them.
+them out of Git. They don't contain asset files, such as recordings. PsyNet saves
+each of those once, as a separate file on the same computer (by default in
+``~/psynet-data/assets/``), so they are still there after a crash, or when you
+resume an older snapshot. If any are missing when you resume, PsyNet warns you
+and names them.
 
 Without ``--id``, ``psynet export local`` exports whatever is in the local
 database, such as a debug run.

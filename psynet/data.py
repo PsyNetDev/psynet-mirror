@@ -1220,11 +1220,16 @@ def populate_db_from_zip_file(zip_path):
     """
     from dallinger import data as dallinger_data
 
+    empty_local_database()
+    dallinger_data.ingest_zip(zip_path)
+
+
+def empty_local_database():
+    """Drop and recreate every table, unless another client is connected."""
     db.session.commit()  # The process can freeze without this
     assert_database_idle_for_replace()
     with _refuse_other_clients_while_dropping():
         init_db(drop_all=True)
-    dallinger_data.ingest_zip(zip_path)
 
 
 def export_assets(

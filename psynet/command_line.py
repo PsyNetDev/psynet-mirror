@@ -68,6 +68,7 @@ from .bootstrap_commands import register_bootstrap_commands
 from .data import (
     DatabaseInUseError,
     drop_all_db_tables,
+    empty_local_database,
     ingest_zip,
     init_db,
     populate_db_from_zip_file,
@@ -102,12 +103,15 @@ from .local_deployment import (
     current_database_url,
     database_belongs_to,
     database_identity,
+    is_set_aside,
     latest_snapshot_covers_owner,
     list_snapshots,
     local_database_lock,
+    missing_asset_files,
     other_database_sessions,
     protect_existing_database,
     read_database_owner,
+    set_aside_local_deployment,
     should_skip_shutdown_snapshot,
     snapshots_directory,
     validate_local_id,
@@ -2881,6 +2885,14 @@ def deploy():
     ),
 )
 @click.option(
+    "--reset",
+    is_flag=True,
+    help=(
+        "Start again with an empty database, after setting this ID's snapshots "
+        "and exports aside under an ID of their own."
+    ),
+)
+@click.option(
     "--adopt-existing",
     is_flag=True,
     help="Save an existing unmanaged local database under this ID.",
@@ -2899,6 +2911,7 @@ def deploy__local(
     ctx,
     local_id,
     snapshot,
+    reset,
     adopt_existing,
     docker,
     archive,
@@ -2915,6 +2928,10 @@ def deploy__local(
         raise click.BadParameter(str(error), param_hint="--id") from error
     if archive is not None and snapshot is not None:
         raise click.UsageError("You cannot combine --archive and --snapshot.")
+    if reset and (archive is not None or snapshot is not None or adopt_existing):
+        raise click.UsageError(
+            "You cannot combine --reset with --archive, --snapshot or --adopt-existing."
+        )
     if docker:
         raise click.UsageError(
             "Managed local deployment snapshots do not yet support --docker."
@@ -2949,16 +2966,24 @@ def deploy__local(
                     selected_snapshot = choose_snapshot(
                         experiment_path,
                         local_id,
-                        requested=snapshot,
+                        requested="none" if reset else snapshot,
                     )
                 except ValueError as error:
                     raise click.ClickException(str(error)) from error
+                if reset or (
+                    # The user chose to start again when asked.
+                    selected_snapshot is None
+                    and snapshot is None
+                    and list_snapshots(experiment_path, local_id)
+                ):
+                    _reset_local_deployment(experiment_path, local_id)
                 if selected_snapshot is not None:
                     archive = str(selected_snapshot.path)
                     click.echo(
                         f"Resuming local deployment '{local_id}' from snapshot "
                         f"{selected_snapshot.sequence:06d}."
                     )
+                    _warn_about_missing_assets(selected_snapshot)
                 else:
                     kept = list_snapshots(experiment_path, local_id)
                     click.echo(
@@ -3030,6 +3055,46 @@ def deploy__local(
                 raise stop_exit
     except RuntimeError as error:
         raise click.ClickException(str(error)) from error
+
+
+def _reset_local_deployment(experiment_path, local_id):
+    """Set the data of ``local_id`` aside, after asking, and empty the database."""
+    if not snapshots_directory(experiment_path, local_id).is_dir():
+        raise click.ClickException(
+            f"There is no data to reset for local deployment '{local_id}'. Check the "
+            "ID, or leave out --reset to start it."
+        )
+    snapshots = list_snapshots(experiment_path, local_id)
+    participants = snapshots[-1].participant_count if snapshots else None
+    if not user_confirms(
+        f"This starts local deployment '{local_id}' again with an empty database. "
+        "Its data so far"
+        + (f" (participants: {participants})" if participants is not None else "")
+        + " and its exports are set aside, not deleted. Continue?"
+    ):
+        raise click.ClickException("Cancelled. Nothing was reset.")
+    try:
+        empty_local_database()
+    except DatabaseInUseError as error:
+        raise click.ClickException(str(error)) from error
+    old_id = set_aside_local_deployment(experiment_path, local_id)
+    click.echo(
+        f"Set the earlier data aside as '{old_id}'. To export it, run: "
+        f"psynet export local --id {old_id}"
+    )
+
+
+def _warn_about_missing_assets(snapshot):
+    """Warn if recordings or other files that ``snapshot`` refers to are gone."""
+    missing, checked = missing_asset_files(snapshot)
+    if missing:
+        names = ", ".join(missing[:5]) + (", ..." if len(missing) > 5 else "")
+        click.echo(
+            f"WARNING: {len(missing)} of the {checked} recordings and other files "
+            f"that this snapshot uses are missing or incomplete: {names}. Snapshots "
+            "don't contain these files. Restore them from a backup if you can; "
+            "until then, you can only export with --assets none."
+        )
 
 
 def _save_stopped_local_deployment(
@@ -5193,6 +5258,11 @@ def export__local(ctx=None, local_id=None, **kwargs):
                 "Could not check which experiment is in the local database, because "
                 "another process is using it. Try again in a moment."
             )
+    # Keep the exports of a run that was set aside away from exports/latest.
+    exported_id = local_id or (owner.local_id if owner is not None else None)
+    if kwargs["path"] is None and exported_id and is_set_aside(exported_id):
+        kwargs["path"] = str(Path.cwd() / "exports" / exported_id / "latest")
+    if local_id is not None:
         if not database_belongs_to(owner, Path.cwd(), local_id):
             _export_latest_snapshot(local_id, **kwargs)
             return
@@ -5212,7 +5282,11 @@ def _suggest_exporting_a_deployment():
     """Say how to export this directory's studies, which aren't in the database."""
     directory = Path("data/snapshots")
     ids = sorted(path.name for path in directory.glob("*") if path.is_dir())
-    ids = [local_id for local_id in ids if list_snapshots(Path.cwd(), local_id)]
+    ids = [
+        local_id
+        for local_id in ids
+        if not is_set_aside(local_id) and list_snapshots(Path.cwd(), local_id)
+    ]
     if ids:
         log(
             "NOTE: This exports what is in the local database now, for example from "
@@ -5229,9 +5303,11 @@ def _export_latest_snapshot(local_id, path, assets, comment, **_):
     and any experiment that is using it, is left alone.
     """
     if not snapshots_directory(Path.cwd(), local_id).is_dir():
+        ids = sorted(path.name for path in Path("data/snapshots").glob("[!.]*/"))
         raise click.ClickException(
-            f"There is no local deployment '{local_id}' in this directory. Check the "
-            "ID, and run this command in the study's own directory."
+            f"There is no local deployment '{local_id}' in this directory, which has "
+            f"{', '.join(ids) or 'none'}. Check the ID, and run this command in the "
+            "study's own directory."
         )
     try:
         snapshot = choose_snapshot(Path.cwd(), local_id, "latest")

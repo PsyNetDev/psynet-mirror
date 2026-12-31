@@ -1,4 +1,7 @@
+import csv
+import io
 import json
+import shutil
 import signal
 import zipfile
 from contextlib import contextmanager
@@ -2857,3 +2860,167 @@ def test_export_local_without_id_mentions_studies_that_it_does_not_export(
     assert result.exit_code == 0, result.output
     calls.database.assert_called_once()
     assert ("psynet export local --id gibbs" in result.output) is not live
+
+
+def _study(root, local_id="gibbs"):
+    """Make a study with one snapshot, two of its exports and another study's export."""
+    from psynet.deployment_events import record_deployment_event
+    from psynet.local_deployment import create_snapshot
+
+    launch = f"{local_id}__mode=live__launch=1"
+    record_deployment_event(root, "deploy.ready", local_id, deployment_id=launch)
+    create_snapshot(
+        root, local_id, "shutdown", launch, exporter=lambda path: _write_archive(path)
+    )
+    for name, deployment_id in [
+        ("latest", launch),
+        ("history/1", launch),
+        ("history/2", "debug"),
+    ]:
+        export = root / "exports" / name
+        export.mkdir(parents=True)
+        (export / "manifest.json").write_text(
+            json.dumps({"deployment_id": deployment_id})
+        )
+
+
+def test_set_aside_keeps_old_data_away_from_the_original_id(tmp_path):
+    from psynet.local_deployment import (
+        is_set_aside,
+        list_snapshots,
+        set_aside_local_deployment,
+    )
+
+    _study(tmp_path)
+    old_id = set_aside_local_deployment(tmp_path, "gibbs")
+
+    assert is_set_aside(old_id) and not is_set_aside("gibbs-old")
+    assert list_snapshots(tmp_path, "gibbs") == []
+    assert len(list_snapshots(tmp_path, old_id)) == 1
+    exports = tmp_path / "exports"
+    assert not (exports / "latest").exists()
+    assert sorted(path.name for path in (exports / old_id).iterdir()) == ["1", "latest"]
+    assert [path.name for path in (exports / "history").iterdir()] == ["2"]
+
+    # A second reset in the same minute must not merge the two runs.
+    shutil.rmtree(exports)
+    _study(tmp_path)
+    second = set_aside_local_deployment(tmp_path, "gibbs")
+    assert second != old_id and is_set_aside(second)
+    assert len(list_snapshots(tmp_path, old_id)) == 1
+
+
+@pytest.fixture
+def deploy_local(tmp_path, monkeypatch):
+    """Run ``psynet deploy local`` without starting an experiment."""
+    from contextlib import nullcontext
+
+    from click.testing import CliRunner
+
+    from psynet import command_line
+
+    calls = Mock()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("psynet.services.ensure_local_services", Mock())
+    for name, value in {
+        "local_database_lock": lambda *_: nullcontext(),
+        "kill_psynet_worker_processes": lambda: True,
+        "protect_existing_database": calls.protect,
+        "empty_local_database": calls.empty,
+        "_run_local": calls.run,
+        "_save_stopped_local_deployment": Mock(),
+    }.items():
+        monkeypatch.setattr(command_line, name, value)
+
+    def run(*args, answer="y\n"):
+        result = CliRunner().invoke(command_line.deploy__local, args, input=answer)
+        return result, [call[0] for call in calls.mock_calls]
+
+    return run
+
+
+def test_deploy_local_reset_saves_then_empties_then_starts(deploy_local, tmp_path):
+    from psynet.local_deployment import list_snapshots
+
+    _study(tmp_path)
+    result, calls = deploy_local("--id", "gibbs", "--reset")
+    assert result.exit_code == 0, result.output
+    assert calls == ["protect", "empty", "run"]
+    assert "gibbs-old-" in result.output
+    assert list_snapshots(tmp_path, "gibbs") == []
+
+
+def test_deploy_local_choosing_a_new_database_also_resets(
+    deploy_local, tmp_path, monkeypatch
+):
+    from psynet.local_deployment import list_snapshots
+
+    _study(tmp_path)
+    monkeypatch.setattr("psynet.command_line.choose_snapshot", lambda *_, **__: None)
+    result, calls = deploy_local("--id", "gibbs")
+    assert result.exit_code == 0, result.output
+    assert "empty" in calls
+    assert list_snapshots(tmp_path, "gibbs") == []
+
+
+@pytest.mark.parametrize(
+    "args,answer,message",
+    [
+        (["--id", "gibbs", "--reset"], "n\n", "Nothing was reset"),
+        (["--id", "nope", "--reset"], "y\n", "no data to reset"),
+        (["--id", "gibbs", "--reset", "--snapshot", "1"], "y\n", "cannot combine"),
+    ],
+)
+def test_deploy_local_reset_changes_nothing_when_refused(
+    deploy_local, tmp_path, args, answer, message
+):
+    from psynet.local_deployment import list_snapshots
+
+    _study(tmp_path)
+    result, calls = deploy_local(*args, answer=answer)
+    assert result.exit_code != 0
+    assert message in result.output
+    assert "empty" not in calls and "run" not in calls
+    assert len(list_snapshots(tmp_path, "gibbs")) == 1
+
+
+def test_exports_of_a_set_aside_run_stay_out_of_latest(export_local, tmp_path):
+    old_id = "gibbs-old-2026-12-31-1432"
+    (tmp_path / "data/snapshots" / old_id).mkdir()
+    result, calls = export_local(None, "--id", old_id)
+    assert result.exit_code == 0, result.output
+    command = calls.child.call_args_list[1].args[0]
+    expected = str(Path.cwd() / "exports" / old_id / "latest")
+    assert command[command.index("--path") + 1] == expected
+    # The same applies without --id, when that run is in the database.
+    result, calls = export_local(_owner(tmp_path.resolve(), old_id))
+    assert calls.database.call_args.kwargs["path"] == expected
+
+
+def test_missing_asset_files_finds_missing_and_incomplete_files(tmp_path):
+    from psynet.local_deployment import missing_asset_files
+
+    root = tmp_path / "assets"
+    root.mkdir()
+    for name, size in [("whole", 100), ("cut", 40)]:
+        (root / name).write_bytes(b"x" * size)
+    local = json.dumps({"py/object": "psynet.asset.LocalStorage", "_root": str(root)})
+    s3 = json.dumps({"py/object": "psynet.asset.S3Storage"})
+    archive = tmp_path / "1.zip"
+    text = io.StringIO()
+    writer = csv.writer(text)
+    writer.writerow(["storage", "deposited", "host_path", "size_mb", "export_path"])
+    size = 100 / 1024 / 1024
+    writer.writerows(
+        [
+            [local, "t", "whole", size, "whole.wav"],
+            [local, "t", "cut", size, "cut.wav"],
+            [local, "t", "gone", size, "gone.wav"],
+            [local, "f", "not-yet", size, "not-yet.wav"],
+            [s3, "t", "elsewhere", size, "elsewhere.wav"],
+            ["", "t", "", "", "external.wav"],
+        ]
+    )
+    with zipfile.ZipFile(archive, "w") as file:
+        file.writestr("data/asset.csv", text.getvalue())
+    assert missing_asset_files(Mock(path=archive)) == (["cut.wav", "gone.wav"], 3)
