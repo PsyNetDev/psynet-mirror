@@ -3546,6 +3546,7 @@ def test_vertex_holders_newcomers_play_after_the_plan_removes_every_member(db_se
     trial_maker.changes = {1: {"remove_vertices": [0, 1]}}
     a, b, c = [new_participant() for _ in range(3)]
     group = holders_group([a, b])
+    group.accepts_top_ups = True
 
     assert play_round(trial_maker, group, [a, b]) == {a: 0, b: 1}
     # The plan removes both members' vertices, so both finish.
