@@ -146,6 +146,12 @@ class RenamedKeys(dict):
         _warn("The key network", "chain")
         return self[other]
 
+    def get(self, key, default=None):
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
 
 class AttributeAlias:
     """Another name for a mapped attribute, on instances and in queries.

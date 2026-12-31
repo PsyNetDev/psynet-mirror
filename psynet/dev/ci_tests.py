@@ -87,6 +87,8 @@ _DEMO_PYTEST_ARGS = [
     "ignore:ImitationChainNetwork has been renamed:FutureWarning",
     "-W",
     "ignore:network_class has been renamed:FutureWarning",
+    "-W",
+    "ignore:StepTag.create_networks_across has been renamed:FutureWarning",
 ]
 
 

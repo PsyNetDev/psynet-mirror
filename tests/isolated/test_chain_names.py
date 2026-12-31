@@ -666,6 +666,9 @@ class TestStoredChains:
         asset = FileAsset(__file__, local_key="a", parent=chain.head)
         with pytest.warns(FutureWarning, match="The key network"):
             assert asset.get_ancestors()["network"] == chain.id
+        with pytest.warns(FutureWarning, match="The key network"):
+            assert asset.get_ancestors().get("network") == chain.id
+        assert asset.get_ancestors().get("other") is None
 
     def test_references_by_old_class_names(self, db_session):
         chain = _chain(_maker())
