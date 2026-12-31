@@ -5,10 +5,10 @@ import warnings
 
 import pytest
 from dallinger import db
-from sqlalchemy import Column, String
+from sqlalchemy import Column, Integer, String
 from sqlalchemy.orm import aliased, joinedload
 
-from psynet.asset import Asset, AssetChain
+from psynet.asset import Asset, AssetChain, FileAsset
 from psynet.async_job import WorkerAsyncJob
 from psynet.error import ErrorRecord
 from psynet.experiment import _RENAMED_EXPERIMENT_MEMBERS, Experiment, get_experiment
@@ -84,6 +84,8 @@ REEXPORTED_CLASSES = [
     ("main", "NetworkTrialMakerState", "BaseChainTrialMakerState"),
     ("chain", "NetworkTrialMaker", "BaseChainTrialMaker"),
     ("chain", "TrialNetwork", "BaseChain"),
+    ("experiment", "TrialNetwork", "BaseChain"),
+    ("pytest_psynet", "TrialNetwork", "BaseChain"),
     ("chain", "count_completed_trials_for_network", "count_completed_trials_for_chain"),
     ("audio_gibbs", "AudioGibbsNetwork", "AudioGibbsChain"),
     ("media_gibbs", "GibbsNetwork", "GibbsChain"),
@@ -96,9 +98,14 @@ REEXPORTED_CLASSES = [
 ]
 
 
+def _import(module):
+    package = "psynet" if module in ("experiment", "pytest_psynet") else "psynet.trial"
+    return importlib.import_module(f"{package}.{module}")
+
+
 @pytest.mark.parametrize("module, old, new", REEXPORTED_CLASSES)
 def test_old_class_names_where_they_were_reexported(module, old, new):
-    module = importlib.import_module(f"psynet.trial.{module}")
+    module = _import(module)
     with pytest.warns(FutureWarning, match=f"{old} has been renamed to {new}"):
         assert getattr(module, old) is getattr(module, new)
 
@@ -127,6 +134,20 @@ class OwnChainNode(NameNode):
     """An experiment's node that already stored something called ``chain``."""
 
     chain = Column(String)
+    chain_id = Column(Integer)
+
+
+class OldAsset(FileAsset):
+    """Overrides ``get_ancestors`` as it was in PsyNet 14."""
+
+    def get_ancestors(self):
+        return {
+            "network": 7,
+            "node": 8,
+            "degree": 0,
+            "trial": None,
+            "participant": None,
+        }
 
 
 class Creator(CreateTrialMixin, ImitationChainTrial):
@@ -623,6 +644,28 @@ class TestStoredChains:
         db.session.expire_all()
         assert OwnChainNode.query.filter_by(chain="mine").one().network is chain
         assert not hasattr(GenericTrialNode, "chain")
+
+    def test_an_experiments_own_chain_id_does_not_affect_growth(self, db_session):
+        maker = _maker(node_class=OwnChainNode)
+        chain = maker.create_chain(get_experiment())
+        node = chain.head
+        node.chain, node.chain_id = "mine", 25
+        assert maker.grow_chain(chain, get_experiment(), check_readiness=False)
+        assert chain.head is not node and chain.head.network is chain
+        chain.head.chain = "mine"
+        chain.head.fail(reason="test")
+        assert chain.head is node
+        node.fail(reason="test")
+        assert chain.failed
+
+    def test_asset_ancestors_by_old_names(self, db_session):
+        chain = _chain(_maker())
+        asset = OldAsset(__file__, local_key="a", parent=chain.head)
+        with pytest.warns(FutureWarning, match="The key network"):
+            assert asset.generate_key_within_module_child_ids()[0] == "chain_7"
+        asset = FileAsset(__file__, local_key="a", parent=chain.head)
+        with pytest.warns(FutureWarning, match="The key network"):
+            assert asset.get_ancestors()["network"] == chain.id
 
     def test_references_by_old_class_names(self, db_session):
         chain = _chain(_maker())

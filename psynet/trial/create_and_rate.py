@@ -253,7 +253,7 @@ class RateTrialMixin(RateOrSelectTrialMixin):
 
         if self.trial_maker.verbose:
             logger.info(
-                f"For chain {self.chain.id} at iteration {self.node.degree} we have the following"
+                f"For chain {self.network.id} at iteration {self.node.degree} we have the following"
                 + f" ratings for: {target2count}. We therefore selected: {target_str_with_least_ratings}."
             )
 
@@ -322,7 +322,7 @@ class CreateAndRateNodeMixin(object):
 
         if self.trial_maker.verbose:
             logger.info(
-                f"For chain {self.chain_id} at iteration {self.degree} we have the following"
+                f"For chain {self.network_id} at iteration {self.degree} we have the following"
                 + f" ratings for: {mean_rating_dict}. We therefore selected: {target_str_with_highest_rating}."
             )
         return str2target[target_str_with_highest_rating]
@@ -335,7 +335,7 @@ class CreateAndRateNodeMixin(object):
         target_str_with_highest_count = max(count_dict, key=count_dict.get)
         if self.trial_maker.verbose:
             logger.info(
-                f"For chain {self.chain_id} at iteration {self.degree} we have the following"
+                f"For chain {self.network_id} at iteration {self.degree} we have the following"
                 + f" ratings for: {count_dict}. We therefore selected: {target_str_with_highest_count}."
             )
         return str2target[target_str_with_highest_count]

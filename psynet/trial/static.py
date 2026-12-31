@@ -552,8 +552,8 @@ class StaticTrialMaker(ChainTrialMaker):
         # As without preparation, failed trials are replaced: they don't count
         # towards the limit, and their nodes can be chosen again.
         kept = [t for t in trials if not t.failed]
-        failed_chains = {t.chain_id for t in trials if t.failed} - {
-            t.chain_id for t in kept
+        failed_chains = {t.network_id for t in trials if t.failed} - {
+            t.network_id for t in kept
         }
         state = participant.module_state
         state.participated_chains = [
@@ -602,8 +602,8 @@ class StaticTrialMaker(ChainTrialMaker):
             # Selection skips nodes once their trials are finalized, which
             # trials waiting their turn aren't yet.
             participated = participant.module_state.participated_chains
-            if trial.chain_id not in participated:
-                participated.append(trial.chain_id)
+            if trial.network_id not in participated:
+                participated.append(trial.network_id)
         if trials:
             logger.debug(
                 "Prepared %i trials for participant %i.", len(trials), participant.id
@@ -995,7 +995,7 @@ class StaticTrialMaker(ChainTrialMaker):
         return selection
 
     def _candidate_chain_id(self, value):
-        return value.chain_id
+        return value.network_id
 
     def _start_nodes_param_name(self) -> str:
         return "nodes"

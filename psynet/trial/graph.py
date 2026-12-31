@@ -305,28 +305,28 @@ class GraphChainNode(ChainNode):
 
     @property
     def incoming_vertex_ids(self):
-        if self.chain is None:
+        if self.network is None:
             raise AttributeError(
                 "GraphChainNode.incoming_vertex_ids is now derived from "
                 "GraphChainEdge rows and is only available once the node has "
                 "been assigned to a chain."
             )
-        return self.chain.incoming_vertex_ids
+        return self.network.incoming_vertex_ids
 
     @property
     def outgoing_vertex_ids(self):
-        if self.chain is None:
+        if self.network is None:
             raise AttributeError(
                 "GraphChainNode.outgoing_vertex_ids is now derived from "
                 "GraphChainEdge rows and is only available once the node has "
                 "been assigned to a chain."
             )
-        return self.chain.outgoing_vertex_ids
+        return self.network.outgoing_vertex_ids
 
     def get_incoming_nodes(self):
         return (
             db.session.query(GraphChainNode)
-            .join(GraphChain, GraphChainNode.chain_id == GraphChain.id)
+            .join(GraphChain, GraphChainNode.network_id == GraphChain.id)
             .join(
                 GraphChainEdge,
                 and_(
@@ -335,8 +335,8 @@ class GraphChainNode(ChainNode):
                 ),
             )
             .filter(
-                GraphChainEdge.trial_maker_id == self.chain.trial_maker_id,
-                GraphChainEdge.target_vertex_id == self.chain.vertex_id,
+                GraphChainEdge.trial_maker_id == self.network.trial_maker_id,
+                GraphChainEdge.target_vertex_id == self.network.vertex_id,
                 GraphChainNode.degree == self.degree,
                 GraphChainNode.failed.is_(False),
             )
@@ -346,7 +346,7 @@ class GraphChainNode(ChainNode):
 
 Index(
     "ix_graph_chain_node_chain_degree",
-    GraphChainNode.chain_id,
+    GraphChainNode.network_id,
     GraphChainNode.degree,
 )
 
@@ -559,7 +559,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         chains ``v`` with an edge ``u -> v`` whose current head is also at
         degree ``d``. The full readiness predicate is applied by the caller.
         """
-        chain = finalized_node.chain
+        chain = finalized_node.network
         if chain is None:
             return []
 
@@ -612,13 +612,13 @@ class GraphChainTrialMaker(ChainTrialMaker):
         incoming_nodes = head.get_incoming_nodes()
         bundle = [
             {
-                "vertex_id": head.chain.vertex_id,
+                "vertex_id": head.network.vertex_id,
                 "content": head_seed,
                 "is_center": True,
             }
         ] + [
             {
-                "vertex_id": p.chain.vertex_id,
+                "vertex_id": p.network.vertex_id,
                 "content": p.create_seed(
                     experiment, participant
                 ),  # might require some thought if participant becomes relevant
@@ -651,7 +651,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             .outerjoin(
                 incoming_head,
                 and_(
-                    incoming_head.chain_id == incoming_chain.id,
+                    incoming_head.network_id == incoming_chain.id,
                     incoming_head.degree == node_cls.degree,
                     incoming_head.failed.is_(False),
                     self.local_head_ready_condition(incoming_head),

@@ -977,7 +977,7 @@ class WorkerAsyncJob(AsyncJob):
         worker if every worker is busy.
     cpu_heavy : bool
         Required. ``True`` for a job that computes for long without waiting
-        on the chain or the database, such as an audio analysis; ``False``
+        on the network or the database, such as an audio analysis; ``False``
         for a job that mostly waits, such as a web API call. A worker runs
         many jobs at once in one process, and a CPU-heavy job would stall all
         of them. If ``cpu_processes_per_worker`` is above 0 (PsyNet's default

@@ -153,7 +153,7 @@ from .recruiters import (  # noqa: F401
     named_recruiter_class,
 )
 from .redis import redis_vars
-from .renames import bridge_renamed_members, renamed_arguments
+from .renames import bridge_renamed_members, renamed_arguments, renamed_classes
 from .serialize import serialize, unserialize
 from .server_logs import recorded_dozzle_url
 from .static_resources import (
@@ -9348,3 +9348,6 @@ def _dashboard_pseudonym_name(participant):
             "Participant %s has an unknown pseudonym.", participant.id, exc_info=True
         )
         return None
+
+
+__getattr__ = renamed_classes(__name__, {"TrialNetwork": "BaseChain"})

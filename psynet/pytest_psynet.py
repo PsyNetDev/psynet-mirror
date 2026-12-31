@@ -47,6 +47,7 @@ from .experiment_scaffold import (
 )
 from .modular_page import ModularPage, PushButtonControl
 from .redis import redis_vars
+from .renames import renamed_classes
 from .test_helpers.mock_s3 import (
     get_mock_s3_client,
     get_mock_s3_resource,
@@ -1103,3 +1104,6 @@ def artifact_storage(request, tmp_path, mock_s3_root):
         bucket_name = "psynet-tests"
         root = "artifacts"
         yield S3ArtifactStorage(root, bucket_name)
+
+
+__getattr__ = renamed_classes(__name__, {"TrialNetwork": "BaseChain"})

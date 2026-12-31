@@ -65,8 +65,8 @@ class GeometricStaircaseNode(ChainNode):
 
         self.check_methods()
 
-        if self.chain:
-            assert self.chain.chain_type == "within"
+        if self.network:
+            assert self.network.chain_type == "within"
 
         parent = self.parent
 

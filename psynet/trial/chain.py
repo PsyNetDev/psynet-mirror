@@ -1102,10 +1102,10 @@ class ChainNode(TrialNode):
         return [t for t in self.alive_trials if not t.is_repeat_trial]
 
     def fail(self, reason=None):
-        if self.chain.head == self:
-            self.chain.head = self.parent
+        if self.network.head == self:
+            self.network.head = self.parent
         if self.degree == 0:
-            self.chain.fail(reason=f"Start node failed (reason: {reason})")
+            self.network.fail(reason=f"Start node failed (reason: {reason})")
         super().fail(reason)
 
     @property
@@ -1297,7 +1297,7 @@ class ChainTrial(Trial):
             # This is a latency fast path. The scheduled growth poller is still
             # responsible for eventual growth correctness if this callback is
             # missed or races with other work.
-            self.trial_maker.call_grow_chain(self.chain)
+            self.trial_maker.call_grow_chain(self.network)
 
 
 class ChainTrialMakerState(BaseChainTrialMakerState):
@@ -2954,14 +2954,14 @@ class ChainTrialMaker(BaseChainTrialMaker):
         plan = state.planned_chain_ids
         if plan is not None:
             if self._plan_wraps:
-                position = (plan.index(node.chain_id) + 1) % len(plan)
+                position = (plan.index(node.network_id) + 1) % len(plan)
                 self._update_group_states(participant, plan_position=position)
             elif self._plan_entries_are_single_trials:
                 self._update_group_states(
                     participant, plan_position=state.plan_position + 1
                 )
         elif not self.interleave_chains:
-            self._update_group_states(participant, current_chain_id=node.chain_id)
+            self._update_group_states(participant, current_chain_id=node.network_id)
 
     def _plan_block(self, participant, experiment):
         """Plan the current block's sequence on entry when its order is planned."""
@@ -3381,8 +3381,8 @@ class ChainTrialMaker(BaseChainTrialMaker):
     def finalize_trial(self, answer, trial, experiment, participant):
         super().finalize_trial(answer, trial, experiment, participant)
         participated = participant.module_state.participated_chains
-        if trial.chain_id not in participated:
-            participated.append(trial.chain_id)
+        if trial.network_id not in participated:
+            participated.append(trial.network_id)
 
 
 __getattr__ = renamed_classes(

@@ -51,7 +51,7 @@ from .media import (
     get_s3_client,
     get_s3_resource,
 )
-from .renames import RenamedAttribute, renamed_classes
+from .renames import RenamedAttribute, RenamedKeys, renamed_classes
 from .serialize import prepare_function_for_serialization
 from .utils import (
     content_object_path,
@@ -637,13 +637,15 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
         )
 
     def get_ancestors(self):
-        return {
-            "chain": self.chain.id if self.chain else None,
-            "node": self.node.id if self.node else None,
-            "degree": self.node.degree if hasattr(self.node, "degree") else None,
-            "trial": self.trial.id if self.trial else None,
-            "participant": self.participant.id if self.participant else None,
-        }
+        return RenamedKeys(
+            {
+                "chain": self.chain.id if self.chain else None,
+                "node": self.node.id if self.node else None,
+                "degree": self.node.degree if hasattr(self.node, "degree") else None,
+                "trial": self.trial.id if self.trial else None,
+                "participant": self.participant.id if self.participant else None,
+            }
+        )
 
     def ensure_keys_and_paths(self):
         """
@@ -753,7 +755,7 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
     def generate_key_within_module_child_ids(self):
         from psynet.trial.static import StaticChain
 
-        ancestors = self.get_ancestors()
+        ancestors = RenamedKeys(self.get_ancestors())
 
         if self.chain and isinstance(self.chain, StaticChain):
             id_types = ["node", "trial"]
@@ -828,7 +830,7 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
                 _local_key = self.local_key
                 self.parent.assets[_local_key] = self
 
-                ancestors = self.get_ancestors()
+                ancestors = RenamedKeys(self.get_ancestors())
                 self.chain_id = ancestors["chain"]
                 self.node_id = ancestors["node"]
                 self.trial_id = ancestors["trial"]

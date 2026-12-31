@@ -7,6 +7,7 @@ the old names in these ways, each with a helper here:
 - import a class: :func:`renamed_classes`;
 - pass an argument: :func:`renamed_arguments`, or define a constructor that
   takes one: :func:`bridge_renamed_constructor_arguments`;
+- read a dictionary that a method returns, or return one: :class:`RenamedKeys`;
 - read or set an attribute of an instance: :class:`RenamedAttribute`;
 - override a method, property or class attribute, or call the inherited one
   with ``super()``: :func:`bridge_renamed_members`.
@@ -133,6 +134,17 @@ class RenamedAttribute:
     def __set__(self, instance, value):
         _warn(self.old, self.new)
         setattr(instance, self.new, value)
+
+
+class RenamedKeys(dict):
+    """A dictionary with ``chain``, or ``network`` as before, that finds it by either name."""
+
+    def __missing__(self, key):
+        other = {"network": "chain", "chain": "network"}.get(key)
+        if other not in self:
+            raise KeyError(key)
+        _warn("The key network", "chain")
+        return self[other]
 
 
 class AttributeAlias:

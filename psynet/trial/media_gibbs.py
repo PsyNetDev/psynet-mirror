@@ -193,8 +193,8 @@ class MediaGibbsTrial(GibbsTrial):
                 start_value=start_value,
                 min_value=vector_range[0],
                 max_value=vector_range[1],
-                slider_media=self.media.data[self.chain.modality],
-                modality=self.chain.modality,
+                slider_media=self.media.data[self.network.modality],
+                modality=self.network.modality,
                 media_locations=self.media_locations,
                 autoplay=self.autoplay,
                 disable_while_playing=self.disable_while_playing,
@@ -226,17 +226,17 @@ class MediaGibbsTrial(GibbsTrial):
 
     def _validate(self):
         if self.snap_slider_before_release and not isinstance(
-            self.chain.granularity, int
+            self.network.granularity, int
         ):
             raise ValueError(
                 "<snap_slider_before_release> can only equal <True> if <granularity> is an integer."
             )
         if (
-            self.chain.modality in ["image", "html"]
+            self.network.modality in ["image", "html"]
             and self.disable_slider_on_change == "while_playing"
         ):
             raise ValueError(
-                f"<disable_slider_on_change> cannot equal <'while_playing'> if the modality is {self.chain.modality}."
+                f"<disable_slider_on_change> cannot equal <'while_playing'> if the modality is {self.network.modality}."
             )
 
     @property
@@ -245,7 +245,7 @@ class MediaGibbsTrial(GibbsTrial):
         media_spec = MediaSpec()
 
         media_spec.add(
-            self.chain.modality,
+            self.network.modality,
             {
                 "slider_stimuli": {
                     "url": slider_stimuli["url"],
@@ -356,7 +356,7 @@ class MediaGibbsNode(GibbsNode):
                 range_to_sample,
                 granularity,
                 individual_stimuli_dir,
-                self.chain.modality,
+                self.network.modality,
             )
 
             if self.batch_synthesis:
@@ -505,13 +505,13 @@ class ImageGibbsTrial(MediaGibbsTrial):
         start_value = self.initial_vector[self.active_index]
         vector_range = self.vector_ranges[self.active_index]
         return ModularPage(
-            f"gibbs_{self.chain.modality}_trial",
+            f"gibbs_{self.network.modality}_trial",
             self._get_prompt(experiment, participant),
             control=ImageSliderControl(
                 start_value=start_value,
                 min_value=vector_range[0],
                 max_value=vector_range[1],
-                slider_media=self.media.data[self.chain.modality],
+                slider_media=self.media.data[self.network.modality],
                 media_locations=self.media_locations,
                 autoplay=self.autoplay,
                 disable_slider_on_change=self.disable_slider_on_change,
@@ -564,13 +564,13 @@ class HtmlGibbsTrial(MediaGibbsTrial):
         start_value = self.initial_vector[self.active_index]
         vector_range = self.vector_ranges[self.active_index]
         return ModularPage(
-            f"gibbs_{self.chain.modality}_trial",
+            f"gibbs_{self.network.modality}_trial",
             self._get_prompt(experiment, participant),
             control=HtmlSliderControl(
                 start_value=start_value,
                 min_value=vector_range[0],
                 max_value=vector_range[1],
-                slider_media=self.media.data[self.chain.modality],
+                slider_media=self.media.data[self.network.modality],
                 media_locations=self.media_locations,
                 autoplay=self.autoplay,
                 disable_slider_on_change=self.disable_slider_on_change,
@@ -618,13 +618,13 @@ class VideoGibbsTrial(MediaGibbsTrial):
         start_value = self.initial_vector[self.active_index]
         vector_range = self.vector_ranges[self.active_index]
         return ModularPage(
-            f"gibbs_{self.chain.modality}_trial",
+            f"gibbs_{self.network.modality}_trial",
             self._get_prompt(experiment, participant),
             control=VideoSliderControl(
                 start_value=start_value,
                 min_value=vector_range[0],
                 max_value=vector_range[1],
-                slider_media=self.media.data[self.chain.modality],
+                slider_media=self.media.data[self.network.modality],
                 media_locations=self.media_locations,
                 autoplay=self.autoplay,
                 disable_while_playing=self.disable_while_playing,
