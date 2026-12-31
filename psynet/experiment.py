@@ -2337,16 +2337,26 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         still empty, then skips later ticks when the response watermark has
         not grown and the full-database content token still matches. If either
         check cannot be read, snapshot rather than skip a backup.
+
+        Skips a database that this launch has not filled yet. The timer also
+        runs after a failed launch, when the database is empty or partly
+        restored, and that snapshot would be the one to resume by default.
         """
         info = cls._managed_local_live_deployment_info()
         if info is None:
             return None
         from .local_deployment import (
             list_snapshots,
+            read_database_owner,
             read_response_watermark,
             snapshot_content_matches,
         )
 
+        owner = read_database_owner()
+        if owner is None or (
+            owner.readable and owner.deployment_id != info["deployment_id"]
+        ):
+            return None
         current = read_response_watermark()
         snapshots = list_snapshots(info["local_experiment_path"], info["local_id"])
         latest = snapshots[-1] if snapshots else None

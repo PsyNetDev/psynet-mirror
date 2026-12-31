@@ -1230,7 +1230,7 @@ def test_protect_existing_database_recovers_interrupted_owner(tmp_path, monkeypa
 
     owner_path = tmp_path / "owner"
     owner_path.mkdir()
-    recovered = Mock(spec=Snapshot)
+    recovered = Mock(spec=Snapshot, sequence=1, path=tmp_path / "000001.zip")
     create_snapshot = Mock(return_value=recovered)
     monkeypatch.setattr(
         "psynet.local_deployment.read_database_owner",
@@ -1339,7 +1339,7 @@ def test_protect_existing_database_adopts_unmanaged_live(tmp_path, monkeypatch):
         protect_existing_database,
     )
 
-    adopted = Mock(spec=Snapshot)
+    adopted = Mock(spec=Snapshot, sequence=1, path=tmp_path / "000001.zip")
     events = []
     create_snapshot = Mock(return_value=adopted)
     monkeypatch.setattr(
@@ -1375,11 +1375,12 @@ def test_protect_existing_database_skips_second_call_under_the_lock(
 ):
     from psynet.local_deployment import (
         DatabaseOwner,
+        Snapshot,
         local_database_lock,
         protect_existing_database,
     )
 
-    adopted = Mock()
+    adopted = Mock(spec=Snapshot, sequence=1, path=tmp_path / "000001.zip")
     create_snapshot = Mock(return_value=adopted)
     monkeypatch.setattr(
         "psynet.local_deployment.local_database_lock_path",
@@ -1572,7 +1573,7 @@ def test_protect_existing_database_recovers_after_finish_if_someone_started(
         deployment_id="launch-1",
         exporter=lambda path: _write_archive(path),
     )
-    recovered = Mock(spec=Snapshot)
+    recovered = Mock(spec=Snapshot, sequence=1, path=tmp_path / "000001.zip")
     create_snapshot = Mock(return_value=recovered)
     monkeypatch.setattr(
         "psynet.local_deployment.read_database_owner",
@@ -1657,7 +1658,7 @@ def test_protect_existing_database_recovers_when_a_later_snapshot_is_torn(
     )
     torn = owner_path / "data/snapshots/first/000002.zip"
     _write_archive(torn)
-    recovered = Mock(spec=Snapshot)
+    recovered = Mock(spec=Snapshot, sequence=1, path=tmp_path / "000001.zip")
     create_snapshot = Mock(return_value=recovered)
     monkeypatch.setattr("psynet.local_deployment.read_response_watermark", lambda: 0)
     monkeypatch.setattr(
@@ -2569,6 +2570,54 @@ def test_protect_existing_database_follows_a_renamed_directory(tmp_path, monkeyp
     assert snapshot.reason == "recovery-before-reset"
     assert snapshot.path.parent == new / "data" / "snapshots" / "gibbs"
     assert not old.exists()
+
+
+def test_protect_existing_database_follows_a_directory_that_was_replaced(
+    tmp_path, monkeypatch, capsys
+):
+    """A new directory at the old location must not receive the renamed study's data."""
+    from psynet.deployment_events import record_deployment_event
+    from psynet.local_deployment import list_snapshots, protect_existing_database
+
+    old, new = tmp_path / "study", tmp_path / "study-wave1"
+    old.mkdir()
+    record_deployment_event(old, "deploy.ready", "gibbs", deployment_id="launch-1")
+    old.rename(new)
+    old.mkdir()
+    record_deployment_event(old, "deploy.ready", "gibbs", deployment_id="launch-2")
+    _use_owner(monkeypatch, _managed_owner(old))
+    monkeypatch.setattr(
+        "psynet.local_deployment.export_database_snapshot", _export_archive
+    )
+
+    protect_existing_database(new, "gibbs")
+
+    assert list_snapshots(old, "gibbs") == []
+    assert [s.reason for s in list_snapshots(new, "gibbs")] == ["recovery-before-reset"]
+    assert str(new / "data" / "snapshots" / "gibbs") in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("renamed", [True, False])
+def test_protect_existing_database_does_not_adopt_a_managed_deployment(
+    tmp_path, monkeypatch, renamed
+):
+    """Ignoring the flag would start an empty study without saying so."""
+    from psynet.deployment_events import record_deployment_event
+    from psynet.local_deployment import list_snapshots, protect_existing_database
+
+    old, study, other = tmp_path / "old", tmp_path / "study", tmp_path / "other"
+    study.mkdir()
+    other.mkdir()
+    record_deployment_event(study, "deploy.ready", "gibbs", deployment_id="launch-1")
+    _use_owner(monkeypatch, _managed_owner(old if renamed else study))
+
+    with pytest.raises(RuntimeError, match="--id gibbs in that directory") as error:
+        protect_existing_database(
+            study if renamed else other, "rescued", adopt_existing=True
+        )
+
+    assert str(study) in str(error.value)
+    assert list_snapshots(study, "gibbs") == []
 
 
 def test_protect_existing_database_does_not_adopt_the_same_data_twice(

@@ -20,7 +20,7 @@ def test_database_snapshot_round_trip(db_session, tmp_path, monkeypatch):
 
     from dallinger import db
 
-    from psynet import deployment_info
+    from psynet import data, deployment_info
     from psynet.data import ingest_zip, init_db
     from psynet.experiment import ExperimentConfig, get_experiment
     from psynet.local_deployment import export_database_snapshot
@@ -51,7 +51,18 @@ def test_database_snapshot_round_trip(db_session, tmp_path, monkeypatch):
         assert archive.testzip() is None
 
     init_db(drop_all=True)
+    order = []
+    ingest_to_model = data.ingest_to_model
+
+    def ingest(file, model, *args, **kwargs):
+        order.append(model.__tablename__)
+        return ingest_to_model(file, model, *args, **kwargs)
+
+    monkeypatch.setattr(data, "ingest_to_model", ingest)
     ingest_zip(archive_path, engine=db.engine)
+    # A restore that fails earlier must not look like a complete experiment.
+    assert len(order) > 1
+    assert order[-1] == "experiment"
 
     restored = ExperimentConfig.query.one()
     assert restored.var.local_deployment_id == "gibbs"

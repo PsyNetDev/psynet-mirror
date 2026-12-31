@@ -1087,6 +1087,11 @@ def ingest_zip(path, engine=None):
     for n in all_table_names:
         if n not in import_order:
             import_order.append(n)
+    # Local deployment snapshots recognize an experiment by this table's row, so
+    # it comes last: a restore that fails must not look like a complete database.
+    if "experiment" in import_order:
+        import_order.remove("experiment")
+        import_order.append("experiment")
 
     path = os.path.abspath(os.path.expanduser(path))
 

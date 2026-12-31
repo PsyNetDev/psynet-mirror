@@ -1,184 +1,225 @@
 Local deployments
 =================
 
-Use a local deployment when collecting data on a computer in a laboratory or
-in the field. Unlike disposable local debugging, every local deployment has a
-required ID:
+Use a local deployment to collect data on one computer, for example in a
+laboratory or in the field. PsyNet saves copies of the database, called
+snapshots, while the study runs. You can stop the study at the end of the day,
+or lose power, and carry on later.
+
+Participants must take part on the computer that runs the study. Phones,
+tablets and other computers on the network are not supported, even if they can
+open the experiment. To use several devices, deploy to a server instead (see
+:doc:`how_deployment_works`).
+
+.. warning::
+
+    Snapshots are not a backup. They stay on this computer, and they don't
+    contain recordings or other asset files. Export your data regularly, and
+    copy the exports somewhere else.
+
+Run a study
+-----------
+
+This example runs a study called ``gibbs``. Run every command in the
+experiment directory.
+
+**1. Start the study.** Choose an ID for it, using lowercase letters, digits
+and dashes:
 
 .. code-block:: bash
 
     psynet deploy local --id gibbs
 
-The ID contains lowercase letters, digits, and dashes. It is scoped to the
-experiment directory and identifies a history of database snapshots under
-``data/snapshots/<id>/``.
+When the study is ready, PsyNet prints a participant link and a dashboard link.
+Open the participant link in a browser on this computer. Open it again for each
+new participant.
 
-A local deployment supports one computer only: participants take part on the
-computer that runs the experiment. Other devices on the network are not
-supported, even where they can open the experiment, as they can with
-``--legacy``. Browsers block the microphone and camera on those devices,
-because the connection isn't secure. To use several devices, deploy to a
-server instead (see :doc:`how_deployment_works`).
+**2. Stop the study.** Press Ctrl-C in the terminal, and wait until the command
+finishes. PsyNet saves a snapshot if the latest one is out of date.
 
-Managed local snapshots currently support the standard and ``--legacy`` local
-runners, but not ``--docker``.
-
-Only one local experiment can use a given PostgreSQL database at a time.
-Two experiments pointed at different databases can run together, including
-the parallel tests in CI. PsyNet compares the host, port and name in
-``DATABASE_URL``, so it recognizes the same database when one URL leaves out
-the default port 5432 or uses another login. Starting a second
-``psynet deploy local`` against the same database while another is still
-running asks you to stop the running experiment first. Sequential launches
-after a normal stop do not hit this error; they offer the previous snapshot
-history instead.
-
-Snapshots
----------
-
-PsyNet creates a database snapshot when a participant finishes, every ten
-minutes when the database has changed since the last snapshot, after a
-normal shutdown (when needed), and before resetting the local database to
-start another experiment. Snapshots are private, non-anonymized recovery
-files for resuming on the same machine. They do not include assets or
-replace a full :ref:`data export <data>`. PsyNet writes ``.gitignore`` files
-in ``data/`` and ``data/snapshots/`` so that they are not committed to Git.
-
-Before that recovery snapshot, ``psynet deploy local`` and ``psynet prepare``
-stop leftover PsyNet worker processes, the ``flask run`` development server of
-a local experiment using this database, and any
-``python -m psynet.local_deployment`` snapshot copy. Other Flask applications
-on the computer are left alone: PsyNet only stops a server that Dallinger
-started. The snapshot copy is a child of the dev server. Killing the server
-does not stop it, and it keeps PostgreSQL locks until the archive finishes.
-If one of these processes is still running, the command refuses to reset the
-database, so a writer cannot commit into a database the archive does not
-contain. An experiment's server whose environment cannot be read, for example
-because another account on this machine started it, is treated the same way.
-If nothing shows whether such a server belongs to an experiment, the command
-refuses only while someone is connected to the database.
-Stopping the running deployment with Ctrl-C or SIGTERM writes the shutdown
-snapshot before the process exits. A second Ctrl-C during that copy does not
-leave a numbered archive without its metadata.
-
-The ten-minute timer writes the first archive even when the ``response``
-table is empty, so participants, trials, and assets are recoverable before
-anyone answers. Later ticks skip a backup when the response watermark has
-not grown and a fingerprint of every public table still matches the last
-archive. That fingerprint changes when any row is inserted, updated, or
-deleted, not only when a new response id appears. If the watermark or the
-fingerprint cannot be read, the timer still writes a snapshot. Long-running
-experiments therefore do not accumulate identical backups during quiet
-periods.
-
-Finish-time snapshots are on by default for managed local live deployments.
-The copy runs in a separate process, so the local web server keeps serving
-while PostgreSQL is archived. Disable them in ``config.txt`` or
-``Experiment.config`` if they are too costly on the machine you are using::
-
-    snapshot_on_participant_finish = false
-
-If the last snapshot was taken because a participant finished, and no later
-participant started, PsyNet skips the shutdown snapshot when that archive's
-database fingerprint still matches the live database. Shutdown still
-snapshots when a participant is in progress, when finish-time snapshots are
-disabled, when nobody has finished yet, or when any table has changed since
-the last archive.
-
-While a deployment runs, PsyNet removes its old snapshots so that they don't
-fill the disk. It keeps the 20 most recent ones and the last one of every
-launch. Snapshots contain the whole database, so the ones that are left still
-have all the data that was collected; what you give up is going back to an
-earlier moment. Change the number in ``config.txt``, or keep every snapshot by
-setting it to 0::
-
-    snapshots_to_keep = 0
-
-An archive without its metadata, metadata without its archive, or metadata
-that cannot be read is not offered as a resume point. ``psynet deploy local``
-stops and tells you to repair or remove that pair, rather than resuming from
-an older snapshot and leaving the newer one behind. A newer broken pair also
-forces a recovery snapshot before the database is reset.
-
-Running the same command again displays the ten most recent snapshots and asks
-which one to resume. The latest is selected by default. Scripts can bypass the
-prompt:
+**3. Resume the study.** Run the same command again:
 
 .. code-block:: bash
 
-    psynet deploy local --id gibbs --snapshot latest
-    psynet deploy local --id gibbs --snapshot 4
+    psynet deploy local --id gibbs
 
-To use the same ID with a new, empty database, choose ``0`` at the prompt or
-pass ``--snapshot none``:
+PsyNet lists the ten most recent snapshots and asks which one to resume. Press
+Enter to choose the latest one. A participant who was partway through can
+reload their page and continue.
+
+To skip the question, for example in a script, add ``--snapshot latest``, or
+the number of a snapshot, such as ``--snapshot 4``.
+
+**4. Export the data.** Do this while the study is running. Open a second
+terminal, go to the experiment directory, and run:
+
+.. code-block:: bash
+
+    psynet export local
+
+The data is saved in ``exports/latest/``. See :ref:`data` for what it contains.
+
+If you have already stopped the study, resume it, export the data, and stop it
+again. Otherwise the export can fail, or contain data from another experiment
+that you ran afterwards.
+
+Common situations
+-----------------
+
+Start again with an empty database
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For example, you might do this after a pilot. Choose ``0`` when PsyNet asks
+which snapshot to resume, or run:
 
 .. code-block:: bash
 
     psynet deploy local --id gibbs --snapshot none
 
-This doesn't delete anything. PsyNet still saves an interrupted deployment
-first, and the earlier snapshots remain available.
+This doesn't delete the earlier snapshots. You can still resume them, but the
+new run becomes the default.
 
-If you may go back to the earlier data, for example to collect a second wave
-of participants, use a new ID instead, such as ``--id gibbs-wave2``. Within one
-ID, the default is always the most recent snapshot. Resuming the first wave
-to export it therefore makes the first wave the default again, and new
-participants would be added to it.
+Collect a second wave of participants
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Before resetting the shared local PostgreSQL database, PsyNet checks whether it
-contains an interrupted managed deployment. If so, PsyNet saves a recovery
-snapshot in the owning experiment directory. A failed recovery prevents the
-new deployment from starting.
+To collect the second wave in a new, empty database, use a new ID:
 
-Stop a deployment before you rename or move its experiment directory. Its
-snapshots move with it, and running the same command in the new location carries
-on as before. While a deployment runs in a directory that was renamed, PsyNet
-can't save snapshots. The data stays in the database, and is saved when you run
-the same command in the new location.
+.. code-block:: bash
 
-If PsyNet can't tell where the directory went, or you deleted it, no local
-experiment can start until the data in the database is saved. Save it in the
-current experiment directory under an ID that you haven't used yet:
+    psynet deploy local --id gibbs-wave2
+
+Don't use the same ID with ``--snapshot none`` for this. PsyNet always offers
+the most recent snapshot first. If you went back to the first wave to export
+it, the first wave would become the default again, and new participants could
+be added to it by mistake.
+
+Move or rename the experiment directory
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Stop the study first. The snapshots are inside the directory, so they move with
+it. Then run the same command in the new location.
+
+If you moved it while the study was running, stop the study now, and run the
+same command in the new location. PsyNet can't save snapshots in between, and
+shows an error when you stop. The data is still in the database, and is saved
+when you run the command in the new location.
+
+Upgrade PsyNet
+^^^^^^^^^^^^^^
+
+Finish the study with the PsyNet version you started it with, or export the
+data before you upgrade. A new version may not be able to open snapshots from
+an older one.
+
+If you have already upgraded, PsyNet tells you when it can't open a snapshot,
+and names the version that the study was started with. Your data is not
+changed. Install the version that you last ran the study with, and then resume
+or export it.
+
+If something goes wrong
+-----------------------
+
+The computer crashed or lost power
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Run the same command again:
+
+.. code-block:: bash
+
+    psynet deploy local --id gibbs
+
+PsyNet first saves what is still in the database, and then offers it as the
+latest snapshot.
+
+"Another local PsyNet experiment is already running"
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Only one experiment at a time can use the local database. The message shows
+the ID and directory of the one that is running. Press Ctrl-C in its terminal,
+wait until it finishes, and run your command again. To run two at once, see
+:ref:`running_several_local_experiments`.
+
+"Leftover PsyNet server, worker, or snapshot processes are still running"
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Something from an earlier run is still using the database, and PsyNet couldn't
+stop it. The message lists the process numbers (pids). Stop those processes, or
+restart the computer, and run your command again.
+
+A snapshot is damaged
+^^^^^^^^^^^^^^^^^^^^^
+
+If PsyNet says that a snapshot **is corrupt or incomplete**, resume an earlier
+one. For example, if snapshot 12 is damaged:
+
+.. code-block:: bash
+
+    psynet deploy local --id gibbs --snapshot 11
+
+If PsyNet says that the study **has incomplete snapshots**, one of a snapshot's
+two files is missing or can't be read. The message gives its number. Move the
+files with that number out of ``data/snapshots/gibbs/``, for example
+``000012.zip`` and ``000012.json``, and run the command again. Keep them until
+you have checked that no data is missing.
+
+"The local database contains an unmanaged PsyNet experiment"
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The database contains data that PsyNet has no snapshots of, for example from an
+older version of PsyNet. PsyNet won't delete it without asking. Go to the
+directory of the experiment that the data came from, and save it under an ID
+that you haven't used yet:
 
 .. code-block:: bash
 
     psynet deploy local --id rescued --adopt-existing
 
-This also resumes the saved data. If it belongs to a different experiment from
-the one in the current directory, add ``--snapshot none``. PsyNet refuses to
-adopt data under an ID that already has snapshots, because that would mix two
-sets of data.
+This saves the data as a snapshot and offers to resume it.
 
-A database left behind by ``psynet debug local`` is discarded without
-prompting, because debugging runs are disposable. The same applies to a
-database that was only prepared and never launched. Any other mode, including
-``bot``, is kept.
+If you can't use that experiment's directory, run the command in another
+experiment's directory and add ``--snapshot none``. PsyNet then saves the data,
+but starts with an empty database.
 
-A local database from a live or sandbox run that PsyNet cannot account for,
-such as one created before this snapshot system, is never discarded silently.
-Adopt it explicitly after checking that the current experiment directory
-contains the matching source:
+"... whose directory no longer exists"
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The database contains data from a study whose directory was moved or deleted.
+If you moved it, run your usual command in the new location. If you deleted it,
+or that doesn't work, save the data in another experiment's directory, under an
+ID that you haven't used yet:
 
 .. code-block:: bash
 
-    psynet deploy local --id gibbs --adopt-existing
+    psynet deploy local --id rescued --adopt-existing --snapshot none
 
-Upgrading PsyNet during a study
--------------------------------
-
-Finish a study with the PsyNet version you started it with, or export its data
-before you upgrade. A new version can store data differently, and then it
-can't resume a snapshot or archive from the old one. PsyNet checks this before
-it resets the database, and names the version that the study was started with.
-To use the data, install the version you last ran it with and export it, or pass
-the snapshot file to ``psynet deploy local --archive``. To start with a new
-database in the new version, pass ``--snapshot none``.
-
-Deployment history
+How snapshots work
 ------------------
 
-Local deploy and snapshot events are recorded in
-``data/deployment-events.jsonl``. The same file also covers remote deploy,
-sandbox, export, destroy, and operator comments. See
-:doc:`history` for ``--comment``, ``psynet comment``, and
-``psynet history``.
+Each snapshot is a copy of the whole database, in ``data/snapshots/<id>/``.
+PsyNet saves one:
+
+- when a participant finishes;
+- every ten minutes, if the data has changed;
+- when you stop the study, if the latest snapshot is out of date;
+- before another experiment replaces the local database, if there is unsaved
+  data. If saving fails, the other experiment doesn't start.
+
+Data from ``psynet debug local`` is not saved. The next experiment replaces it
+without asking.
+
+Snapshots contain participants' data, and are **not anonymized**. PsyNet keeps
+them out of Git. They don't contain asset files, such as recordings, which are
+stored separately on the same computer (by default in
+``~/psynet-data/assets/``). Don't delete those files before you have exported
+them.
+
+You can change two settings in ``config.txt``:
+
+- ``snapshot_on_participant_finish = false`` stops PsyNet saving a snapshot
+  whenever a participant finishes. Use it if this makes the computer slow.
+- ``snapshots_to_keep = 20`` is how many recent snapshots to keep. PsyNet also
+  keeps the last snapshot of every launch, so removing old ones doesn't lose
+  collected data. Set it to ``0`` to keep them all.
+
+``--legacy`` works with local deployments, but ``--docker`` doesn't. For a
+record of every launch, snapshot and export, see :doc:`history`.

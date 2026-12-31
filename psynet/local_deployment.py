@@ -1334,11 +1334,33 @@ def _adopt_database(
         local_id,
         previous_label=owner.label,
     )
-    return create_snapshot(
+    snapshot = create_snapshot(
         experiment_path,
         local_id,
         reason="adopt-existing",
         deployment_id=owner.deployment_id,
+    )
+    _report_saved_database(snapshot, local_id)
+    return snapshot
+
+
+def _report_saved_database(snapshot: Snapshot, local_id: str) -> None:
+    """Say where the previous data went, which may not be where the user expects."""
+    Console().print(
+        f"Saved the data in the local database as snapshot {snapshot.sequence:06d} "
+        f"of local deployment '{local_id}', in {snapshot.path.parent}.",
+        soft_wrap=True,
+        markup=False,
+        highlight=False,
+    )
+
+
+def _launch_is_recorded(experiment_path: Path, owner: DatabaseOwner) -> bool:
+    """Return whether the event log in ``experiment_path`` includes ``owner``'s launch."""
+    return any(
+        event.get("id") == owner.local_id
+        and event.get("deployment_id") == owner.deployment_id
+        for event in load_deployment_events(experiment_path)
     )
 
 
@@ -1355,16 +1377,32 @@ def _protect_existing_database(
         return None
 
     requested_path = Path(requested_experiment_path).resolve()
-    directory_missing = owner.managed and not owner.experiment_path.exists()
-    if directory_missing and any(
-        event.get("id") == owner.local_id
-        and event.get("deployment_id") == owner.deployment_id
-        for event in load_deployment_events(requested_path)
+    if (
+        owner.managed
+        and not _launch_is_recorded(owner.experiment_path, owner)
+        and _launch_is_recorded(requested_path, owner)
     ):
-        # The event log moved with the directory, so this is its new location.
-        # Snapshots don't show that: this launch may not have saved one yet.
+        # The event log moved with the directory, so this is its new location,
+        # even if there is another directory at the old one by now. Snapshots
+        # don't show that: this launch may not have saved one yet.
         owner = replace(owner, experiment_path=requested_path)
-        directory_missing = False
+    directory_missing = owner.managed and not owner.experiment_path.exists()
+
+    if (
+        adopt_existing
+        and owner.managed
+        and not directory_missing
+        and (owner.local_id, owner.experiment_path)
+        != (requested_local_id, requested_path)
+    ):
+        # Ignoring the flag would start an empty study instead of the adopted one.
+        raise RuntimeError(
+            f"The data in the local database belongs to local deployment "
+            f"'{owner.local_id}' in {owner.experiment_path}, so it can't be adopted. "
+            f"To continue with it, run psynet deploy local --id {owner.local_id} in "
+            "that directory. To start this experiment instead, leave out "
+            "--adopt-existing; PsyNet saves the other data first."
+        )
 
     if not owner.managed or directory_missing:
         # Unreadable identity may be a locked managed deployment; never discard
@@ -1388,11 +1426,12 @@ def _protect_existing_database(
             raise RuntimeError(
                 "The local database holds data from local deployment "
                 f"'{owner.local_id}', whose directory no longer exists: "
-                f"{owner.experiment_path}. To save it, run psynet deploy local "
-                "--id <new id> --adopt-existing, with an ID that you haven't used "
-                "yet. If you renamed or moved the directory, do that in its new "
-                "location. If you deleted it, any experiment directory will do; "
-                "add --snapshot none to start that experiment with a new database."
+                f"{owner.experiment_path}. If you renamed or moved the directory, "
+                f"run psynet deploy local --id {owner.local_id} in its new location. "
+                "If you deleted it, or that doesn't work, save the data by running "
+                "psynet deploy local --id <new id> --adopt-existing in any "
+                "experiment directory, with an ID that you haven't used yet. Add "
+                "--snapshot none to start that experiment with a new database."
             )
         if not adopt_existing:
             raise RuntimeError(
@@ -1409,12 +1448,14 @@ def _protect_existing_database(
     ) and latest_snapshot_covers_owner(owner, latest):
         return None
 
-    return create_snapshot(
+    snapshot = create_snapshot(
         owner.experiment_path,
         owner.local_id,
         reason="recovery-before-reset",
         deployment_id=owner.deployment_id,
     )
+    _report_saved_database(snapshot, owner.local_id)
+    return snapshot
 
 
 if __name__ == "__main__":
