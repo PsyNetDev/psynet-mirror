@@ -232,6 +232,11 @@ def _node_states(trial_maker, populations, group_states, planned):
 
     if holders:
         started_rounds = {(nodes[i].population, nodes[i].degree) for i in trials}
+    head_generations = {
+        network.id: nodes[network.head_id].degree
+        for network in networks.values()
+        if network.head_id in nodes
+    }
     states = {}
     for _, (node_id, network_id, total, n_pending, ready, available) in shown.values():
         node, network = nodes[node_id], networks[network_id]
@@ -266,6 +271,9 @@ def _node_states(trial_maker, populations, group_states, planned):
         }
         if node.failed or network.failed:
             state["status"] = "failed"
+            if not network.failed:
+                # The chain fell back to an earlier node, which will replace this one.
+                state["replaced_from_generation"] = head_generations.get(network.id)
         elif node.id != network.head_id:
             state["status"] = "complete"
         elif network.full:
@@ -399,7 +407,13 @@ def _trials_by_node(nodes, holders):
 
 
 def _summarize_output(output):
-    return _truncate(output if isinstance(output, str) else repr(output))
+    if isinstance(output, str):
+        return _truncate(output)
+    try:
+        return _truncate(repr(output))
+    except Exception as error:
+        _warn_once(type(output), f"Could not show a {type(output)}", error)
+        return None
 
 
 def _summarize_answer(answer):
@@ -439,9 +453,22 @@ def _summarize_content(node):
         return None
     try:
         summary = node.dashboard_summary()
-    except Exception:
-        logger.warning(
-            "Could not summarize node %s for the dashboard.", node.id, exc_info=True
-        )
+        return None if summary is None else _truncate(str(summary))
+    except Exception as error:
+        _warn_once(type(node), f"Could not summarize node {node.id}", error)
         return None
-    return None if summary is None else _truncate(str(summary))
+
+
+# Classes whose content has already failed to display, so that one broken
+# method doesn't log a traceback per node on every refresh.
+_warned_classes = set()
+
+
+def _warn_once(cls, message, error):
+    if cls not in _warned_classes:
+        _warned_classes.add(cls)
+        logger.warning(
+            "%s for the dashboard. Further failures for this class aren't logged.",
+            message,
+            exc_info=error,
+        )

@@ -16,6 +16,8 @@
         ended: { label: "Ended early (group closed)", color: "#343a40", text: "#fff" },
     };
     const REFRESH_MS = 5000;
+    // Without a limit, one unanswered request would stop all later refreshes.
+    const REFRESH_TIMEOUT_MS = 30000;
     const FINAL_TEXT = "The chains end here: the remaining vertices have final nodes, which take no trials.";
 
     const config = window.graphChainDashboard;
@@ -332,10 +334,12 @@
         return `<a href="#" class="graph-chain-goto" data-vertex="${escapeHtml(vertexId)}" data-generation="${escapeHtml(g)}">${escapeHtml(vertexId)}</a>`;
     }
 
+    // A failed node that its chain will replace isn't what holds others up:
+    // the earlier node the chain fell back to is.
     function latestNodeUpTo(vertexId, g) {
         let latest = null;
         data.nodes.forEach((n) => {
-            if (n.vertex_id === vertexId && n.generation <= g && (latest === null || n.generation > latest.generation)) {
+            if (n.vertex_id === vertexId && n.generation <= g && !(n.status === "failed" && !n.network_failed) && (latest === null || n.generation > latest.generation)) {
                 latest = n;
             }
         });
@@ -415,6 +419,8 @@
             if (unfinished.length) {
                 const held = unfinished.map((n) => `vertex ${vertexLink(n.vertex_id, n.generation)} (${escapeHtml(blockerLabel(n))})`);
                 html += ` Generation ${next} waits for every vertex to finish generation ${next - 1}. Still unfinished: ${held.join(", ")}.`;
+            } else if (!missing.size) {
+                html += " If this doesn't change, look for an error on the Monitor > Errors page.";
             }
         }
         const roots = rootBlockers(node);
@@ -467,6 +473,10 @@
         html += "</table>";
         if (node && node.waiting_for) {
             html += `<p>${describeWaiting(node)}</p>`;
+        }
+        if (node && Number.isInteger(node.replaced_from_generation)) {
+            const link = vertexLink(node.vertex_id, node.replaced_from_generation);
+            html += `<p>This node failed and will be replaced. See vertex ${link} at generation ${node.replaced_from_generation} for what it is waiting for.</p>`;
         }
         if (node && node.trials.length) {
             html += '<h3 class="h6">Trials</h3><table class="table table-sm">';
@@ -564,7 +574,7 @@
         try {
             // fetch refuses URLs carrying credentials, as in http://user:pass@host/.
             const url = new URL(config.dataUrl, window.location.origin);
-            const response = await fetch(url, { credentials: "same-origin" });
+            const response = await fetch(url, { credentials: "same-origin", signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) });
             // An expired login redirects to the login page instead of returning JSON.
             if (!response.ok || !(response.headers.get("content-type") || "").includes("application/json")) {
                 throw new Error(`HTTP ${response.status} ${response.url}`);

@@ -7,6 +7,7 @@ from dallinger.models import Node
 from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import OperationalError
 
+from psynet.dashboard import graph_chain
 from psynet.dashboard.graph_chain import graph_chain_dashboard_data
 from psynet.error import ErrorRecord
 from psynet.experiment import get_experiment
@@ -1926,6 +1927,59 @@ def test_graph_dashboard_distinguishes_processing_and_failed_chains(db_session):
     states = maker.dashboard_data()["populations"][0]["nodes"]
     assert [s["status"] for s in states] == ["processing", "processing", "failed"]
     assert states[2]["network_failed"]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_dashboard_points_from_a_failed_node_to_the_one_replacing_it(
+    db_session, participant
+):
+    """A pending repeat delays the replacement, so the page must lead there."""
+    maker = make_graph_trial_maker(
+        {"vertices": [1, 2], "edges": [{"origin": 1, "target": 2}]}, n_generations=4
+    )
+    maker.create_networks_across(get_experiment())
+    first = graph_networks(maker)[1].head
+    finish_heads(maker, participant, [1, 2])
+    poll_growth(maker)
+    repeat = add_trial(GrowthQueryGraphTrial, first, participant, finalized=False)
+    repeat.is_repeat_trial = True
+    graph_networks(maker)[1].head.fail("test")
+    db.session.flush()
+    poll_growth(maker)
+    nodes = {
+        (n["vertex_id"], n["generation"]): n
+        for n in maker.dashboard_data()["populations"][0]["nodes"]
+    }
+    failed = nodes[1, 1]
+    assert (failed["status"], failed["network_failed"]) == ("failed", False)
+    assert failed["replaced_from_generation"] == 0
+    assert nodes[1, 0]["waiting_for"]["repeats"] == 1
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_graph_dashboard_survives_a_broken_summary(db_session, monkeypatch):
+    """One warning per class, not a traceback per node on every refresh."""
+
+    class Unprintable:
+        def __str__(self):
+            raise ValueError("no text")
+
+    maker = make_graph_trial_maker({"vertices": [1, 2], "edges": []}, n_generations=2)
+    maker.create_networks_across(get_experiment())
+    monkeypatch.setattr(graph_chain, "_warned_classes", set())
+    monkeypatch.setattr(
+        maker.node_class, "dashboard_summary", lambda self: Unprintable()
+    )
+    for _ in range(2):
+        nodes = maker.dashboard_data()["populations"][0]["nodes"]
+        assert [n["summary"] for n in nodes] == [None, None]
+    assert graph_chain._warned_classes == {maker.node_class}
 
 
 @pytest.mark.parametrize(
