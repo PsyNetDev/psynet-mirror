@@ -286,6 +286,64 @@ def test_export_works_after_a_local_deployment_has_stopped(
     assert (export / "assets" / "folder" / "part.txt").read_text() == "part"
 
 
+@pytest.mark.parametrize(
+    "experiment_directory",
+    [path_to_test_experiment("timeline")],
+    indirect=True,
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("mode", ["debug", "live"])
+def test_only_a_deployment_from_a_snapshot_is_saved_as_that_study(
+    db_session, tmp_path, monkeypatch, mode
+):
+    """Debugging from a study's snapshot must not add debug data to the study."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    from dallinger import db
+
+    from psynet import deployment_info
+    from psynet.data import ingest_zip, init_db
+    from psynet.deployment_events import record_deployment_event
+    from psynet.experiment import get_experiment
+    from psynet.local_deployment import (
+        create_snapshot,
+        list_snapshots,
+        protect_existing_database,
+    )
+
+    def launch(mode, local_id, deployment_id):
+        deployment_info.init(
+            redeploying_from_archive=False,
+            mode=mode,
+            is_local_deployment=True,
+            is_ssh_deployment=False,
+            server=None,
+            app=None,
+            local_id=local_id,
+            local_experiment_path=str(tmp_path) if local_id else None,
+        )
+        deployment_info.write(deployment_id=deployment_id)
+        experiment = get_experiment()
+        experiment._stamp_deployment_identity()
+        db.session.commit()
+
+    record_deployment_event(tmp_path, "deploy.requested", "gibbs")
+    get_experiment().setup_experiment_config()
+    launch("live", "gibbs", "gibbs__mode=live__launch=1")
+    study = create_snapshot(tmp_path, "gibbs", "shutdown", "gibbs__mode=live__launch=1")
+
+    init_db(drop_all=True)
+    ingest_zip(study.path, engine=db.engine)
+    launch(mode, "gibbs" if mode == "live" else None, f"gibbs__mode={mode}__launch=2")
+    protect_existing_database(tmp_path, "gibbs")
+
+    saved = [s.deployment_id for s in list_snapshots(tmp_path, "gibbs")]
+    if mode == "debug":
+        assert saved == ["gibbs__mode=live__launch=1"]
+    else:
+        assert saved == ["gibbs__mode=live__launch=1", "gibbs__mode=live__launch=2"]
+
+
 @pytest.mark.parametrize("local", [True, False])
 def test_export_on_a_server_uses_the_server_root(monkeypatch, local):
     """The dashboard export passes ``local=True`` on a server, too."""

@@ -1785,10 +1785,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         info = deployment_info.read_all()
         self.var.deployment_id = info["deployment_id"]
         self.var.label = self.label
+        # Set these even if this run has none, as in ``psynet debug local``. The
+        # ones restored from an archive would make this run's data look like the
+        # original study's, and it would be saved as that study's snapshot.
         local_deployment_id = info.get("local_id")
-        if local_deployment_id is not None:
-            self.var.local_deployment_id = local_deployment_id
-            self.var.local_experiment_path = info.get("local_experiment_path")
+        self.var.local_deployment_id = local_deployment_id
+        self.var.local_experiment_path = info.get("local_experiment_path")
         self.var.git_commit_sha = info.get("git_commit_sha")
         self.var.git_dirty = info.get("git_dirty")
         self.var.git_dirty_paths = info.get("git_dirty_paths")
