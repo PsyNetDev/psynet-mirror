@@ -78,10 +78,11 @@ when you have changed the experiment. Stop the study with Ctrl-C, and run:
 
 PsyNet asks you to confirm, keeps the old data under an ID of its own, and starts
 ``gibbs`` with an empty database. Choosing ``0`` when PsyNet asks which snapshot
-to resume does the same.
+to resume does the same, and so does ``--snapshot none``. You can reset a study as
+often as you like: each old run keeps its own ID.
 
-The old data can't be confused with the new. Its snapshots and exports move to
-their own folders, named after the date and time of the reset:
+The old data is kept apart from the new. Its snapshots and exports move to their
+own folders, named after the date and time of the reset:
 
 .. code-block:: text
 
@@ -102,8 +103,9 @@ To carry on with the old run, use the same ID with ``psynet deploy local``.
 Participants are numbered from 1 in both runs, so keep the two exports apart
 when you analyze them.
 
-**To delete old data for good**, reset the study first. Then delete the old run's
-two folders, and any copies that you made. Its recordings are also in
+**To delete old data for good**, reset the study first. If you have opened the old
+run since, start another study, so that it is no longer in the database. Then
+delete the old run's two folders, and any copies that you made. Its recordings are also in
 ``~/psynet-data/assets/`` and ``~/psynet-data/cache/``, mixed with those of every
 other study on this computer, and PsyNet can't yet delete one study's recordings.
 Deleting those folders removes the recordings of all studies, so first export
@@ -273,8 +275,7 @@ Snapshots contain participants' data, and are **not anonymized**. PsyNet keeps
 them out of Git. They don't contain asset files, such as recordings. PsyNet saves
 each of those once, as a separate file on the same computer (by default in
 ``~/psynet-data/assets/``), so they are still there after a crash, or when you
-resume an older snapshot. If any are missing when you resume, PsyNet warns you
-and names them.
+resume an older snapshot. If any are missing when you resume, PsyNet warns you.
 
 Without ``--id``, ``psynet export local`` exports whatever is in the local
 database, such as a debug run.

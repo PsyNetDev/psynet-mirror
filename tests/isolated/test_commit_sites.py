@@ -30,7 +30,7 @@ COMMIT_SITES = {
     "command_line.py::estimate": _OWNS_CLI,
     "data.py::_retry_on_transient_lock": _OWNS_CLI,
     "data.py::_drop_foreign_key_constraints._run": _OWNS_CLI,
-    "data.py::populate_db_from_zip_file": _OWNS_CLI,
+    "data.py::empty_local_database": _OWNS_CLI,
     "db.py::transaction": "the transaction() context manager",
     "db.py::_commit_external_call_state": "the one helper for external-call state",
     "experiment.py::Experiment.on_launch": _OWNS_REQUEST,

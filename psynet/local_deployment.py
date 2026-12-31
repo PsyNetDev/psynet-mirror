@@ -197,27 +197,58 @@ def is_set_aside(local_id: str) -> bool:
     return SET_ASIDE_ID_PATTERN.search(local_id) is not None
 
 
+def _set_aside_id(root: Path, local_id: str, resets: list[dict]) -> str:
+    """Return the ID for a run to set aside: a new one, unless a reset was interrupted.
+
+    A reset moves the exports, records itself, and then moves the snapshots.
+    """
+    recorded = {event.get("set_aside_as") for event in resets}
+    for path in sorted((root / "exports").glob(f"{local_id}-old-*")):
+        if is_set_aside(path.name) and path.name not in recorded:
+            return path.name
+    stem = f"{local_id}-old-{datetime.now():%Y-%m-%d-%H%M}"
+    old_id, attempt = stem, 1
+    while old_id in recorded or snapshots_directory(root, old_id).exists():
+        attempt += 1
+        old_id = f"{stem}-{attempt}"
+    return old_id
+
+
+@contextmanager
+def snapshot_export_lock(experiment_path: Path | str, action: str):
+    """Keep a reset and an export of a snapshot from overlapping.
+
+    The export would otherwise put the old run's data where the new run's
+    exports go.
+    """
+    lock = Path(experiment_path).resolve() / "data" / "snapshots" / ".export.lock"
+    try:
+        with file_lock(lock, blocking=False):
+            yield
+    except BlockingIOError as error:
+        raise RuntimeError(
+            f"Cannot {action} while a local deployment in this directory is being "
+            "exported or reset. Try again when that has finished."
+        ) from error
+
+
 def set_aside_local_deployment(experiment_path: Path | str, local_id: str) -> str:
     """Move the snapshots and exports of ``local_id`` to an ID of their own.
 
     The new ID, such as ``gibbs-old-2026-12-31-1432``, works like any other. The
     original one no longer has any data, so the two can't be confused. The
-    caller must first save and empty the local database: otherwise, the next
-    launch would save it as the first snapshot of ``local_id``.
+    caller must first save and empty the local database, and hold
+    :func:`snapshot_export_lock`.
     """
     root = Path(experiment_path).resolve()
-    stem = f"{local_id}-old-{datetime.now():%Y-%m-%d-%H%M}"
-    old_id, attempt = stem, 1
-    while snapshots_directory(root, old_id).exists():
-        attempt += 1
-        old_id = f"{stem}-{attempt}"
-    launches = {
-        event.get("deployment_id")
-        for event in load_deployment_events(root)
-        if event.get("id") == local_id and event.get("deployment_id")
-    }
-    os.rename(snapshots_directory(root, local_id), snapshots_directory(root, old_id))
-    record_deployment_event(root, "deploy.reset", local_id, set_aside_as=old_id)
+    events = [e for e in load_deployment_events(root) if e.get("id") == local_id]
+    resets = [event for event in events if event.get("event") == "deploy.reset"]
+    if resets:
+        events = events[events.index(resets[-1]) + 1 :]
+    launches = {event.get("deployment_id") for event in events}
+    launches |= {snap.deployment_id for snap in list_snapshots(root, local_id)}
+    launches.discard(None)
+    old_id = _set_aside_id(root, local_id, resets)
 
     exports = root / "exports"
     for export in [exports / "latest", *sorted((exports / "history").glob("*"))]:
@@ -228,7 +259,33 @@ def set_aside_local_deployment(experiment_path: Path | str, local_id: str) -> st
         if manifest.get("deployment_id") in launches:
             (exports / old_id).mkdir(exist_ok=True)
             os.rename(export, exports / old_id / export.name)
+    record_deployment_event(
+        root,
+        "deploy.reset",
+        local_id,
+        set_aside_as=old_id,
+        launches=sorted(launches),
+    )
+    os.rename(snapshots_directory(root, local_id), snapshots_directory(root, old_id))
     return old_id
+
+
+def _follow_reset(owner: DatabaseOwner) -> DatabaseOwner:
+    """Return ``owner`` with the ID that its run has now, if it was set aside.
+
+    A database that a reset didn't empty, such as a second one or one filled by
+    ``psynet load``, still says that it holds the original ID.
+    """
+    if not owner.managed:
+        return owner
+    for event in load_deployment_events(owner.experiment_path):
+        if (
+            event.get("event") == "deploy.reset"
+            and event.get("id") == owner.local_id
+            and owner.deployment_id in (event.get("launches") or [])
+        ):
+            return replace(owner, local_id=event["set_aside_as"])
+    return owner
 
 
 def missing_asset_files(snapshot: Snapshot) -> tuple[list[str], int]:
@@ -663,7 +720,7 @@ def choose_snapshot(
                 if snapshot.participant_count is None
                 else str(snapshot.participant_count),
             )
-        table.add_row("0", "none", "", "reset (new database)", "")
+        table.add_row("0", "reset", "", "new database", "")
         console.print(table)
         choice = IntPrompt.ask(
             "Resume from",
@@ -1055,7 +1112,7 @@ def read_database_owner(db_url: Optional[str] = None) -> Optional[DatabaseOwner]
             return UNREADABLE_DATABASE_OWNER
         experiment_path = variables.get("local_experiment_path")
         needed = variables.get("local_snapshot_needed_on_shutdown")
-        return DatabaseOwner(
+        owner = DatabaseOwner(
             local_id=variables.get("local_deployment_id"),
             experiment_path=Path(experiment_path).resolve()
             if experiment_path
@@ -1064,6 +1121,7 @@ def read_database_owner(db_url: Optional[str] = None) -> Optional[DatabaseOwner]
             label=variables.get("label"),
             snapshot_needed_on_shutdown=True if needed is None else bool(needed),
         )
+        return _follow_reset(owner)
     finally:
         connection.close()
 
@@ -1455,13 +1513,14 @@ def database_belongs_to(
 ) -> bool:
     """Return whether the database holds ``local_id``, run from this directory."""
     path = Path(experiment_path).resolve()
-    return (
-        owner is not None
-        and owner.managed
-        and owner.local_id == local_id
-        # The second case is a directory that was moved after the launch.
-        and (owner.experiment_path == path or _launch_is_recorded(path, owner))
-    )
+    if owner is None or not owner.managed:
+        return False
+    if owner.experiment_path != path:
+        # The directory may have been moved after the launch.
+        if not _launch_is_recorded(path, owner):
+            return False
+        owner = _follow_reset(replace(owner, experiment_path=path))
+    return owner.local_id == local_id
 
 
 def _owner_directory_is_missing(owner: DatabaseOwner) -> bool:
@@ -1502,7 +1561,7 @@ def _protect_existing_database(
     ):
         # The event log moved with the directory, so this is its new location.
         # Snapshots don't show that: this launch may not have saved one yet.
-        owner = replace(owner, experiment_path=requested_path)
+        owner = _follow_reset(replace(owner, experiment_path=requested_path))
     directory_missing = owner.managed and _owner_directory_is_missing(owner)
 
     if (

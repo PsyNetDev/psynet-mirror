@@ -113,6 +113,8 @@ from .local_deployment import (
     read_database_owner,
     set_aside_local_deployment,
     should_skip_shutdown_snapshot,
+    snapshot_export_lock,
+    snapshot_problems,
     snapshots_directory,
     validate_local_id,
 )
@@ -2880,8 +2882,8 @@ def deploy():
     "--snapshot",
     default=None,
     help=(
-        "Snapshot number to resume, or 'latest'. Use 'none' to start with a new "
-        "database; existing snapshots are kept."
+        "Snapshot number to resume, or 'latest'. 'none' starts with a new "
+        "database, like --reset."
     ),
 )
 @click.option(
@@ -2971,10 +2973,15 @@ def deploy__local(
                 except ValueError as error:
                     raise click.ClickException(str(error)) from error
                 if reset or (
-                    # The user chose to start again when asked.
+                    # Starting again always sets earlier data aside, so that it
+                    # can't be mistaken for the new run's. Data that has only
+                    # just been adopted is what the user wants under this ID.
                     selected_snapshot is None
-                    and snapshot is None
-                    and list_snapshots(experiment_path, local_id)
+                    and not adopt_existing
+                    and (
+                        list_snapshots(experiment_path, local_id)
+                        or snapshot_problems(experiment_path, local_id)
+                    )
                 ):
                     _reset_local_deployment(experiment_path, local_id)
                 if selected_snapshot is not None:
@@ -3073,11 +3080,12 @@ def _reset_local_deployment(experiment_path, local_id):
         + " and its exports are set aside, not deleted. Continue?"
     ):
         raise click.ClickException("Cancelled. Nothing was reset.")
-    try:
-        empty_local_database()
-    except DatabaseInUseError as error:
-        raise click.ClickException(str(error)) from error
-    old_id = set_aside_local_deployment(experiment_path, local_id)
+    with snapshot_export_lock(experiment_path, f"reset '{local_id}'"):
+        try:
+            empty_local_database()
+        except DatabaseInUseError as error:
+            raise click.ClickException(str(error)) from error
+        old_id = set_aside_local_deployment(experiment_path, local_id)
     click.echo(
         f"Set the earlier data aside as '{old_id}'. To export it, run: "
         f"psynet export local --id {old_id}"
@@ -3086,14 +3094,22 @@ def _reset_local_deployment(experiment_path, local_id):
 
 def _warn_about_missing_assets(snapshot):
     """Warn if recordings or other files that ``snapshot`` refers to are gone."""
-    missing, checked = missing_asset_files(snapshot)
+    try:
+        missing, checked = missing_asset_files(snapshot)
+    except Exception as error:  # An unusual asset must not stop the study.
+        click.echo(
+            "WARNING: Could not check that the snapshot's recordings and other "
+            f"files are still there ({type(error).__name__}: {error})."
+        )
+        return
     if missing:
         names = ", ".join(missing[:5]) + (", ..." if len(missing) > 5 else "")
         click.echo(
             f"WARNING: {len(missing)} of the {checked} recordings and other files "
             f"that this snapshot uses are missing or incomplete: {names}. Snapshots "
-            "don't contain these files. Restore them from a backup if you can; "
-            "until then, you can only export with --assets none."
+            "don't contain these files. Restore them from a backup if you can. "
+            "Until then, an export that includes recordings may fail; --assets none "
+            "exports the answers alone."
         )
 
 
@@ -5261,10 +5277,14 @@ def export__local(ctx=None, local_id=None, **kwargs):
     # Keep the exports of a run that was set aside away from exports/latest.
     exported_id = local_id or (owner.local_id if owner is not None else None)
     if kwargs["path"] is None and exported_id and is_set_aside(exported_id):
-        kwargs["path"] = str(Path.cwd() / "exports" / exported_id / "latest")
+        kwargs["path"] = _set_aside_export_path(exported_id)
     if local_id is not None:
         if not database_belongs_to(owner, Path.cwd(), local_id):
-            _export_latest_snapshot(local_id, **kwargs)
+            try:
+                with snapshot_export_lock(Path.cwd(), "export a snapshot"):
+                    _export_latest_snapshot(local_id, **kwargs)
+            except RuntimeError as error:
+                raise click.ClickException(str(error)) from error
             return
     elif owner is not None and not (
         owner.managed and database_belongs_to(owner, Path.cwd(), owner.local_id)
@@ -5276,6 +5296,16 @@ def export__local(ctx=None, local_id=None, **kwargs):
         local=True,
         **kwargs,
     )
+
+
+def _set_aside_export_path(local_id):
+    return str(Path.cwd() / "exports" / local_id / "latest")
+
+
+def _is_set_aside_export(path):
+    """Return whether ``path`` is where exports of a set-aside run go by default."""
+    local_id = Path(path).parent.name
+    return is_set_aside(local_id) and str(path) == _set_aside_export_path(local_id)
 
 
 def _suggest_exporting_a_deployment():
@@ -5308,6 +5338,14 @@ def _export_latest_snapshot(local_id, path, assets, comment, **_):
             f"There is no local deployment '{local_id}' in this directory, which has "
             f"{', '.join(ids) or 'none'}. Check the ID, and run this command in the "
             "study's own directory."
+        )
+    problems = snapshot_problems(Path.cwd(), local_id)
+    if problems:
+        details = "; ".join(problem.message for problem in problems)
+        raise click.ClickException(
+            f"Local deployment '{local_id}' has incomplete snapshots ({details}), so "
+            "its latest data can't be exported. See 'A snapshot is damaged' in "
+            "the documentation of local deployments."
         )
     try:
         snapshot = choose_snapshot(Path.cwd(), local_id, "latest")
@@ -5490,7 +5528,12 @@ def export_(
         deployment_id = None
 
     # Only the default location keeps a rotating history of previous exports.
-    rotate_history = experiment_class.rotate_export_history if path is None else None
+    # The same goes for that of a run that a reset has set aside.
+    rotate_history = (
+        experiment_class.rotate_export_history
+        if path is None or _is_set_aside_export(path)
+        else None
+    )
     path = experiment_class.export_path() if path is None else os.path.expanduser(path)
 
     extras = event_details(
