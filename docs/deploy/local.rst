@@ -8,7 +8,8 @@ or lose power, and carry on later.
 
 Participants must take part on the computer that runs the study. Phones,
 tablets and other computers on the network are not supported, even if they can
-open the experiment. To use several devices, deploy to a server instead (see
+open the experiment: for example, their browsers block the microphone and
+camera. To use several devices, deploy to a server instead (see
 :doc:`how_deployment_works`).
 
 .. warning::
@@ -20,7 +21,8 @@ open the experiment. To use several devices, deploy to a server instead (see
 Run a study
 -----------
 
-This example runs a study called ``gibbs``. Run every command in the
+This example runs a study called ``gibbs``. The experiment must use the generic
+recruiter (``recruiter = generic`` in ``config.txt``). Run every command in the
 experiment directory.
 
 **1. Start the study.** Choose an ID for it, using lowercase letters, digits
@@ -30,8 +32,9 @@ and dashes:
 
     psynet deploy local --id gibbs
 
-When the study is ready, PsyNet prints a participant link and a dashboard link.
-Open the participant link in a browser on this computer. Open it again for each
+When the study is ready, PsyNet opens the dashboard and a participant page for
+you to check, and prints a link to each. For real participants, open the
+participant link in your own browser on this computer. Open it again for each
 new participant.
 
 **2. Stop the study.** Press Ctrl-C in the terminal, and wait until the command
@@ -45,10 +48,11 @@ finishes. PsyNet saves a snapshot if the latest one is out of date.
 
 PsyNet lists the ten most recent snapshots and asks which one to resume. Press
 Enter to choose the latest one. A participant who was partway through can
-reload their page and continue.
+reload their page and continue. Don't use the participant link for this, because
+it starts a new participant.
 
 To skip the question, for example in a script, add ``--snapshot latest``, or
-the number of a snapshot, such as ``--snapshot 4``.
+the number in the **Snapshot** column, such as ``--snapshot 4``.
 
 **4. Export the data.** Do this while the study is running. Open a second
 terminal, go to the experiment directory, and run:
@@ -97,7 +101,8 @@ Move or rename the experiment directory
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Stop the study first. The snapshots are inside the directory, so they move with
-it. Then run the same command in the new location.
+it. Then run the same command in the new location. This works only on the same
+computer, because snapshots don't contain recordings.
 
 If you moved it while the study was running, stop the study now, and run the
 same command in the new location. PsyNet can't save snapshots in between, and
@@ -136,21 +141,28 @@ latest snapshot.
 
 Only one experiment at a time can use the local database. The message shows
 the ID and directory of the one that is running. Press Ctrl-C in its terminal,
-wait until it finishes, and run your command again. To run two at once, see
-:ref:`running_several_local_experiments`.
+wait until it finishes, and run your command again.
+
+To run two studies at once, give the second one its own database, Redis server,
+port and development folder, as described in
+:ref:`running_several_local_experiments`. Don't use ``--isolated`` to collect
+data, because its database is deleted when you stop.
 
 "Leftover PsyNet server, worker, or snapshot processes are still running"
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Something from an earlier run is still using the database, and PsyNet couldn't
-stop it. The message lists the process numbers (pids). Stop those processes, or
-restart the computer, and run your command again.
+stop it. If you share the computer, first check that nobody else is running a
+study. The message lists the process numbers (pids). Stop each one with
+``kill <pid>``, or restart the computer, and run your command again. If the
+process isn't an experiment, close other programs that use the database, such
+as pgAdmin.
 
 A snapshot is damaged
 ^^^^^^^^^^^^^^^^^^^^^
 
-If PsyNet says that a snapshot **is corrupt or incomplete**, resume an earlier
-one. For example, if snapshot 12 is damaged:
+If PsyNet says that a snapshot **is corrupt or incomplete**, resume the newest
+one that isn't damaged. For example, if snapshot 12 is damaged:
 
 .. code-block:: bash
 
@@ -176,12 +188,10 @@ that you haven't used yet:
 
 This saves the data as a snapshot and offers to resume it.
 
-If you can't use that experiment's directory, run the command in another
-experiment's directory and add ``--snapshot none``. PsyNet then saves the data,
-but starts with an empty database.
+If you no longer have that directory, follow the steps in the next section.
 
-"... whose directory no longer exists"
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+"... whose directory was moved or deleted"
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The database contains data from a study whose directory was moved or deleted.
 If you moved it, run your usual command in the new location. If you deleted it,
@@ -191,6 +201,17 @@ ID that you haven't used yet:
 .. code-block:: bash
 
     psynet deploy local --id rescued --adopt-existing --snapshot none
+
+This also starts that experiment, with an empty database. Don't collect data in
+it: press Ctrl-C, and then start your own study with its usual ID.
+
+The rescued data is in ``data/snapshots/rescued/000001.zip``. To open it, copy
+that file into a directory with the original experiment's code, and run this
+there:
+
+.. code-block:: bash
+
+    psynet deploy local --id rescued --archive 000001.zip
 
 How snapshots work
 ------------------
@@ -206,6 +227,11 @@ PsyNet saves one:
 
 Data from ``psynet debug local`` is not saved. The next experiment replaces it
 without asking.
+
+``psynet load`` replaces the local database without saving it first. Stop your
+study with Ctrl-C before you use it. The next time you resume the study, the
+data you loaded can appear as the latest snapshot, so check the list before you
+press Enter.
 
 Snapshots contain participants' data, and are **not anonymized**. PsyNet keeps
 them out of Git. They don't contain asset files, such as recordings, which are

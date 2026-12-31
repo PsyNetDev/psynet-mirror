@@ -1222,6 +1222,7 @@ def test_second_interrupt_during_shutdown_snapshot_is_not_a_clean_exit(
 
 
 def test_protect_existing_database_recovers_interrupted_owner(tmp_path, monkeypatch):
+    from psynet.deployment_events import record_deployment_event
     from psynet.local_deployment import (
         DatabaseOwner,
         Snapshot,
@@ -1230,6 +1231,7 @@ def test_protect_existing_database_recovers_interrupted_owner(tmp_path, monkeypa
 
     owner_path = tmp_path / "owner"
     owner_path.mkdir()
+    record_deployment_event(owner_path, "deploy.requested", "first")
     recovered = Mock(spec=Snapshot, sequence=1, path=tmp_path / "000001.zip")
     create_snapshot = Mock(return_value=recovered)
     monkeypatch.setattr(
@@ -2551,10 +2553,12 @@ def test_renaming_the_directory_of_a_running_deployment_loses_nothing(
 
 def test_protect_existing_database_follows_a_renamed_directory(tmp_path, monkeypatch):
     """The event log moves with the directory and shows where the data belongs."""
+    from psynet.deployment_events import record_deployment_event
     from psynet.local_deployment import protect_existing_database
 
     old, new = tmp_path / "old", tmp_path / "new"
     old.mkdir()
+    record_deployment_event(old, "deploy.ready", "gibbs", deployment_id="launch-1")
     _save_snapshot(old)
     old.rename(new)
     _use_owner(monkeypatch, _managed_owner(old))
@@ -2584,7 +2588,8 @@ def test_protect_existing_database_follows_a_directory_that_was_replaced(
     record_deployment_event(old, "deploy.ready", "gibbs", deployment_id="launch-1")
     old.rename(new)
     old.mkdir()
-    record_deployment_event(old, "deploy.ready", "gibbs", deployment_id="launch-2")
+    # Written by the launch that was still running when its directory was renamed.
+    record_deployment_event(old, "deploy.stopped", "gibbs", deployment_id="launch-1")
     _use_owner(monkeypatch, _managed_owner(old))
     monkeypatch.setattr(
         "psynet.local_deployment.export_database_snapshot", _export_archive
@@ -2595,6 +2600,30 @@ def test_protect_existing_database_follows_a_directory_that_was_replaced(
     assert list_snapshots(old, "gibbs") == []
     assert [s.reason for s in list_snapshots(new, "gibbs")] == ["recovery-before-reset"]
     assert str(new / "data" / "snapshots" / "gibbs") in capsys.readouterr().out
+
+
+def test_protect_existing_database_does_not_save_into_a_new_directory(
+    tmp_path, monkeypatch
+):
+    """A new directory at the old location must not resume the renamed study's data."""
+    from psynet.deployment_events import record_deployment_event
+    from psynet.local_deployment import list_snapshots, protect_existing_database
+
+    monkeypatch.setattr(
+        "psynet.local_deployment.export_database_snapshot", _export_archive
+    )
+    study = tmp_path / "study"
+    study.mkdir()
+    _use_owner(monkeypatch, _managed_owner(study))
+
+    with pytest.raises(RuntimeError, match="was moved or deleted"):
+        protect_existing_database(study, "gibbs")
+    assert list_snapshots(study, "gibbs") == []
+
+    # A launch that crashed before it was ready is still recognized.
+    record_deployment_event(study, "deploy.requested", "gibbs")
+    protect_existing_database(study, "gibbs")
+    assert len(list_snapshots(study, "gibbs")) == 1
 
 
 @pytest.mark.parametrize("renamed", [True, False])

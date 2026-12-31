@@ -1356,11 +1356,29 @@ def _report_saved_database(snapshot: Snapshot, local_id: str) -> None:
 
 
 def _launch_is_recorded(experiment_path: Path, owner: DatabaseOwner) -> bool:
-    """Return whether the event log in ``experiment_path`` includes ``owner``'s launch."""
+    """Return whether ``owner``'s launch started in ``experiment_path``.
+
+    Later events don't show that: if the directory is renamed during the run,
+    they can be written to a new directory at the old location.
+    """
     return any(
-        event.get("id") == owner.local_id
+        event.get("event") == "deploy.ready"
+        and event.get("id") == owner.local_id
         and event.get("deployment_id") == owner.deployment_id
         for event in load_deployment_events(experiment_path)
+    )
+
+
+def _owner_directory_is_missing(owner: DatabaseOwner) -> bool:
+    """Return whether ``owner``'s directory is gone, or is now a different one.
+
+    Every launch first records that it was requested, so a directory with no
+    trace of ``owner``'s ID is a new one at the location of the original.
+    """
+    path = owner.experiment_path
+    return not path.exists() or not (
+        any(event.get("id") == owner.local_id for event in load_deployment_events(path))
+        or list_snapshots(path, owner.local_id)
     )
 
 
@@ -1382,11 +1400,10 @@ def _protect_existing_database(
         and not _launch_is_recorded(owner.experiment_path, owner)
         and _launch_is_recorded(requested_path, owner)
     ):
-        # The event log moved with the directory, so this is its new location,
-        # even if there is another directory at the old one by now. Snapshots
-        # don't show that: this launch may not have saved one yet.
+        # The event log moved with the directory, so this is its new location.
+        # Snapshots don't show that: this launch may not have saved one yet.
         owner = replace(owner, experiment_path=requested_path)
-    directory_missing = owner.managed and not owner.experiment_path.exists()
+    directory_missing = owner.managed and _owner_directory_is_missing(owner)
 
     if (
         adopt_existing
@@ -1425,7 +1442,7 @@ def _protect_existing_database(
         if not adopt_existing and directory_missing:
             raise RuntimeError(
                 "The local database holds data from local deployment "
-                f"'{owner.local_id}', whose directory no longer exists: "
+                f"'{owner.local_id}', whose directory was moved or deleted: "
                 f"{owner.experiment_path}. If you renamed or moved the directory, "
                 f"run psynet deploy local --id {owner.local_id} in its new location. "
                 "If you deleted it, or that doesn't work, save the data by running "

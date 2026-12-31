@@ -39,7 +39,7 @@ virtual environment active. ``psynet <command> --help`` lists every option.
    * - ``psynet deploy local``
      - Run the experiment on your computer for data collection, for
        example in the lab or in the field. Only the generic recruiter is
-       supported; see :doc:`/deploy/how_deployment_works`.
+       supported; see :doc:`/deploy/local`.
    * - ``psynet debug ssh --app NAME``
      - Run a debug deployment on a server. It uses the configured
        recruiter, so pilot with ``recruiter = generic``; see
