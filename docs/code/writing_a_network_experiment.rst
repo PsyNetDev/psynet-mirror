@@ -75,22 +75,37 @@ The node class says how each vertex starts and what a node passes on:
   it, so every node made from it gets the same output even when
   ``summarize_trials`` is random.
 
-In ``features/graph_network_changes``, each vertex is a radio station that
-picked up the same six noisy messages. A node's content is the station's log,
-a list of six words:
+For example, suppose each participant estimates a number after seeing the
+last estimates of their own vertex and its neighbours. The node class gives
+each vertex a starting estimate and passes on the mean answer:
 
-.. literalinclude:: ../../demos/features/graph_network_changes/experiment.py
-   :pyobject: LogNode
+.. code-block:: python
 
-Participants listen to each message twice. Before the second listen, they
-usually see what their station and its neighbours logged. The trial reads
-those logs from ``contents``, here for message ``i``:
+    class EstimateNode(GraphChainNode):
+        @staticmethod
+        def generate_class_seed(vertex=None):
+            return random.randint(20, 100)
 
-.. literalinclude:: ../../demos/features/graph_network_changes/experiment.py
-   :pyobject: ListeningTrial.station_logs
-   :dedent: 4
+        def summarize_trials(self, trials, experiment, participant):
+            return round(mean(trial.answer for trial in trials))
 
-Their six final words become their station's next log.
+The trial reads the earlier estimates from ``contents``:
+
+.. code-block:: python
+
+    class EstimateTrial(GraphChainTrial):
+        time_estimate = 10
+
+        def show_trial(self, experiment, participant):
+            estimates = ", ".join(map(str, self.contents.values()))
+            return ModularPage(
+                "estimate",
+                f"Earlier estimates: {estimates}. What is yours?",
+                NumberControl(),
+                time_estimate=self.time_estimate,
+            )
+
+For a complete experiment, see the ``experiments/graph`` demo.
 
 How a network grows
 -------------------
@@ -134,9 +149,19 @@ calls it once per population and generation, with the
 first node is created in that population, and applies the returned change to
 every node of that generation and later:
 
-.. literalinclude:: ../../demos/features/graph_network_changes/experiment.py
-   :start-at: CHANGES = {
-   :end-before: # The vertices that take trials
+.. code-block:: python
+
+    CHANGES = {
+        2: {
+            "add_vertices": [4],
+            "add_edges": undirected_edges([(2, 4), (3, 4)]),
+        },
+        3: {"remove_vertices": [0]},
+    }
+
+    class ChangingTrialMaker(GraphChainTrialMaker):
+        def plan_generation(self, experiment, population, generation):
+            return CHANGES.get(generation)
 
 - A removed vertex takes no trials from that generation. Its last outputs
   still feed its neighbours, and its chain ends with a final node, like a
@@ -150,8 +175,8 @@ every node of that generation and later:
 
 When ``plan_generation`` is overridden, no vertex starts a generation until
 every vertex has finished the one before, so that the change can depend on
-the previous generation's answers. If the changes are fixed in advance, as in
-this demo, pass ``wait_for_previous_generation=False``: then PsyNet plans a
+the previous generation's answers. If the changes are fixed in advance, as
+here, pass ``wait_for_previous_generation=False``: then PsyNet plans a
 generation as soon as any vertex is ready to start it, while other vertices
 may still be finishing the previous one. If ``plan_generation`` raises, the
 error appears on the dashboard's errors page, the researcher is notified
@@ -169,9 +194,26 @@ Inside ``plan_generation``:
 - :meth:`~psynet.trial.graph.GraphChainTrialMaker.get_network_structure`
   returns the structure at a given generation.
 
-All three can leave out ``population`` when there is only one. The
-``experiments/graph_turnover`` demo ends the most deviant lineage each
-generation and starts a newcomer.
+All three can leave out ``population`` when there is only one. For example,
+this ends the vertex whose estimate strayed furthest from the mean, and
+starts a new one that learns from two of the others:
+
+.. code-block:: python
+
+    def plan_generation(self, experiment, population, generation):
+        estimates = self.get_outputs(generation - 1, population)
+        average = mean(estimates.values())
+        leaving = max(estimates, key=lambda v: abs(estimates[v] - average))
+        teachers = random.sample([v for v in estimates if v != leaving], 2)
+        newcomer = 100 + generation
+        return {
+            "remove_vertices": [leaving],
+            "add_vertices": [{"vertex_id": newcomer, "seed": None}],
+            "add_edges": [{"origin": v, "target": newcomer} for v in teachers],
+        }
+
+The newcomer has no content of its own, so its ``own_content`` is ``None``,
+which its trial must handle.
 
 Scoring generations
 -------------------
@@ -391,9 +433,8 @@ answered it in ``sync_group_id``.
 
 .. seealso::
 
-   The demos: ``experiments/graph``, ``features/graph_network_changes``,
-   ``experiments/graph_turnover``, ``experiments/network_melodies``,
-   ``features/graph_live_game``, ``features/graph_vertex_holders`` and
+   The demos: ``experiments/graph``, ``experiments/network_melodies``,
+   ``features/graph_vertex_holders`` and
    ``experiments/network_cooperation`` (see :doc:`/demos/index`).
 
    :doc:`/reference/api/trial/graph` and

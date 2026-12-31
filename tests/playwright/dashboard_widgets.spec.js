@@ -49,7 +49,7 @@ test("dashboard widgets", { tag: "@both" }, async ({ page }) => {
 });
 
 test("graph dashboard follows growth and lets you inspect earlier generations", { tag: "@both" }, async ({ page }) => {
-  const { proc, urlPromise } = startExperiment(path.resolve("demos/features/graph_network_changes"), {
+  const { proc, urlPromise } = startExperiment(path.resolve("tests/experiments/graph_network_changes"), {
     env: { dashboard_user: DASHBOARD_CREDENTIALS.username, dashboard_password: DASHBOARD_CREDENTIALS.password }
   });
   try {

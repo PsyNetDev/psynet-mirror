@@ -78,7 +78,8 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
     moves to another vertex, which would carry what they saw outside the
     network's edges: if :meth:`plan_generation` removes the vertex of a member
     who stays, that member finishes. By default, a member who leaves the group
-    takes their vertex out of the network.
+    takes their vertex out of the network. A group plays its population once:
+    if it reaches the same trial maker again, its members get no trials.
 
     Members influence each other only along edges, from one round to the
     next, so the trial class can't play a live game, which would let them

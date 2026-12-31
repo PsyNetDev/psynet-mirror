@@ -1,13 +1,13 @@
 import pytest
 from dallinger.experiment_server.dashboard import DashboardTab, DashboardTabs
 
-from psynet.pytest_psynet import path_to_demo_feature
+from psynet.pytest_psynet import path_to_test_experiment
 from psynet.utils import get_authenticated_session
 
 
 @pytest.mark.parametrize(
     "experiment_directory",
-    [path_to_demo_feature("graph_network_changes")],
+    [path_to_test_experiment("graph_network_changes")],
     indirect=True,
 )
 def test_graph_chain_trial_maker_gets_a_dashboard_page(launched_experiment):

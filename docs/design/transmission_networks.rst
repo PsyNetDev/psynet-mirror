@@ -369,9 +369,13 @@ hears only its neighbours, and some fully connected, where every village
 hears every other. Each participant sings once, so what they heard reaches
 other villages only through the melody they sing. How quickly melodies become
 alike within and between villages, in each kind of population, answers the
-question. The study extends the iterated singing experiments of Anglada-Tort
-et al. (2023) from chains to networks, and asks of melodies what Derex &
-Boyd (2016) asked of tools.
+question. Marjieh et al. (2025) ran a study of this kind with PsyNet: 2,404
+people chose and sang back their neighbours' melodies. The melodies became
+more complex and more pleasant than in single chains, and differed between
+network shapes, but less so once biases in choosing or in reproducing the
+melodies were removed. The design extends the iterated singing experiments of
+Anglada-Tort et al. (2023) from chains to networks, and asks of melodies what
+Derex & Boyd (2016) asked of tools.
 
 **Cooperation when people choose their partners.** Does cooperation last
 when people can cut their ties to those who exploit them? A group plays
@@ -390,11 +394,7 @@ Demos
 The demos (see :doc:`/demos/index`) cover both ways to run a network.
 
 - **Different people at each step**: ``graph`` (a lattice, in two
-  populations), ``graph_network_changes`` (a grid that grows and shrinks on a
-  schedule), ``graph_turnover`` (lineages that end and are replaced) and
-  ``network_melodies`` (the melody study);
-- **Teams at each step**, each answering a node together by playing a live
-  game: ``graph_live_game``;
+  populations) and ``network_melodies`` (the melody study);
 - **The same people throughout**, each holding one chain:
   ``graph_vertex_holders`` (the smallest example) and
   ``network_cooperation`` (the cooperation study).
@@ -421,6 +421,10 @@ Further reading
   learning with Bayesian agents. *Cognitive Science*, 31(3), 441–480.
 - Manski, C. F. (1993). Identification of endogenous social effects: The
   reflection problem. *Review of Economic Studies*, 60(3), 531–542.
+- Marjieh, R., Anglada-Tort, M., Griffiths, T. L., & Jacoby, N. (2025).
+  Characterizing the interaction of cultural evolution mechanisms in
+  experimental social networks. `arXiv:2502.12847
+  <https://arxiv.org/abs/2502.12847>`__.
 - Mesoudi, A., & Whiten, A. (2008). The multiple roles of cultural
   transmission experiments in understanding human cultural evolution.
   *Philosophical Transactions of the Royal Society B*, 363(1509), 3489–3501.

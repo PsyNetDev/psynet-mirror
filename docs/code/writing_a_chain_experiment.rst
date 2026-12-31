@@ -148,9 +148,12 @@ Chain length and trials per node
   made of a trial from each member. The node's ``summarize_trials`` or
   ``make_next_definition`` sees every member's trial, from every group, so
   group them by ``trial.sync_group_id`` to combine each group's answer
-  first. If members' trials fail, for example because they leave mid-trial,
-  the node keeps the rest of the group and gets
-  ``answered_by_reduced_group``. A group that was already smaller when it
+  first. If members' trials fail, for example because they leave the
+  experiment mid-trial, the node keeps the rest of the group and gets
+  ``answered_by_reduced_group``. A member removed only from the group, as by
+  ``sync_group_late_action="leave_group"``, keeps their unfinished trial, and
+  the chain waits until it finishes or fails. To free the chain at once, use
+  ``sync_group_late_action="fail"``. A group that was already smaller when it
   reached the node isn't marked; compare the number of trials per group with
   the grouper's ``initial_group_size`` (``group_size`` for a
   :class:`~psynet.sync.Regrouper`) to find those. Recruitment by trial count

@@ -4,8 +4,6 @@ export function activate({root, psynet}) {
     return;
   }
   const status = root.querySelector("#game-status");
-  const jar = root.querySelector("#jar");
-  const sticker = root.querySelector("#partner-sticker");
   const guess = root.querySelector("#guess");
   const input = root.querySelector("#guess-number");
   live.enableWhilePlaying(input, guess);
@@ -13,14 +11,7 @@ export function activate({root, psynet}) {
     if (view === null) {
       return;
     }
-    if (!jar.hasAttribute("src")) {
-      jar.src = `/static/jar-${live.player}.webp`;
-    }
     const partner = live.players.find(player => !player.you);
-    if (partner) {
-      // PsyNet renders and escapes the sticker on the server.
-      sticker.innerHTML = partner.sticker_html;
-    }
     const name = partner?.label ?? "your teammate";
     if (view.guessed !== null) {
       input.disabled = guess.disabled = true;

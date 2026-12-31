@@ -8,4 +8,4 @@ Added networks that change during the experiment, and independent populations, t
 - `psynet.trial.graph` gained helpers for building network structures: `ring(n)`, `complete(n)` and `lattice(rows, cols)` build common shapes, `undirected_edges` builds the edges for a list of vertex pairs, and `undirected_pairs` turns a structure's edges back into its pairs.
 - Checking which graph chains can grow now looks up each incoming vertex directly, avoiding repeated scans of large populations before PostgreSQL has collected statistics.
 
-See the `features/graph_network_changes` and `experiments/graph_turnover` demos; the `experiments/graph` demo now runs two populations.
+The `experiments/graph` demo now runs two populations.
