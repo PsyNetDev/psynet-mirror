@@ -1,0 +1,1 @@
+SQL queries can use the names in exports: `psynet_views.chain`, `psynet_views.trial` and five other read-only database views say `chain` and `chain_id` where Dallinger's tables say `network` and `network_id`. See "Query the database directly" in the documentation.

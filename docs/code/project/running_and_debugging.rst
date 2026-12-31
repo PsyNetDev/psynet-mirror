@@ -226,3 +226,43 @@ nodes and chains) and ``asset``; ``\dt`` lists them all. For example:
     ORDER BY creation_time DESC LIMIT 5;
     -- Latest answers
     SELECT id, answer FROM response ORDER BY id DESC LIMIT 10;
+
+.. _database_views:
+
+Use the names from exports
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The tables that PsyNet shares with Dallinger say ``network`` for a chain. To
+use the names that :doc:`exported files </data/what_an_export_contains>` use,
+put ``psynet_views.`` before the table's name:
+
+.. code-block:: sql
+
+    -- Number of trials in each chain
+    SELECT chain.id, count(trial.id)
+    FROM psynet_views.chain
+    JOIN psynet_views.trial ON trial.chain_id = chain.id
+    GROUP BY chain.id;
+
+``psynet_views`` has read-only views called ``chain``, ``node``, ``trial``,
+``info``, ``vector``, ``transmission`` and ``transformation``;
+``\dv psynet_views.*`` lists them. They show the current contents of the
+tables. Trying to change one gives an error such as ``cannot update view
+"trial"``. Use the other tables, such as ``participant`` and ``asset``, without
+the prefix, because their names already match.
+
+To leave out the prefix, run this first in your ``psql`` session:
+
+.. code-block:: sql
+
+    SET search_path TO psynet_views, public;
+
+``chain`` has the same rows as ``chain.csv``, including those that hold the
+nodes of trials made with :meth:`Trial.cue <psynet.trial.main.Trial.cue>`. To
+leave those out, add ``WHERE chain.trial_maker_id IS NOT NULL``.
+
+PsyNet creates the views when an experiment launches and when you load an
+export, so a study that started with an earlier version doesn't get them from
+``--update``. If you change a column's type or drop a column by hand,
+PostgreSQL may refuse because a view uses it. Run ``DROP SCHEMA psynet_views
+CASCADE`` first; the views come back the next time that PsyNet creates them.

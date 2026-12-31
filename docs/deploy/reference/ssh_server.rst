@@ -522,7 +522,8 @@ The PostgreSQL server is one of the :ref:`shared services
 
     docker compose -f ~/dallinger/docker-compose.yml exec postgresql psql -U dallinger
 
-The database of each app has the app's name.
+The database of each app has the app's name. For SQL queries that use the names
+in exports, such as ``chain``, see :ref:`database_views`.
 
 To connect a desktop client such as `Postico <https://eggerapps.at/postico2/>`_
 through an SSH tunnel, first look up the database container's internal IP

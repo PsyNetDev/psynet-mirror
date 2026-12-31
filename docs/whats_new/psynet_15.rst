@@ -286,13 +286,15 @@ have several: usually one for each node that you give the module. Their
 ``type`` is ``psynet.trial.main.CuedTrialContainer`` and their
 ``trial_maker_id`` is empty.
 
-The live database keeps the ``network`` table and the ``network_id`` columns
-of nodes and trials, which belong to Dallinger, so SQL queries on those still
-use the old names. PsyNet's own tables have changed: ``asset_network`` is now
-``asset_chain``, and ``asset``, ``async_job`` and ``error`` have a ``chain_id``
-column. In Python, chain nodes and trials (subclasses of ``ChainNode`` and
-``ChainTrial``) also have ``chain_id``, but the base ``Trial`` has only
-``network_id``.
+The live database keeps the ``network`` table and the ``network_id`` columns of
+nodes and trials, which belong to Dallinger, so SQL queries on those tables
+still use the old names. To use the new ones, query the read-only views in
+``psynet_views`` instead, such as ``psynet_views.chain`` (see
+:ref:`database_views`). PsyNet's own tables have changed: ``asset_network`` is
+now ``asset_chain``, and ``asset``, ``async_job`` and ``error`` have a
+``chain_id`` column. In Python, chain nodes and trials (subclasses of
+``ChainNode`` and ``ChainTrial``) also have ``chain_id``, but the base
+``Trial`` has only ``network_id``.
 
 The dashboard's Networks tab is now called Chains, though the page itself comes
 from Dallinger and still says "network". The routes that grow a chain are
