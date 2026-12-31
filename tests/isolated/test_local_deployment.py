@@ -2455,7 +2455,7 @@ def test_protect_existing_database_explains_a_missing_directory(tmp_path, monkey
 
     _use_owner(monkeypatch, _managed_owner(tmp_path / "deleted"))
 
-    with pytest.raises(RuntimeError, match="--id gibbs --adopt-existing") as error:
+    with pytest.raises(RuntimeError, match="--id <new id> --adopt-existing") as error:
         protect_existing_database(tmp_path, "other")
 
     assert str(tmp_path / "deleted") in str(error.value)
@@ -2476,12 +2476,84 @@ def test_protect_existing_database_adopts_from_a_missing_directory(
     assert snapshot.reason == "adopt-existing"
     assert snapshot.path.parent == tmp_path / "data" / "snapshots" / "rescued"
 
+    # A launch that stopped before the reset can be repeated without the flag.
+    monkeypatch.setattr("psynet.local_deployment.read_response_watermark", lambda: 0)
+    monkeypatch.setattr(
+        "psynet.local_deployment.read_database_content_token", lambda: "token"
+    )
+    assert protect_existing_database(tmp_path, "rescued") is None
+    assert protect_existing_database(tmp_path, "rescued", adopt_existing=True) is None
+
+
+@pytest.mark.parametrize("requested_id", ["mine", "gibbs"])
+@pytest.mark.parametrize("managed", [True, False])
+def test_protect_existing_database_does_not_adopt_into_an_id_with_snapshots(
+    tmp_path, monkeypatch, requested_id, managed
+):
+    """The adopted data would become the snapshot that the ID resumes."""
+    from psynet.local_deployment import (
+        DatabaseOwner,
+        create_snapshot,
+        list_snapshots,
+        protect_existing_database,
+    )
+
+    create_snapshot(
+        tmp_path, requested_id, "shutdown", "my-launch", exporter=_export_archive
+    )
+    owner = _managed_owner(tmp_path / "deleted")
+    if not managed:
+        owner = DatabaseOwner(None, None, "x__mode=live__launch=1", "Other study")
+    _use_owner(monkeypatch, owner)
+    monkeypatch.setattr(
+        "psynet.local_deployment.export_database_snapshot", _export_archive
+    )
+
+    with pytest.raises(RuntimeError, match="haven't used yet"):
+        protect_existing_database(tmp_path, requested_id, adopt_existing=True)
+
+    assert [s.deployment_id for s in list_snapshots(tmp_path, requested_id)] == [
+        "my-launch"
+    ]
+
+
+def test_renaming_the_directory_of_a_running_deployment_loses_nothing(
+    tmp_path, monkeypatch
+):
+    """Saving must not recreate the old directory, or the data would stay there."""
+    from psynet.deployment_events import record_deployment_event
+    from psynet.local_deployment import choose_snapshot, protect_existing_database
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    # This launch has started, but only an earlier one has saved a snapshot.
+    _save_snapshot(old, "shutdown", "launch-0")
+    record_deployment_event(old, "deploy.ready", "gibbs", deployment_id="launch-1")
+    old.rename(new)
+
+    with pytest.raises(RuntimeError, match="still in the local database"):
+        _save_snapshot(old, "shutdown")
+    record_deployment_event(old, "deploy.stopped", "gibbs")
+    assert not old.exists()
+
+    _use_owner(monkeypatch, _managed_owner(old))
+    monkeypatch.setattr("psynet.local_deployment.read_response_watermark", lambda: 1)
+    monkeypatch.setattr(
+        "psynet.local_deployment.export_database_snapshot",
+        lambda path: _export_archive(path, max_response_id=1),
+    )
+    protect_existing_database(new, "gibbs")
+
+    resumed = choose_snapshot(new, "gibbs", requested="latest")
+    assert (resumed.reason, resumed.max_response_id) == ("recovery-before-reset", 1)
+
 
 def test_protect_existing_database_follows_a_renamed_directory(tmp_path, monkeypatch):
-    """The snapshots move with the directory and show where the data belongs."""
+    """The event log moves with the directory and shows where the data belongs."""
     from psynet.local_deployment import protect_existing_database
 
     old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
     _save_snapshot(old)
     old.rename(new)
     _use_owner(monkeypatch, _managed_owner(old))

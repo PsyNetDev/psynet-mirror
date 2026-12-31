@@ -220,7 +220,9 @@ def append_deployment_event(
     payload.update({key: value for key, value in details.items() if value is not None})
 
     path = deployment_event_log(experiment_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # Not ``parents=True``: that would recreate an experiment directory that was
+    # renamed while its deployment was running.
+    path.parent.mkdir(exist_ok=True)
     ignore_in_git(
         path.parent, "/.gitignore", f"/{path.name}", "/.deployment-events.lock"
     )

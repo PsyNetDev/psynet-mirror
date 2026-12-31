@@ -130,11 +130,24 @@ contains an interrupted managed deployment. If so, PsyNet saves a recovery
 snapshot in the owning experiment directory. A failed recovery prevents the
 new deployment from starting.
 
-If you rename or move an experiment directory, its snapshots move with it, and
-running the same command in the new location carries on as before. If PsyNet
-can't tell where the directory went, or you deleted it, no local experiment can
-start until the data in the database is saved. Run ``psynet deploy local`` with
-``--adopt-existing`` to save it in the current experiment directory.
+Stop a deployment before you rename or move its experiment directory. Its
+snapshots move with it, and running the same command in the new location carries
+on as before. While a deployment runs in a directory that was renamed, PsyNet
+can't save snapshots. The data stays in the database, and is saved when you run
+the same command in the new location.
+
+If PsyNet can't tell where the directory went, or you deleted it, no local
+experiment can start until the data in the database is saved. Save it in the
+current experiment directory under an ID that you haven't used yet:
+
+.. code-block:: bash
+
+    psynet deploy local --id rescued --adopt-existing
+
+This also resumes the saved data. If it belongs to a different experiment from
+the one in the current directory, add ``--snapshot none``. PsyNet refuses to
+adopt data under an ID that already has snapshots, because that would mix two
+sets of data.
 
 A database left behind by ``psynet debug local`` is discarded without
 prompting, because debugging runs are disposable. The same applies to a
@@ -156,10 +169,10 @@ Upgrading PsyNet during a study
 Finish a study with the PsyNet version you started it with, or export its data
 before you upgrade. A new version can store data differently, and then it
 can't resume a snapshot or archive from the old one. PsyNet checks this before
-it resets the database, and names the version that made the data. To use the
-data, install that version again and export it, or pass the snapshot file to
-``psynet deploy local --archive``. To start with a new database in the new
-version, pass ``--snapshot none``.
+it resets the database, and names the version that the study was started with.
+To use the data, install the version you last ran it with and export it, or pass
+the snapshot file to ``psynet deploy local --archive``. To start with a new
+database in the new version, pass ``--snapshot none``.
 
 Deployment history
 ------------------

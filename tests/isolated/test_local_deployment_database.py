@@ -1,5 +1,6 @@
 import sys
 import zipfile
+from unittest.mock import Mock
 
 import pytest
 
@@ -115,7 +116,7 @@ def test_prepare_refuses_an_incompatible_archive_before_the_reset(
 
     assert reset == []
     assert "participant no longer has branch_log" in error.value.message
-    assert "install PsyNet 14.0.2 again" in error.value.message
+    assert "was started with PsyNet 14.0.2" in error.value.message
     assert "has not been reset" in error.value.message
 
 
@@ -145,6 +146,68 @@ def test_archive_mismatches_include_missing_required_columns(
     (problem,) = mismatches("id\n1\n")
     assert problem.startswith("participant now needs ")
     assert "worker_id" in problem
+
+
+@pytest.mark.parametrize(
+    "experiment_directory",
+    [path_to_test_experiment("timeline")],
+    indirect=True,
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("as_directory", [False, True])
+def test_archive_mismatches_include_tables_that_would_not_be_loaded(
+    db_session, tmp_path, monkeypatch, as_directory
+):
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    from psynet.data import archive_table_mismatches
+    from psynet.experiment import import_local_experiment
+
+    import_local_experiment()
+
+    def mismatches(csv_text):
+        if as_directory:
+            path = tmp_path / "database"
+            path.mkdir(exist_ok=True)
+            (path / "removed_table.csv").write_text(csv_text)
+        else:
+            path = tmp_path / "archive.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("database/removed_table.csv", csv_text)
+        return archive_table_mismatches(path)[0]
+
+    assert mismatches("id\n") == []
+    assert mismatches("id\n1\n") == ["there is no longer a table called removed_table"]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory",
+    [path_to_test_experiment("timeline")],
+    indirect=True,
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize(
+    "members", [["database/node.csv", "data/node.csv"], ["../node.csv"]]
+)
+def test_prepare_explains_an_archive_with_an_unusable_layout(
+    db_session, tmp_path, monkeypatch, members
+):
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    import click
+
+    from psynet import command_line
+
+    path = tmp_path / "archive.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        for member in members:
+            archive.writestr(member, "id\n")
+    clear = Mock()
+    monkeypatch.setattr(command_line.redis_vars, "clear", clear)
+
+    with pytest.raises(click.UsageError):
+        command_line._prepare_unlocked(str(path))
+    clear.assert_not_called()
 
 
 def test_other_database_sessions_counts_only_other_connections_to_this_database():

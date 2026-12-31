@@ -1128,8 +1128,9 @@ def archive_table_mismatches(path):
     Returns
     -------
     tuple[list[str], str | None]
-        A description of each table that :func:`ingest_zip` could not load, and
-        the PsyNet version that made the archive, if it is recorded.
+        A description of each table that :func:`ingest_zip` could not load
+        completely, and the PsyNet version that the experiment was started with,
+        if it is recorded.
     """
     from .export.paths import (
         is_zip_path,
@@ -1146,6 +1147,10 @@ def archive_table_mismatches(path):
         text = io.TextIOWrapper(file, encoding="utf8", newline="")
         found = set(next(csv.reader(text), []))
         has_rows = bool(text.readline())
+        if name not in tables:
+            if has_rows:
+                mismatches.append(f"there is no longer a table called {name}")
+            return
         columns = tables[name].columns
         unknown = sorted(found - set(columns.keys()))
         required = sorted(
@@ -1161,7 +1166,7 @@ def archive_table_mismatches(path):
         if required:
             mismatches.append(f"{name} now needs {', '.join(required)}")
 
-    def made_with(file):
+    def started_with(file):
         from .serialize import unserialize
 
         rows = csv.DictReader(io.TextIOWrapper(file, encoding="utf8", newline=""))
@@ -1174,22 +1179,24 @@ def archive_table_mismatches(path):
     if is_zip_path(path):
         with ZipFile(path) as archive:
             members = table_csv_members_by_table(archive)
-            for name in sorted(members.keys() & tables.keys()):
+            for name in sorted(members):
                 with archive.open(members[name]) as file:
                     compare(name, file)
             if "experiment" in members:
                 with archive.open(members["experiment"]) as file:
-                    version = made_with(file)
+                    version = started_with(file)
     else:
         database_dir = resolve_database_dir(path)
-        for name in sorted(tables):
+        for filename in sorted(os.listdir(database_dir)):
+            name, extension = os.path.splitext(filename)
+            if extension != ".csv":
+                continue
             csv_path = table_csv_path(database_dir, name)
-            if os.path.exists(csv_path):
+            with open(csv_path, "rb") as file:
+                compare(name, file)
+            if name == "experiment":
                 with open(csv_path, "rb") as file:
-                    compare(name, file)
-                if name == "experiment":
-                    with open(csv_path, "rb") as file:
-                        version = made_with(file)
+                    version = started_with(file)
     return mismatches, version
 
 

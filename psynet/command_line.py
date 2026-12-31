@@ -532,14 +532,21 @@ def _check_archive_fits_experiment(archive):
     from .experiment import import_local_experiment
 
     import_local_experiment()
-    mismatches, made_with = archive_table_mismatches(archive)
+    try:
+        mismatches, started_with = archive_table_mismatches(archive)
+    except ValueError as error:  # Unsafe paths, or an ambiguous layout.
+        raise click.UsageError(str(error)) from error
     if not mismatches:
         return
-    if made_with and made_with != __version__:
-        reason = f"It was made with PsyNet {made_with}, and this is {__version__}"
+    if started_with and started_with != __version__:
+        reason = (
+            f"The experiment was started with PsyNet {started_with}, and this is "
+            f"{__version__}"
+        )
         advice = (
-            f"To export or continue that data, install PsyNet {made_with} again and "
-            "pass this archive to psynet deploy local --archive"
+            "To export or continue that data, install the PsyNet version that you "
+            f"last ran it with ({started_with}, unless you upgraded since) and pass "
+            "this archive to psynet deploy local --archive"
         )
     else:
         reason = "The experiment's tables have changed since it was made"
