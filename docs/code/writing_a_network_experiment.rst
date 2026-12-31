@@ -268,7 +268,7 @@ By default, a member who leaves the group takes their vertex with them: it
 leaves the network at the next round, and its last output still reaches its
 neighbours. ``plan_generation`` still sees the network as it was in the
 last round, including the vertices of members who have just left. Choose one
-of three set-ups:
+of two set-ups:
 
 **A fixed group, whose leavers' chains end.** Remove members who stop
 coming back with ``sync_group_late_after`` and
@@ -296,21 +296,13 @@ wait for newcomers:
         top_up_wait=300,
     )
 
-**Members rotate.** Pass ``tenure=3`` to retire members after three rounds:
-they leave the group and move on in the timeline, and a newcomer takes their
-vertex. Use the same grouper as for replacing leavers. Members who joined
-together retire together, which can leave the group with no members. Unlike
-other groups, it then stays open, so the next newcomer is admitted at once
-and resumes the population on their own. It waits up to the grouper's
-``top_up_wait`` after falling below its quorum, or until the population
-finishes if ``top_up_wait`` is ``None``.
-
 With this grouper, newcomers join the group immediately and take vacant
 vertices in order at the next round's start. A newcomer left without a
 vertex sits out the round, so set ``sync_group_late_after`` as described
 above. The group stops accepting newcomers as soon as
-the last round has holders. Members who finish because their vertex was
-removed, and members who retire, leave the group.
+the last round has holders. If every member leaves, the group closes, and
+later arrivals form a new group with its own population. Members who finish
+because their vertex was removed leave the group.
 
 The ``features/graph_vertex_holders`` demo runs groups of three on a ring of
 four, so one vertex is always empty.

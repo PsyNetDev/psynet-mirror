@@ -23,7 +23,6 @@ from sqlalchemy import func, select
 from ..db import forbid_commits, is_transient_transaction_error
 from ..sync import (
     LateAction,
-    SimpleSyncGroup,
     SyncGroupRound,
     _execute_advisory_xact_lock,
 )
@@ -114,11 +113,6 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         How many rounds the group plays. The final nodes, at generation
         ``n_generations``, take no trials.
 
-    tenure
-        If set, members retire after answering this many rounds: they leave
-        the group and move on in the timeline, and their vertex stays, vacant,
-        for a newcomer. Members who joined together retire together.
-
     replace_leavers
         If ``True``, the vertex of a member who leaves the group stays, vacant,
         for a newcomer, instead of leaving the network.
@@ -137,7 +131,6 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         n_generations: int,
         check_performance_at_end: bool,
         check_performance_every_trial: bool,
-        tenure: Optional[int] = None,
         replace_leavers: bool = False,
         target_n_participants: Optional[int] = None,
         n_participants_completion: Literal["experiment", "trial_maker"] = "experiment",
@@ -151,10 +144,6 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         sync_group_waiting_message=None,
         sync_group_newcomer_max_wait: Optional[float] = None,
     ):
-        if tenure is not None and (not isinstance(tenure, int) or tenure < 1):
-            raise ValueError(
-                f"Trial maker {id_!r}: tenure must be a positive integer, got {tenure!r}."
-            )
         if sync_group_type is None:
             raise ValueError(
                 f"Trial maker {id_!r}: vertex holders are the members of a "
@@ -181,14 +170,13 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
                 "vertex holders don't support: the next round's trials start "
                 "as soon as its nodes exist, before an async job could run."
             )
-        self.tenure = tenure
         self.replace_leavers = replace_leavers
         super().__init__(
             id_=id_,
             node_class=node_class,
             trial_class=trial_class,
             network_structure=network_structure,
-            expected_trials_per_participant=min(tenure or n_generations, n_generations),
+            expected_trials_per_participant=n_generations,
             max_trials_per_participant=n_generations,
             chains_per_participant=None,
             n_generations=n_generations,
@@ -352,10 +340,6 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         population = self._create_population(
             experiment, number, structure, sync_group_id=group.id
         )
-        # Newcomers can resume the population after every member has left,
-        # for example when a whole cohort retires together.
-        if isinstance(group, SimpleSyncGroup):
-            group.waits_when_empty = True
         db.session.flush()
         return population
 
@@ -364,22 +348,42 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
         previous, played = self._previous_holders(last_round)
         if population.generation is None:
             population.generation = 0
-        elif played != population.generation:
-            # Nobody played the current generation, because every member
-            # had left before it started, so it starts now.
-            previous = {}
-        else:
-            if population.generation + 1 < self.n_generations:
-                members, retired = self._retire_members(group, members)
-            else:
-                retired = []
-            kept = {m.id for m in members} | {m.id for m in retired}
+        elif played == population.generation:
+            kept = {m.id for m in members}
             if self.replace_leavers:
                 kept |= set(previous)
             self._end_held_generation(experiment, population, kept, previous)
             population.generation += 1
+        else:
+            # Nobody played the current generation, because the plan removed
+            # every member's vertex as it started. It starts now, with
+            # newcomers admitted since.
+            previous = {}
+        heads = self._heads_to_play(population)
+        if not heads:
+            self._stop_newcomers(group)
+            if population.generation < self.n_generations:
+                self._finish_early(group, members)
+            for member in members:
+                member.current_trial, member.trial_status = None, "exit"
+            return
+        # A member never moves to another vertex, so one whose vertex has
+        # left the network finishes.
+        homeless = [
+            m for m in members if m.id in previous and previous[m.id] not in heads
+        ]
+        self._finish_early(group, homeless)
+        members = [m for m in members if m not in homeless]
+        holders = self._assign_vertices(members, previous, heads)
+        # Newcomers admitted once the last round has holders would get no trial.
+        if holders and population.generation == self.n_generations - 1:
+            self._stop_newcomers(group)
+        self._give_trials(experiment, group, members, holders, heads)
+
+    def _heads_to_play(self, population):
+        """Return the current generation's nodes that take trials, by vertex ID."""
         generation = population.generation
-        heads = {
+        return {
             network.vertex_id: network.head
             for network in self.network_class.query.filter_by(
                 trial_maker_id=self.id, population=population.number, failed=False
@@ -388,34 +392,28 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
             and network.head.degree == generation
             and network.target_n_nodes > generation
         }
-        if not heads:
-            self._stop_newcomers(group)
-            for member in members:
-                if generation < self.n_generations:
-                    group.remove_participant(member, reason="finished")
-                member.current_trial, member.trial_status = None, "exit"
-            return
-        # A member never moves to another vertex, so one whose vertex has
-        # left the network finishes.
-        homeless = [
-            m for m in members if m.id in previous and previous[m.id] not in heads
-        ]
-        for member in homeless:
+
+    @staticmethod
+    def _finish_early(group, members):
+        """Release members from the group and the trial maker before the last round."""
+        for member in members:
             group.remove_participant(member, reason="finished")
             member.current_trial, member.trial_status = None, "exit"
-        members = [m for m in members if m not in homeless]
-        member_ids = {m.id for m in members}
-        holders = {
-            pid: vertex_id for pid, vertex_id in previous.items() if pid in member_ids
-        }
-        vacant = [v for v in sorted(heads) if v not in holders.values()]
-        for member in members:
-            if member.id not in holders and vacant:
-                holders[member.id] = vacant.pop(0)
-        # If everyone retired, a newcomer can still start the last round.
-        # Once assigned, though, there is no later round for them to play.
-        if holders and generation == self.n_generations - 1:
-            self._stop_newcomers(group)
+
+    @staticmethod
+    def _assign_vertices(members, previous, heads):
+        """Return each member's vertex, by participant ID.
+
+        Members keep the vertex they held in ``previous``, and newcomers take
+        the vacant vertices in order. Any newcomers left over get none.
+        """
+        holders = {m.id: previous[m.id] for m in members if m.id in previous}
+        vacant = sorted(set(heads) - set(holders.values()))
+        newcomers = [m.id for m in members if m.id not in holders]
+        return {**holders, **dict(zip(newcomers, vacant))}
+
+    def _give_trials(self, experiment, group, members, holders, heads):
+        """Create each holder's trial; members without a vertex wait for the next round."""
         for member in members:
             if member.id not in holders:
                 member.current_trial, member.trial_status = None, "wait"
@@ -437,35 +435,8 @@ class HeldGraphChainTrialMaker(GraphChainTrialMaker):
     @staticmethod
     def _stop_newcomers(group):
         """Close admissions once no further round can start."""
-        if isinstance(group, SimpleSyncGroup):
-            group.waits_when_empty = False
         if group.accepts_top_ups:
             group._close_to_top_ups()
-
-    def _retire_members(self, group, members):
-        """Retire members whose tenure is over.
-
-        Returns the members staying for the next round and those who retired.
-        """
-        tenure = self.tenure
-        if tenure is None:
-            return members, []
-        trials = {}
-        for trial in GraphChainTrial.query.filter(
-            GraphChainTrial.trial_maker_id == self.id,
-            GraphChainTrial.sync_group_id == group.id,
-            GraphChainTrial.participant_id.in_([m.id for m in members]),
-        ).order_by(GraphChainTrial.id):
-            trials.setdefault(trial.participant_id, []).append(trial)
-        staying, retired = [], []
-        for member in members:
-            if len(trials.get(member.id, [])) < tenure:
-                staying.append(member)
-                continue
-            retired.append(member)
-            group.remove_participant(member, reason="finished")
-            member.current_trial, member.trial_status = None, "exit"
-        return staying, retired
 
     def _last_round(self, group):
         return (

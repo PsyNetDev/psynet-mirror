@@ -3266,7 +3266,7 @@ def test_held_round_ignores_a_response_submitted_after_removal(
 )
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_vertex_holders_newcomers_take_vacant_vertices(db_session):
-    trial_maker = held_trial_maker(tenure=2, replace_leavers=True, n_generations=4)
+    trial_maker = held_trial_maker(replace_leavers=True, n_generations=4)
     a, b, c, d, e = [new_participant() for _ in range(5)]
     group = holders_group([a, b, c])
 
@@ -3277,10 +3277,10 @@ def test_vertex_holders_newcomers_take_vacant_vertices(db_session):
     # b and c left. Their vertices stay, and the newcomer d takes the first.
     group.add_participant(d)
     assert play([a, d]) == {a: 0, d: 1}
-    # a's tenure is over, so a retires and the newcomer e takes vertex 0.
+    # a leaves too, and the newcomer e takes vertex 0.
+    group.remove_participant(a, reason="left_experiment")
     group.add_participant(e)
-    assert play([a, d, e]) == {d: 1, e: 0}
-    assert a.sync_group_removal_reason("society") == "finished"
+    assert play([d, e]) == {d: 1, e: 0}
     # No vertex left the network; the plan added vertex 9.
     assert trial_maker.get_network_structure(3, 0)["vertices"] == [0, 1, 2, 9]
     # Nobody held vertex 2 since c left.
@@ -3327,23 +3327,20 @@ def test_vertex_holders_plan_can_change_a_leavers_edges(db_session):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-def test_vertex_holders_newcomers_resume_after_everyone_retired(db_session):
-    trial_maker = held_trial_maker(tenure=1, n_generations=2)
+def test_vertex_holders_newcomers_play_after_the_plan_removes_every_member(db_session):
+    trial_maker = held_trial_maker()
+    trial_maker.changes = {1: {"remove_vertices": [0, 1]}}
     a, b, c = [new_participant() for _ in range(3)]
     group = holders_group([a, b])
 
-    group.accepts_top_ups = True
     assert play_round(trial_maker, group, [a, b]) == {a: 0, b: 1}
-    # Both retire with nobody to take over, so generation 1 waits, and the
-    # empty group stays open for newcomers.
+    # The plan removes both members' vertices, so both finish.
     assert play_round(trial_maker, group, [a, b]) == {}
-    assert group.n_active_participants == 0 and group.stays_open_while_empty
+    assert group.n_active_participants == 0
+    # A newcomer who was pending meanwhile plays the round nobody played.
     group.add_participant(c)
-    assert play_round(trial_maker, group, [c]) == {c: 0}
+    assert play_round(trial_maker, group, [c]) == {c: 2}
     assert c.current_trial.node.degree == 1
-    # Once the last playable round starts, newcomers would get no trials.
-    assert not group.accepts_top_ups and not group.waits_when_empty
-    assert trial_maker.get_network_structure(1)["vertices"] == [0, 1, 2]
 
 
 @pytest.mark.parametrize(
@@ -3513,7 +3510,7 @@ def test_vertex_holders_finish_when_no_vertex_is_left(db_session):
     # The newcomer never held a vertex, but finishes rather than waiting.
     assert d.trial_status == "exit"
     # Later newcomers would have nothing to join.
-    assert not group.waits_when_empty and not group.accepts_top_ups
+    assert not group.accepts_top_ups
 
 
 def test_vertex_holders_refuses_live_games():

@@ -112,9 +112,8 @@ Each possibility comes with a further choice:
   that nothing was done. A member who leaves the group takes their chain with
   them: it leaves the network, and its last response still reaches the
   chains it was linked to. Instead, you can let a **newcomer take over** the
-  leaver's chain, or retire members after a fixed number of rounds so that
-  the group's culture outlives its founders, as in the ``microsociety`` demo
-  (see :ref:`design-rounds-society`).
+  leaver's chain. For a society whose members retire in turn, without
+  chains, see the ``microsociety`` demo (:ref:`design-rounds-society`).
 
 To change who learns from whom with the same people throughout, rewire the
 links rather than moving people between chains: a person who moves carries
@@ -383,9 +382,7 @@ each round, members may cut a link or ask for a new one, which forms when
 both people ask for it, and the next round's network follows. Because each change depends on the last round's
 choices, this is an adaptive network. Rand et al. (2011) found that
 cooperation lasted only when links could change often, which comparing
-populations with fixed and changing links tests again. With tenure, members
-retire after a fixed number of rounds and newcomers take over their chains,
-which asks whether a norm of cooperation outlives the people who set it.
+populations with fixed and changing links tests again.
 
 Demos
 -----
