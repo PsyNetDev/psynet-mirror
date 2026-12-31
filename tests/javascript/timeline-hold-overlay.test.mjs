@@ -86,6 +86,7 @@ function FakeCustomEvent(type, init = {}) {
 function loadHoldFns(document) {
   const psynet = {
     hideArrivalNotice() {},
+    updateTimelineHoldMessage() {},
     watchTimelineHoldStrip() {},
     clearWaitAnnouncement() {},
     timelineHold: {

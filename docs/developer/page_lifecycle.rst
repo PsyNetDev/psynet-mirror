@@ -525,8 +525,8 @@ id. Authors that deliberately want a
 separate waiting screen should use :class:`psynet.page.WaitPage` directly or
 pass it explicitly as ``wait_page``/``waiting_logic``. A wait is often a run of
 short wait pages, each replacing ``#main-body``, so screen readers hear the
-message from ``#psynet-wait-announcement``, which stays in the document and
-changes only when the message does. With full page reloads
+message from ``#psynet-wait-announcement``, which stays in the document. It is
+filled only when the message changes, and emptied once read. With full page reloads
 (``inplace_timeline_transitions = false``) it is read out on each reload.
 
 By default, holds credit actual participant-visible waiting time up to

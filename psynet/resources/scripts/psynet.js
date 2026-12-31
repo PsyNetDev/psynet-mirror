@@ -1410,13 +1410,46 @@
     psynet.timelineHold = null;
     psynet.arrivalUpdates = null;
 
+    // The server sends the message again on every check. Unless its words have
+    // changed, only its countdown is replaced, so that screen readers don't
+    // read it out again and a long message keeps its scroll position.
     psynet.updateTimelineHoldMessage = function (message) {
-      let messageElement = document.querySelector(
-        "#psynet-timeline-hold-indicator .psynet-timeline-hold-message",
+      let indicator = document.getElementById("psynet-timeline-hold-indicator");
+      let messageElement = indicator?.querySelector(
+        ".psynet-timeline-hold-message",
       );
-      if (messageElement) {
-        messageElement.innerHTML = message || "";
+      if (!messageElement) return;
+      let next = document.createElement("template");
+      next.innerHTML = message || "";
+      let countdowns = (root) =>
+        Array.from(
+          root.querySelectorAll(
+            ".psynet-timeline-hold-countdown[data-release-in-ms]",
+          ),
+        );
+      let words = next.content.cloneNode(true);
+      countdowns(words).forEach((element) => {
+        element.dataset.releaseInMs = "";
+        element.replaceChildren();
+        // The starting value, which only screen readers get.
+        let spoken = element.nextElementSibling;
+        if (spoken?.matches(".visually-hidden")) spoken.replaceChildren();
+      });
+      let holder = document.createElement("div");
+      holder.append(words);
+      let current = countdowns(messageElement);
+      let replacements = countdowns(next.content);
+      if (
+        messageElement.shownWords === holder.innerHTML &&
+        current.length === replacements.length
+      ) {
+        current.forEach((element, i) => element.replaceWith(replacements[i]));
+      } else {
+        messageElement.shownWords = holder.innerHTML;
+        messageElement.replaceChildren(next.content);
+        indicator.scrollTop = 0;
       }
+      psynet.tickTimelineHoldCountdowns();
     };
 
     // Countdown spans carry a duration from the server, so they are timed
@@ -1882,10 +1915,29 @@
     psynet.fitTimelineHoldStrip = function (indicator) {
       let region = indicator.parentElement;
       if (!region) return;
+      let height = region.offsetHeight;
+      let previousHeight = indicator.stripHeight ?? 0;
+      indicator.stripHeight = height;
       document.documentElement.style.setProperty(
         "--psynet-hold-strip-height",
-        region.offsetHeight + "px",
+        height + "px",
       );
+      // A longer message shouldn't cover the control being used, but one the
+      // participant has scrolled away from stays where it is.
+      let focused = document.activeElement;
+      if (
+        height > previousHeight &&
+        focused?.closest("#main-body") &&
+        !focused.closest("[inert]")
+      ) {
+        let bottom = focused.getBoundingClientRect().bottom;
+        if (
+          bottom > window.innerHeight - height &&
+          bottom <= window.innerHeight - previousHeight
+        ) {
+          focused.scrollIntoView({ block: "nearest" });
+        }
+      }
       // Browsers differ in whether a scrollable element can be focused, which
       // scrolling it from the keyboard needs.
       if (indicator.scrollHeight > indicator.clientHeight + 1) {
@@ -1895,10 +1947,10 @@
       }
       region.style.removeProperty("--psynet-hold-strip-bg");
       let pageColor = getComputedStyle(document.body).backgroundColor;
-      if (
-        pageColor !== getComputedStyle(region).backgroundColor &&
-        !/^rgba\(.*, 0(\.\d+)?\)$|^transparent$/.test(pageColor)
-      ) {
+      if (pageColor === "rgba(0, 0, 0, 0)") {
+        pageColor = getComputedStyle(document.documentElement).backgroundColor;
+      }
+      if (!getComputedStyle(region).backgroundImage.includes(pageColor)) {
         region.style.setProperty("--psynet-hold-strip-bg", pageColor);
       }
     };
@@ -1944,16 +1996,13 @@
         indicator.appendChild(messageElement);
         document.getElementById("timeline-hold-region").appendChild(indicator);
       }
-      indicator.querySelector(".psynet-timeline-hold-message").innerHTML =
-        message || "";
-      if (indicator.shownMessage !== message) {
-        indicator.shownMessage = message;
-        indicator.scrollTop = 0;
-      }
+      psynet.updateTimelineHoldMessage(message);
       psynet.watchTimelineHoldStrip(indicator);
       if (message) {
-        // The hold's own status replaces what the wait page before it said.
+        // The hold's own status replaces what the wait page before it said,
+        // and a wait page after it is a new wait.
         psynet.clearWaitAnnouncement();
+        psynet.announcedWaitMessage = "";
       }
       psynet.hideArrivalNotice();
       document.body.classList.add("timeline-held");

@@ -30,7 +30,11 @@ export function activate({root, psynet}) {
         label.setAttribute("data-psynet-seconds-left", "");
         text.append(parts[0], label, parts.slice(1).join("{SECONDS}"));
         line.append(text);
-        (document.getElementById("timeline-header") || root).append(line);
+        // Before the page's content, so that it's read first, but after the
+        // header, so that it stays on top of a notice there.
+        var mainBody = document.getElementById("main-body");
+        if (mainBody) mainBody.before(line);
+        else root.append(line);
         labels = [label];
     }
     var timer = null;

@@ -33,9 +33,16 @@
            Being below the content, they appear and go without moving it.
            An ancestor with `overflow: hidden` would stop them sticking. */
         #timeline-hold-region:has(> #psynet-timeline-hold-indicator) {
-            /* psynet.js sets the variable if the experiment gives the page a
-               different background colour. */
-            background: var(--psynet-hold-strip-bg, var(--psynet-page-bg));
+            /* The page's colour over the browser's own, as behind the page,
+               so that the strip is opaque even if that colour isn't.
+               psynet.js sets the first variable if the experiment styles the
+               page's background directly. */
+            background:
+                linear-gradient(
+                    var(--psynet-hold-strip-bg, var(--psynet-page-bg)),
+                    var(--psynet-hold-strip-bg, var(--psynet-page-bg))
+                )
+                Canvas;
             bottom: 0;
             display: grid;
             justify-items: center;
@@ -60,6 +67,7 @@
             top: {% if config.show_progress_bar %}1.5rem{% else %}0.5rem{% endif %};
             transform: translateX(-50%);
             width: max-content;
+            z-index: 1040;
         }
 
         /* Keep a focused control above the strip, whose height psynet.js
