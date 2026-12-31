@@ -19,6 +19,7 @@ from psynet.trial.held_graph import HeldGraphChainTrialMaker
 
 GROUP_SIZE = 4
 N_GROUPS = 2
+# Participants aren't told how many rounds there are.
 N_ROUNDS = 4
 COST = 50
 BENEFIT = 100
@@ -35,7 +36,8 @@ def get_timeline():
     return Timeline(
         InfoPage(
             Markup(
-                "<p>You'll play several rounds with the same group. Each round, "
+                "<p>You'll play several rounds with the same group. We won't tell "
+                "you when the last round is. Each round, "
                 "you choose whether to cooperate with the people you are linked "
                 f"to. Cooperating costs you {COST} points for each of them, and "
                 f"gives each of them {BENEFIT} points.</p><p>In some groups, you "
@@ -108,7 +110,6 @@ class ChoiceTrial(GraphChainTrial):
 
     def show_trial(self, experiment, participant):
         me = self.node.vertex_id
-        round_ = self.node.generation
         # The roster is fixed for this round, even if someone leaves mid-page.
         players = {
             t.node.vertex_id: t.participant.pseudonym for t in self.group_round.trials
@@ -120,7 +121,7 @@ class ChoiceTrial(GraphChainTrial):
             ModularPage(
                 "choice",
                 Markup(
-                    f"<h3>Round {round_ + 1} of {N_ROUNDS}</h3>"
+                    f"<h3>Round {self.node.generation + 1}</h3>"
                     "<p>You are {}.</p>{}{}"
                     f"<p>Cooperating costs you <strong>{COST * len(neighbours)} points</strong> "
                     f"in total and gives each neighbour {BENEFIT} points.</p>"
@@ -136,7 +137,8 @@ class ChoiceTrial(GraphChainTrial):
                 bot_response=lambda: bot_choice(me, neighbours),
             )
         ]
-        if self.node.population_label == "changing" and round_ + 1 < N_ROUNDS:
+        if self.node.population_label == "changing":
+            # Shown in the last round too, so that it doesn't give the ending away.
             others = [v for v in players if v != me and v not in neighbours]
             choices = [f"cut_{v}" for v in neighbours] + [f"link_{v}" for v in others]
             labels = [
@@ -149,9 +151,10 @@ class ChoiceTrial(GraphChainTrial):
             pages.append(
                 ModularPage(
                     "links",
-                    "Before the next round, you can cut your link with any "
-                    "neighbour, and ask to link with anyone else. A new link forms "
-                    "when both of you ask for it. Tick any you want, or none.",
+                    "You can now cut your link with any neighbour, and ask to link "
+                    "with anyone else. A new link forms when both of you ask for it. "
+                    "Changes apply from the next round, if there is one. Tick any you "
+                    "want, or none.",
                     CheckboxControl(choices, labels),
                     time_estimate=15,
                     bot_response=lambda: bot_links(me, neighbours, others),
@@ -263,6 +266,8 @@ class RewiringTrialMaker(HeldGraphChainTrialMaker):
 
 class Exp(psynet.experiment.Experiment):
     label = "Cooperation when people choose their partners"
+    # The progress bar would show how many rounds are left.
+    config = {"show_progress_bar": False}
 
     timeline = get_timeline()
 

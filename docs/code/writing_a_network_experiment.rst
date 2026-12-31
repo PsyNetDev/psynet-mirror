@@ -51,7 +51,8 @@ vertex pairs into edges in both directions, and
 :func:`~psynet.trial.graph.undirected_pairs` turns them back into pairs.
 :func:`~psynet.trial.graph.ring`, :func:`~psynet.trial.graph.complete` and
 :func:`~psynet.trial.graph.lattice` build common shapes, such as
-``lattice(3, 3)`` for a 3 x 3 grid.
+``lattice(3, 3)`` for a 3 x 3 grid. With ``wrap=True`` the grid joins up at its
+edges, so that every vertex has four neighbours.
 
 A vertex's node at generation ``g`` is made from its own node at ``g - 1``
 and from the nodes at ``g - 1`` of its incoming vertices. On a node or a
@@ -76,7 +77,7 @@ The node class says how each vertex starts and what a node passes on:
   ``summarize_trials`` is random.
 
 The ``experiments/network_stories`` demo is the best place to start. Each
-vertex holds a short story, and every vertex starts from the same one:
+vertex holds a short story, and starts with its own version of the same one:
 
 .. literalinclude:: ../../demos/experiments/network_stories/experiment.py
    :pyobject: StoryNode

@@ -1,19 +1,26 @@
 # Cooperation when people choose their partners
 
-One of the example studies on the
+Does cooperation last when people can cut their ties to those who exploit
+them? This is a small version of Rand, Arbesman and Christakis,
+[Dynamic social networks promote cooperation in experiments with humans](https://doi.org/10.1073/pnas.1108243108)
+(*PNAS*, 2011). It is one of the example studies on the
 [social transmission networks](https://psynetdev.gitlab.io/PsyNet/design/transmission_networks.html)
-design page. Groups of four play several rounds with the same people, each
-member holding one vertex of a ring.
+design page.
+
+## The comparison
+
+Groups of four alternate between two conditions. In the "fixed" condition the
+network stays a ring. In the "changing" condition, members can cut links and
+ask for new ones after every round.
 
 ## What participants do
 
-Each round, a member sees how many points they earned last round and what
+A group plays several rounds together, and nobody is told when the last one
+is. Each round, a member sees how many points they earned last round and what
 their neighbours chose, then chooses whether to cooperate: cooperating costs
-them 50 points for each neighbour and gives each neighbour 100. Groups
-alternate between two conditions. In the "fixed" condition the network stays
-a ring. In the "changing" condition, a second page lets members cut links and
-ask for new ones. A cut takes effect on its own, and a new link needs both
-people to ask for it.
+them 50 points for each neighbour and gives each neighbour 100. In the
+"changing" condition a second page shows the links. A cut takes effect on its
+own, and a new link needs both people to ask for it.
 
 ## What it shows
 
@@ -25,6 +32,18 @@ people to ask for it.
   round's choices with `get_outputs` and returns the next round's network.
 - Bots with a strategy: one always free rides, and `test_check_bots` checks
   that the "changing" networks cut it off.
+
+## What the demo simplifies
+
+| | This demo | The study |
+| --- | --- | --- |
+| Group size | 4 | About 20 |
+| First network | A ring | A fifth of all possible links, at random |
+| Ending | Always 4 rounds, and people aren't told | After each round, an 80% chance of another, and people were told so |
+| Which links can change | All of them, after every round | A random 10% or 30% of pairs each round |
+| Who decides | Either person can cut a link; both must agree to a new one | One of the two, picked at random, both to cut and to link |
+
+The study also had a condition in which links were redrawn at random.
 
 ## Data you get
 

@@ -18,12 +18,12 @@ combined both strengths.
 
 ## What participants do
 
-Every place on a grid starts with the same story. Each participant is given
-one place, reads the last stories from there and from the places next to it,
-and chooses one. They then write their own version, adding details and
-ideas. Their version becomes that place's next story. Each person takes part
-once, so stories spread only along the links. In the first generation there is
-only one story to choose.
+Every place on a grid holds a story, and the first ones are versions of the
+same story. The grid wraps around at its edges, so every place has four
+neighbours. Each participant is given one place, reads its last story and its
+neighbours' last stories, and chooses a favourite. They then write their own
+version, adding details and ideas, which becomes that place's next story. Each
+person takes part once, so stories spread only along the links.
 
 ## What it shows
 
@@ -40,7 +40,8 @@ only one story to choose.
 | Generations | 3 | 25 |
 | Participants | 27 | 625 |
 
-Change `lattice(3, 3)` and `N_GENERATIONS`, and add your own consent form. The
+Change `lattice(3, 3, wrap=True)` and `N_GENERATIONS`, give every place a first
+story in `ENDINGS`, and add your own consent form. The
 published paper is larger, with 1,473 people and 8,590 AI agents across all its
 parts. Someone who arrives when every place is busy waits up to a minute for
 one, then finishes without writing.
@@ -51,8 +52,11 @@ This demo leaves out:
   PsyNet's agent skill `turn-pure-experiment-to-ai-hybrid`;
 - the separate study in which other people rated the stories' creativity,
   and the analysis of how similar they were;
-- the study's own starting story: this one was written for the demo. The
-  limits of 15 to 80 words are the demo's too.
+- the memory step: in the study the chosen story disappeared after a minute,
+  and people wrote their version from memory. Here it stays on the page;
+- the study's own first stories, which an AI model varied from one story.
+  These were written for the demo. The limits of 15 to 80 words are the
+  demo's too.
 
 ## Data you get
 
