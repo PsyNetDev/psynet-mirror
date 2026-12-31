@@ -1,13 +1,12 @@
 {% macro melody_choice(params) %}
-<div class="melody-choice" data-config='{{ params.config | tojson }}'>
-  <div class="sources"></div>
-</div>
+<div class="melody-choice" data-config='{{ params.config | tojson }}'></div>
 {% endmacro %}
 
-{% macro melody_keyboard(params) %}
-<div class="melody-keyboard" data-config='{{ params.config | tojson }}'>
-  <div class="slots"></div>
-  <div class="keys"></div>
+{% macro melody_pads(params) %}
+<div class="melody-pads" data-config='{{ params.config | tojson }}'>
+  <div class="slots" role="img"></div>
+  <div class="pads"></div>
+  <div class="ends"><span>Low</span><span>High</span></div>
   <div class="actions">
     <button type="button" class="btn btn-outline-secondary undo">Undo</button>
     <button type="button" class="btn btn-outline-secondary clear">Clear</button>
