@@ -265,7 +265,7 @@ PsyNet logs a warning. There are three ways to keep it fast:
   :meth:`~psynet.trial.static.StaticTrialMaker.filter_nodes_query` receives
   the query and returns it with extra conditions.
   :meth:`~psynet.trial.static.StaticTrialMaker.node_priority` returns SQL
-  expressions to sort by. Both can use columns of ``self.network_class`` and
+  expressions to sort by. Both can use columns of ``self.chain_class`` and
   of your node class, including columns you add to it. Refer to those columns
   through your own class (``ColorNode.difficulty`` in the example), because a
   static trial maker's ``self.node_class`` is always ``StaticNode``.

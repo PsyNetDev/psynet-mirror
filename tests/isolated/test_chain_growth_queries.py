@@ -12,14 +12,14 @@ from psynet.perf_test.measure import busy_early_finish_stats
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.sqlalchemy_profiling import assert_query_count
 from psynet.sync import SimpleSyncGroup
-from psynet.trial.chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from psynet.trial.chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 from psynet.trial.create_and_rate import (
     CreateAndRateAssignmentPending,
     CreateAndRateTrialMakerMixin,
 )
 from psynet.trial.graph import (
+    GraphChain,
     GraphChainEdge,
-    GraphChainNetwork,
     GraphChainNode,
     GraphChainTrial,
     GraphChainTrialMaker,
@@ -102,10 +102,10 @@ def chain_trial_maker(maker_class=ChainTrialMaker, **kwargs):
 
 
 def create_chain_network(
-    trial_maker, experiment, *, network_class=ChainNetwork, participant=None
+    trial_maker, experiment, *, chain_class=Chain, participant=None
 ):
     start_node = trial_maker.node_class(definition={"x": 0})
-    network = network_class(
+    network = chain_class(
         trial_maker_id=trial_maker.id,
         start_node=start_node,
         experiment=experiment,
@@ -202,7 +202,7 @@ def test_static_trial_targets_do_not_cap_selection(db_session, participant):
         target_trials_per_node=1, max_trials_per_participant=None
     )
     networks = [
-        create_chain_network(trial_maker, exp, network_class=StaticNetwork)
+        create_chain_network(trial_maker, exp, chain_class=StaticNetwork)
         for _ in range(20)
     ]
     initialize_trial_maker_state(trial_maker, participant)
@@ -232,7 +232,7 @@ def test_custom_finish_policy_ends_the_block(db_session, participant):
     )
     blocks = ["A", "A", "B"]
     networks = [
-        create_chain_network(trial_maker, exp, network_class=StaticNetwork)
+        create_chain_network(trial_maker, exp, chain_class=StaticNetwork)
         for _ in blocks
     ]
     for network, block in zip(networks, blocks):
@@ -262,7 +262,7 @@ def test_unlimited_static_nodes_skip_viable_trial_counts(
     exp = get_experiment()
     trial_maker = static_trial_maker(target_trials_per_node=None)
     networks = [
-        create_chain_network(trial_maker, exp, network_class=StaticNetwork)
+        create_chain_network(trial_maker, exp, chain_class=StaticNetwork)
         for _ in range(20)
     ]
     initialize_trial_maker_state(trial_maker, participant)
@@ -331,7 +331,7 @@ def test_headless_chain_raises_instead_of_being_skipped(
             target_trials_per_node=None, node_order="balanced"
         )
         network, healthy = (
-            create_chain_network(trial_maker, exp, network_class=StaticNetwork)
+            create_chain_network(trial_maker, exp, chain_class=StaticNetwork)
             for _ in range(2)
         )
         add_trial(GrowthQueryStaticTrial, healthy.head, new_participant())
@@ -395,7 +395,7 @@ def test_balanced_selection_skips_nodes_being_given_out_concurrently(
         # Postgres cannot row-lock a DISTINCT query directly.
         trial_maker.filter_nodes_query = lambda query, *args: query.distinct()
     networks = networks_in_blocks(
-        trial_maker, participant, ["default"] * 2, network_class=StaticNetwork
+        trial_maker, participant, ["default"] * 2, chain_class=StaticNetwork
     )
     least_used, other = (network.head for network in networks)
     add_trial(GrowthQueryStaticTrial, other, new_participant())
@@ -438,7 +438,7 @@ def test_custom_priority_is_not_overridden_by_concurrent_selections(
         node_order="balanced",
     )
     networks = networks_in_blocks(
-        trial_maker, participant, ["default"] * 2, network_class=StaticNetwork
+        trial_maker, participant, ["default"] * 2, chain_class=StaticNetwork
     )
     preferred = networks[1].head
     add_trial(GrowthQueryStaticTrial, preferred, new_participant())
@@ -466,7 +466,7 @@ def test_balanced_selection_ignores_failed_and_repeat_trials(db_session, partici
         node_order="balanced",
     )
     networks = networks_in_blocks(
-        trial_maker, participant, ["default"] * 2, network_class=StaticNetwork
+        trial_maker, participant, ["default"] * 2, chain_class=StaticNetwork
     )
     least_used, other = (network.head for network in networks)
     for node, n_viable in [(least_used, 1), (other, 2)]:
@@ -488,7 +488,7 @@ def test_viable_trial_counts_use_index_only_scan(db_session, participant):
     """Balanced selection counts trials per candidate node, so it must use an index."""
     trial_maker = static_trial_maker(target_trials_per_node=None)
     network = create_chain_network(
-        trial_maker, get_experiment(), network_class=StaticNetwork
+        trial_maker, get_experiment(), chain_class=StaticNetwork
     )
     add_trial(GrowthQueryStaticTrial, network.head, participant)
     db.session.commit()
@@ -523,7 +523,7 @@ def test_create_and_rate_phase_queries_are_bounded(db_session, participant):
     create_and_rate.creator_class = GrowthQueryTrial
     create_and_rate.rater_class = object()
     create_and_rate.n_creators = 2
-    create_and_rate.wait_for_networks = False
+    create_and_rate.wait_for_chains = False
 
     with assert_query_count(min_queries=2, max_queries=2):
         phases = create_and_rate.get_creation_phases(
@@ -603,7 +603,7 @@ def test_ready_to_grow_query_uses_live_trial_state(db_session, participant):
 def test_can_spawn_excludes_static_networks_from_growth(db_session, participant):
     exp = get_experiment()
     trial_maker = chain_trial_maker()
-    network = create_chain_network(trial_maker, exp, network_class=StaticNetwork)
+    network = create_chain_network(trial_maker, exp, chain_class=StaticNetwork)
     add_trial(GrowthQueryTrial, network.head, participant, finalized=True)
     db.session.commit()
 
@@ -824,7 +824,7 @@ def test_missing_recording_fails_only_its_trial_and_cannot_seed_growth(
     _expire_recordings()
     affected = db.session.get(GrowthQueryTrial, affected_id)
     earlier = db.session.get(GrowthQueryTrial, earlier_id)
-    network = db.session.get(ChainNetwork, network_id)
+    network = db.session.get(Chain, network_id)
     assert affected.failed and not affected.finalized
     assert affected.failed_reason == "recording_upload_timeout"
     assert earlier.finalized and not earlier.failed
@@ -854,7 +854,7 @@ def test_recording_failure_prevents_same_participant_reassignment(
         recruit_mode="n_participants",
         target_n_participants=1,
         max_trials_per_participant=10,
-        allow_revisiting_networks_in_across_chains=True,
+        allow_revisiting_chains=True,
     )
     network = create_chain_network(
         maker, exp, participant=participant if chain_type == "within" else None
@@ -928,7 +928,7 @@ def test_graph_topology_is_stored_in_normalized_tables(db_session):
     assert GraphChainVertex.query.filter_by(trial_maker_id=trial_maker.id).count() == 3
     assert GraphChainEdge.query.filter_by(trial_maker_id=trial_maker.id).count() == 2
 
-    network = GraphChainNetwork.query.filter_by(
+    network = GraphChain.query.filter_by(
         trial_maker_id=trial_maker.id, vertex_id=3
     ).one()
     assert network.incoming_vertex_ids == [1, 2]
@@ -944,7 +944,7 @@ def test_graph_readiness_waits_for_all_incoming_heads(db_session, participant):
     trial_maker.create_networks_across(get_experiment())
     networks = {
         n.vertex_id: n
-        for n in GraphChainNetwork.query.filter_by(trial_maker_id=trial_maker.id).all()
+        for n in GraphChain.query.filter_by(trial_maker_id=trial_maker.id).all()
     }
 
     add_trial(GrowthQueryGraphTrial, networks[3].head, participant, finalized=True)
@@ -982,7 +982,7 @@ def test_graph_finalization_fast_path_is_scoped(db_session, participant, monkeyp
     trial_maker.create_networks_across(get_experiment())
     networks = {
         n.vertex_id: n
-        for n in GraphChainNetwork.query.filter_by(trial_maker_id=trial_maker.id).all()
+        for n in GraphChain.query.filter_by(trial_maker_id=trial_maker.id).all()
     }
     trial = add_trial(
         GrowthQueryGraphTrial, networks[1].head, participant, finalized=False
@@ -1032,7 +1032,7 @@ def test_graph_growth_processes_ready_cycle_as_one_wave(db_session, participant)
         }
     )
     trial_maker.create_networks_across(get_experiment())
-    networks = GraphChainNetwork.query.filter_by(trial_maker_id=trial_maker.id).all()
+    networks = GraphChain.query.filter_by(trial_maker_id=trial_maker.id).all()
 
     for network in networks:
         add_trial(GrowthQueryGraphTrial, network.head, participant, finalized=True)
@@ -1054,7 +1054,7 @@ def test_graph_growth_processes_ready_cycle_as_one_wave(db_session, participant)
 def test_graph_growth_stays_in_the_callers_transaction(db_session, participant):
     trial_maker = graph_trial_maker()
     trial_maker.create_networks_across(get_experiment())
-    network = GraphChainNetwork.query.filter_by(
+    network = GraphChain.query.filter_by(
         trial_maker_id=trial_maker.id, vertex_id=1
     ).one()
     add_trial(GrowthQueryGraphTrial, network.head, participant, finalized=True)
@@ -1097,7 +1097,7 @@ def test_static_surplus_trials_do_not_offset_other_nodes_shortfall(
     exp = get_experiment()
     trial_maker = static_trial_maker(target_trials_per_node=1)
     surplus, empty, failed = [
-        create_chain_network(trial_maker, exp, network_class=StaticNetwork)
+        create_chain_network(trial_maker, exp, chain_class=StaticNetwork)
         for _ in range(3)
     ]
     for _ in range(3):
@@ -1115,7 +1115,7 @@ class PythonFilteredStaticTrialMaker(StaticTrialMaker):
 
 
 def static_selection_fixture(
-    participant, maker_class=StaticTrialMaker, wait_for_networks=False
+    participant, maker_class=StaticTrialMaker, wait_for_chains=False
 ):
     """Return a static trial maker and its nodes, the first three unavailable."""
     exp = get_experiment()
@@ -1124,9 +1124,9 @@ def static_selection_fixture(
         max_trials_per_participant=None,
         maker_class=maker_class,
     )
-    trial_maker.wait_for_networks = wait_for_networks
+    trial_maker.wait_for_chains = wait_for_chains
     networks = [
-        create_chain_network(trial_maker, exp, network_class=StaticNetwork)
+        create_chain_network(trial_maker, exp, chain_class=StaticNetwork)
         for _ in range(6)
     ]
     nodes = [network.head for network in networks]
@@ -1142,15 +1142,15 @@ def static_selection_fixture(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-@pytest.mark.parametrize("wait_for_networks", [False, True])
+@pytest.mark.parametrize("wait_for_chains", [False, True])
 def test_database_and_python_filter_paths_agree(
-    db_session, participant, wait_for_networks
+    db_session, participant, wait_for_chains
 ):
     exp = get_experiment()
     results = {}
     for maker_class in (StaticTrialMaker, PythonFilteredStaticTrialMaker):
         trial_maker, nodes = static_selection_fixture(
-            participant, maker_class, wait_for_networks=wait_for_networks
+            participant, maker_class, wait_for_chains=wait_for_chains
         )
         eligible = trial_maker.find_nodes(participant, exp)
         available = {node.id for node in eligible} - {node.id for node in nodes[3:]}
@@ -1169,7 +1169,7 @@ def test_database_and_python_filter_paths_agree(
     assert results[StaticTrialMaker] == (
         3,
         set(),
-        "wait" if wait_for_networks else [],
+        "wait" if wait_for_chains else [],
     )
 
 
@@ -1285,12 +1285,11 @@ def test_python_filters_warn_once_when_loading_many_candidates(
     assert "filter_nodes_query" in warnings[0].message
 
 
-def networks_in_blocks(trial_maker, participant, blocks, network_class=ChainNetwork):
+def networks_in_blocks(trial_maker, participant, blocks, chain_class=Chain):
     """Create one network per entry of ``blocks`` and start the participant in the first block."""
     exp = get_experiment()
     networks = [
-        create_chain_network(trial_maker, exp, network_class=network_class)
-        for _ in blocks
+        create_chain_network(trial_maker, exp, chain_class=chain_class) for _ in blocks
     ]
     for network, block in zip(networks, blocks):
         network.block = network.head.block = block
@@ -1308,7 +1307,7 @@ def networks_in_blocks(trial_maker, participant, blocks, network_class=ChainNetw
 @pytest.mark.parametrize(
     "case, ended_busy",
     [
-        ("wait_for_networks", 0),
+        ("wait_for_chains", 0),
         ("busy", 1),
         ("full", 0),
         # Busy only with its last trials, so it needs no more.
@@ -1325,7 +1324,7 @@ def test_busy_block_waits_or_finishes_early(db_session, participant, case, ended
     trial_maker = chain_trial_maker(
         chains_per_experiment=2,
         max_trials_per_participant=None,
-        wait_for_networks=case == "wait_for_networks",
+        wait_for_chains=case == "wait_for_chains",
     )
     blocks = ["A", "A", "B"] if case == "filter_rejects_growing" else ["A", "B"]
     first, *rejected, free = networks_in_blocks(trial_maker, participant, blocks)
@@ -1352,7 +1351,7 @@ def test_busy_block_waits_or_finishes_early(db_session, participant, case, ended
 
     outcome = trial_maker._select_trial_node(participant, get_experiment())
 
-    if case in ("wait_for_networks", "committed_to_chain", "override_waits"):
+    if case in ("wait_for_chains", "committed_to_chain", "override_waits"):
         assert outcome == "wait"
         assert participant.module_state.block == "A"
     else:
@@ -1415,7 +1414,7 @@ def test_without_interleaving_participant_waits_for_current_chain(
         chains_per_experiment=2,
         max_trials_per_participant=10,
         interleave_chains=False,
-        allow_revisiting_networks_in_across_chains=True,
+        allow_revisiting_chains=True,
     )
     first, _ = networks_in_blocks(trial_maker, participant, ["default", "default"])
     trial_maker._on_node_claimed(first.head, participant)
@@ -1446,7 +1445,7 @@ def test_planned_node_order_is_followed_then_exits(
     )
     exp = get_experiment()
     networks = networks_in_blocks(
-        trial_maker, participant, ["default"] * 3, network_class=StaticNetwork
+        trial_maker, participant, ["default"] * 3, chain_class=StaticNetwork
     )
 
     received = []
@@ -1471,7 +1470,7 @@ def test_planned_node_order_ignores_trial_targets(db_session, participant):
         node_order="listed",
     )
     finished, in_progress = networks_in_blocks(
-        trial_maker, participant, ["default"] * 2, network_class=StaticNetwork
+        trial_maker, participant, ["default"] * 2, chain_class=StaticNetwork
     )
     other_participant = new_participant()
     add_trial(GrowthQueryStaticTrial, finished.head, other_participant)
@@ -1504,7 +1503,7 @@ def test_planned_node_waits_while_pending_and_is_skipped_once_failed(
         node_order="listed",
     )
     first, second = networks_in_blocks(
-        trial_maker, participant, ["default"] * 2, network_class=StaticNetwork
+        trial_maker, participant, ["default"] * 2, chain_class=StaticNetwork
     )
     trial_maker._plan_block(participant, get_experiment())
     first.head.async_on_deploy_requested = True
@@ -1550,7 +1549,7 @@ def test_without_interleaving_participant_moves_on_once_chain_is_full(
         chains_per_experiment=2,
         max_trials_per_participant=10,
         interleave_chains=False,
-        allow_revisiting_networks_in_across_chains=True,
+        allow_revisiting_chains=True,
         chain_order=chain_order,
         trials_per_node=10,
     )
@@ -1579,7 +1578,7 @@ def test_listed_chain_order_rotates_through_chains(db_session, participant):
         chains_per_experiment=2,
         max_trials_per_participant=10,
         chain_order="listed",
-        allow_revisiting_networks_in_across_chains=True,
+        allow_revisiting_chains=True,
         trials_per_node=10,
     )
     first, second = networks_in_blocks(trial_maker, participant, ["default", "default"])

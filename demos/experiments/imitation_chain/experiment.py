@@ -8,7 +8,7 @@ from psynet.modular_page import ModularPage, Prompt, TextControl
 from psynet.page import InfoPage
 from psynet.timeline import FailedValidation, Timeline
 from psynet.trial.imitation_chain import (
-    ImitationChainNetwork,
+    ImitationChain,
     ImitationChainNode,
     ImitationChainTrial,
     ImitationChainTrialMaker,
@@ -65,7 +65,7 @@ class CustomTrial(ImitationChainTrial):
         return [page_1, page_2]
 
 
-class CustomNetwork(ImitationChainNetwork):
+class CustomNetwork(ImitationChain):
     pass
 
 
@@ -88,7 +88,7 @@ class Exp(psynet.experiment.Experiment):
     timeline = Timeline(
         CustomTrialMaker(
             id_="imitation_chain",
-            network_class=CustomNetwork,
+            chain_class=CustomNetwork,
             trial_class=CustomTrial,
             node_class=CustomNode,
             chain_type="within",

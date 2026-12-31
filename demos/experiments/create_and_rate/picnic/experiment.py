@@ -199,7 +199,7 @@ class Exp(psynet.experiment.Experiment):
             propagate_failure=False,
             recruit_mode="n_trials",
             target_n_participants=None,
-            wait_for_networks=True,
+            wait_for_chains=True,
             max_nodes_per_chain=N_ITERATIONS,
         ),
         final_questionnaire,

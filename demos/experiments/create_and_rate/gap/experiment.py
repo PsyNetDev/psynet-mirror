@@ -33,7 +33,7 @@ from psynet.trial.create_and_rate import (
     SelectTrialMixin,
 )
 from psynet.trial.imitation_chain import (
-    ImitationChainNetwork,
+    ImitationChain,
     ImitationChainTrial,
     ImitationChainTrialMaker,
 )
@@ -317,7 +317,7 @@ class CreateAndRateTrialMaker(CreateAndRateTrialMakerMixin, ImitationChainTrialM
 
 def is_rater(participant):
     counts = {"create": 0, "rate": 0}
-    for network in ImitationChainNetwork.query.all():
+    for network in ImitationChain.query.all():
         node = CreateAndRateNode.query.filter_by(
             network_id=network.id, degree=network.degree
         ).one()
@@ -387,7 +387,7 @@ trial_maker = CreateAndRateTrialMaker(
     propagate_failure=False,
     recruit_mode="n_trials",
     target_n_participants=None,
-    wait_for_networks=False,
+    wait_for_chains=False,
     max_nodes_per_chain=NUM_ITERATIONS_PER_CHAIN,
 )
 

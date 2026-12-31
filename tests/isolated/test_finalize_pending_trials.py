@@ -8,7 +8,7 @@ from psynet.error import ErrorRecord
 from psynet.experiment import get_experiment
 from psynet.participant import Participant
 from psynet.pytest_psynet import path_to_test_experiment
-from psynet.trial.chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from psynet.trial.chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 from psynet.trial.main import Trial
 from psynet.trial.record import RecordTrial
 
@@ -654,7 +654,7 @@ def _chain_trial_maker():
 
 def _create_network(trial_maker, experiment):
     start_node = trial_maker.node_class(definition={"x": 0})
-    network = ChainNetwork(
+    network = Chain(
         trial_maker_id=trial_maker.id,
         start_node=start_node,
         experiment=experiment,

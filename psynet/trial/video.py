@@ -1,6 +1,6 @@
 from ..utils import get_logger
 from .record import (
-    MediaImitationChainNetwork,
+    MediaImitationChain,
     MediaImitationChainNode,
     MediaImitationChainTrial,
     MediaImitationChainTrialMaker,
@@ -24,7 +24,7 @@ class ScreenRecordTrial(RecordTrial):
     pass
 
 
-class CameraImitationChainNetwork(MediaImitationChainNetwork):
+class CameraImitationChain(MediaImitationChain):
     """
     A Network class for camera imitation chains.
     """
@@ -62,5 +62,5 @@ class CameraImitationChainTrialMaker(MediaImitationChainTrialMaker):
     """
 
     @property
-    def default_network_class(self):
-        return CameraImitationChainNetwork
+    def default_chain_class(self):
+        return CameraImitationChain

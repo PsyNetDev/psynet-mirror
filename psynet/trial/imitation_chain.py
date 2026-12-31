@@ -1,7 +1,7 @@
-from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 
 
-class ImitationChainNetwork(ChainNetwork):
+class ImitationChain(Chain):
     """
     A Network class for imitation chains.
     """
@@ -128,5 +128,5 @@ class ImitationChainTrialMaker(ChainTrialMaker):
     performance_check_type = "consistency"
 
     @property
-    def default_network_class(self):
-        return ImitationChainNetwork
+    def default_chain_class(self):
+        return ImitationChain

@@ -7,7 +7,7 @@ import psynet.experiment
 from psynet.modular_page import ModularPage, Prompt, SliderControl
 from psynet.page import InfoPage
 from psynet.timeline import CodeBlock, Timeline
-from psynet.trial.gibbs import GibbsNetwork, GibbsNode, GibbsTrial, GibbsTrialMaker
+from psynet.trial.gibbs import GibbsChain, GibbsNode, GibbsTrial, GibbsTrialMaker
 from psynet.utils import get_logger
 
 logger = get_logger()
@@ -71,11 +71,11 @@ class ColorSliderPage(ModularPage):
         }
 
 
-class CustomNetwork(GibbsNetwork):
-    run_async_post_grow_network = True
-    async_post_grow_network_cpu_heavy = False
+class CustomNetwork(GibbsChain):
+    run_async_post_grow = True
+    async_post_grow_cpu_heavy = False
 
-    def async_post_grow_network(self):
+    def async_post_grow(self):
         # This is a silly example of how we might define a function that runs every time
         # the network grows.
         try:
@@ -125,7 +125,7 @@ class CustomNode(GibbsNode):
 class CustomTrialMaker(GibbsTrialMaker):
     give_end_feedback_passed = True
     performance_threshold = -1.0
-    randomize_dimension_order_per_network = True
+    randomize_dimension_order_per_chain = True
 
     # If we set this to True, then the performance check will wait until all async_post_trial processes have finished
     end_performance_check_waits = False
@@ -150,7 +150,7 @@ class CustomTrialMaker(GibbsTrialMaker):
 trial_maker = CustomTrialMaker(
     id_="gibbs_demo",
     start_nodes=lambda: [CustomNode(context={"target": random.sample(TARGETS, 1)[0]})],
-    network_class=CustomNetwork,
+    chain_class=CustomNetwork,
     trial_class=CustomTrial,
     node_class=CustomNode,
     chain_type="within",  # can be "within" or "across"
@@ -167,7 +167,7 @@ trial_maker = CustomTrialMaker(
     recruit_mode="n_participants",
     target_n_participants=1,
     n_repeat_trials=0,
-    wait_for_networks=True,  # wait for async jobs to complete before continuing to the next trial
+    wait_for_chains=True,  # wait for async jobs to complete before continuing to the next trial
 )
 
 

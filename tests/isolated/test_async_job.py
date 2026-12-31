@@ -816,7 +816,7 @@ class _UndeclaredSynthesisNode(StaticNode):
 
 
 class _UndeclaredGrowthNetwork(TrialNetwork):
-    def async_post_grow_network(self):
+    def async_post_grow(self):
         pass
 
 
@@ -841,5 +841,5 @@ def test_async_jobs_must_say_whether_they_are_cpu_heavy():
     _static_maker(trial_class=_SkippedAnalysisTrial)
     with pytest.raises(TypeError, match="async_on_deploy_cpu_heavy"):
         _static_maker(node_class=_UndeclaredSynthesisNode)
-    with pytest.raises(TypeError, match="async_post_grow_network_cpu_heavy"):
+    with pytest.raises(TypeError, match="async_post_grow_cpu_heavy"):
         _UndeclaredGrowthNetwork._check_async_post_grow_network_cpu_heavy()

@@ -1,5 +1,5 @@
 from .media_gibbs import (  # noqa
-    AudioGibbsNetwork,
+    AudioGibbsChain,
     AudioGibbsNode,
     AudioGibbsTrial,
     AudioGibbsTrialMaker,

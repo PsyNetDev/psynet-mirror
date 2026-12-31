@@ -36,7 +36,7 @@ from psynet.page import InfoPage
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.sync import Barrier, SimpleGrouper
 from psynet.timeline import Timeline, for_loop
-from psynet.trial.chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from psynet.trial.chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 from psynet.trial.static import StaticNetwork, StaticNode, StaticTrial, StaticTrialMaker
 
 
@@ -54,7 +54,7 @@ class _DummyChainTrial(ChainTrial):
         return InfoPage("chain", time_estimate=1)
 
 
-class _DynamicSpawnChainNetwork(ChainNetwork):
+class _DynamicSpawnChain(Chain):
     nodes_can_spawn = False
 
 
@@ -170,8 +170,8 @@ def test_timeline_feature_flags_and_cache_invalidation():
     assert Timeline(_make_chain_maker()).has_growable_trial_makers
 
     # Custom network subclasses and readiness overrides stay growable.
-    for network_class in (_DynamicSpawnChainNetwork, _GrowableStaticSubclassNetwork):
-        maker = _make_chain_maker(network_class=network_class)
+    for chain_class in (_DynamicSpawnChain, _GrowableStaticSubclassNetwork):
+        maker = _make_chain_maker(chain_class=chain_class)
         assert Timeline(maker).has_growable_trial_makers
 
     class CustomReadyStaticMaker(ChainTrialMaker):
@@ -179,7 +179,7 @@ def test_timeline_feature_flags_and_cache_invalidation():
             return []
 
     tm_override = _make_chain_maker(
-        cls=CustomReadyStaticMaker, network_class=StaticNetwork
+        cls=CustomReadyStaticMaker, chain_class=StaticNetwork
     )
     assert Timeline(tm_override).has_growable_trial_makers
 
@@ -187,7 +187,7 @@ def test_timeline_feature_flags_and_cache_invalidation():
         def local_head_ready_condition(self, node_cls):
             return node_cls.failed.is_(False)
 
-    custom = _make_chain_maker(cls=CustomReadyCondition, network_class=StaticNetwork)
+    custom = _make_chain_maker(cls=CustomReadyCondition, chain_class=StaticNetwork)
     assert Timeline(custom).has_growable_trial_makers
 
     barrier_tl = Timeline(Barrier("b1", lambda: True))

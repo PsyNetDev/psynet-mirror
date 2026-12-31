@@ -1,10 +1,10 @@
 import random
 from collections import Counter
 
-from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 
 
-class MCMCPNetwork(ChainNetwork):
+class MCMCPChain(Chain):
     """
     A Network class for MCMCP chains.
     """
@@ -186,5 +186,5 @@ class MCMCPTrialMaker(ChainTrialMaker):
     consistency_check_type = "percent_agreement"
 
     @property
-    def default_network_class(self):
-        return MCMCPNetwork
+    def default_chain_class(self):
+        return MCMCPChain

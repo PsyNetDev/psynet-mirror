@@ -8,7 +8,7 @@ from ..data import SQLBase, SQLMixin, register_table
 from ..field import PythonObject
 from ..sync import LateAction
 from ..utils import NoArgumentProvided
-from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 from .main import with_trial_maker_namespace
 
 
@@ -70,7 +70,7 @@ class GraphChainEdge(SQLBase, SQLMixin):
     )
 
 
-class GraphChainNetwork(ChainNetwork):
+class GraphChain(Chain):
     """
     A Network class for graph chains. A graph chain corresponds to the evolution of
     a vertex within a graph.
@@ -141,8 +141,8 @@ class GraphChainNetwork(ChainNetwork):
 
 Index(
     "ix_graph_chain_network_trial_maker_vertex",
-    GraphChainNetwork.trial_maker_id,
-    GraphChainNetwork.vertex_id,
+    GraphChain.trial_maker_id,
+    GraphChain.vertex_id,
 )
 
 
@@ -324,12 +324,12 @@ class GraphChainNode(ChainNode):
     def get_incoming_nodes(self):
         return (
             db.session.query(GraphChainNode)
-            .join(GraphChainNetwork, GraphChainNode.network_id == GraphChainNetwork.id)
+            .join(GraphChain, GraphChainNode.network_id == GraphChain.id)
             .join(
                 GraphChainEdge,
                 and_(
-                    GraphChainEdge.trial_maker_id == GraphChainNetwork.trial_maker_id,
-                    GraphChainEdge.origin_vertex_id == GraphChainNetwork.vertex_id,
+                    GraphChainEdge.trial_maker_id == GraphChain.trial_maker_id,
+                    GraphChainEdge.origin_vertex_id == GraphChain.vertex_id,
                 ),
             )
             .filter(
@@ -396,8 +396,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         fail_trials_on_participant_performance_check: bool = False,
         propagate_failure: bool = True,
         n_repeat_trials: int = 0,
-        wait_for_networks: bool = False,
-        allow_revisiting_networks_in_across_chains: bool = False,
+        wait_for_chains: bool = False,
+        allow_revisiting_chains: bool = False,
         choose_participant_group: Optional[callable] = None,
         sync_group_type: Optional[str] = None,
         sync_group_max_wait_time: Optional[Union[float, Callable]] = NoArgumentProvided,
@@ -437,8 +437,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
             fail_trials_on_participant_performance_check=fail_trials_on_participant_performance_check,
             propagate_failure=propagate_failure,
             n_repeat_trials=n_repeat_trials,
-            wait_for_networks=wait_for_networks,
-            allow_revisiting_networks_in_across_chains=allow_revisiting_networks_in_across_chains,
+            wait_for_chains=wait_for_chains,
+            allow_revisiting_chains=allow_revisiting_chains,
             choose_participant_group=choose_participant_group,
             sync_group_type=sync_group_type,
             sync_group_max_wait_time=sync_group_max_wait_time,
@@ -451,8 +451,8 @@ class GraphChainTrialMaker(ChainTrialMaker):
         )
 
     @property
-    def default_network_class(self):
-        return GraphChainNetwork
+    def default_chain_class(self):
+        return GraphChain
 
     def pre_deploy_routine(self, experiment):
         if self.chain_type == "across":
@@ -498,7 +498,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
         participant=None,
         id_within_participant=None,
     ):
-        network = self.network_class(
+        network = self.chain_class(
             trial_maker_id=self.id,
             start_node=start_node,
             experiment=experiment,
@@ -558,16 +558,16 @@ class GraphChainTrialMaker(ChainTrialMaker):
             return []
 
         rows = db.session.execute(
-            select(self.network_class.id)
+            select(self.chain_class.id)
             .select_from(GraphChainEdge)
             .join(
-                self.network_class,
+                self.chain_class,
                 and_(
-                    self.network_class.trial_maker_id == GraphChainEdge.trial_maker_id,
-                    self.network_class.vertex_id == GraphChainEdge.target_vertex_id,
+                    self.chain_class.trial_maker_id == GraphChainEdge.trial_maker_id,
+                    self.chain_class.vertex_id == GraphChainEdge.target_vertex_id,
                 ),
             )
-            .join(self.node_class, self.network_class.head_id == self.node_class.id)
+            .join(self.node_class, self.chain_class.head_id == self.node_class.id)
             .where(
                 GraphChainEdge.trial_maker_id == self.id,
                 GraphChainEdge.origin_vertex_id == network.vertex_id,
@@ -623,11 +623,11 @@ class GraphChainTrialMaker(ChainTrialMaker):
 
     def network_ready_to_grow_condition(self, network_cls=None, node_cls=None):
         if network_cls is None:
-            network_cls = self.network_class
+            network_cls = self.chain_class
         if node_cls is None:
             node_cls = self.node_class
 
-        incoming_network = aliased(self.network_class)
+        incoming_network = aliased(self.chain_class)
         incoming_head = aliased(self.node_class)
 
         missing_ready_incoming = (

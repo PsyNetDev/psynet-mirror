@@ -20,7 +20,7 @@ from psynet.experiment import scheduled_task
 from psynet.modular_page import Prompt, SliderControl
 from psynet.page import InfoPage, ModularPage
 from psynet.timeline import Timeline
-from psynet.trial.gibbs import GibbsNetwork, GibbsNode, GibbsTrial, GibbsTrialMaker
+from psynet.trial.gibbs import GibbsChain, GibbsNode, GibbsTrial, GibbsTrialMaker
 from psynet.utils import get_logger
 
 logger = get_logger()
@@ -82,21 +82,21 @@ class ColorSliderPage(ModularPage):
         }
 
 
-class CustomNetwork(GibbsNetwork):
+class CustomNetwork(GibbsChain):
     def make_definition(self):
-        return {"target": self.balance_across_networks(TARGETS)}
+        return {"target": self.balance_across_chains(TARGETS)}
 
-    # Minimal example of an async_post_grow_network function
-    run_async_post_grow_network = True
-    async_post_grow_network_cpu_heavy = False
+    # Minimal example of an async_post_grow function
+    run_async_post_grow = True
+    async_post_grow_cpu_heavy = False
 
-    def async_post_grow_network(self):
+    def async_post_grow(self):
         logger.info(
-            "Running custom async_post_grow_network function (network id = %i)", self.id
+            "Running custom async_post_grow function (network id = %i)", self.id
         )
         if len(self.alive_nodes) > 1:
             if self.head.id % 3 == 0:
-                assert False, "Intentional failure in async_post_grow_network"
+                assert False, "Intentional failure in async_post_grow"
             elif self.head.id % 4 == 0:
                 import time
 
@@ -186,7 +186,7 @@ class CustomTrialMaker(GibbsTrialMaker):
 
 trial_maker = CustomTrialMaker(
     id_="async_pruning",
-    network_class=CustomNetwork,
+    chain_class=CustomNetwork,
     trial_class=CustomTrial,
     node_class=CustomNode,
     chain_type="across",  # can be "within" or "across"

@@ -3961,7 +3961,7 @@ def _is_growable_trial_maker(trial_maker):
 
     if not isinstance(trial_maker, ChainTrialMaker):
         return False
-    if trial_maker.network_class is not StaticNetwork:
+    if trial_maker.chain_class is not StaticNetwork:
         return True
     # The standard selector requires head.can_spawn, which StaticNetwork
     # clears. An override at any stage can select different candidates.

@@ -3735,7 +3735,7 @@ class NetworkTrialMaker(TrialMaker):
     trial_class
         The class object for trials administered by this maker.
 
-    network_class
+    chain_class
         The class object for the networks used by this maker.
         This should subclass :class`~psynet.trial.main.TrialNetwork`.
 
@@ -3794,7 +3794,7 @@ class NetworkTrialMaker(TrialMaker):
         responses.
         Defaults to ``0``.
 
-    wait_for_networks
+    wait_for_chains
         If ``True``, then the participant will be made to wait if there are
         still more networks to participate in, but these networks are pending async jobs.
 
@@ -3900,7 +3900,7 @@ class NetworkTrialMaker(TrialMaker):
         *,
         id_,
         trial_class,
-        network_class,
+        chain_class,
         expected_trials_per_participant,
         check_performance_at_end,
         check_performance_every_trial,
@@ -3910,7 +3910,7 @@ class NetworkTrialMaker(TrialMaker):
         recruit_mode,
         target_n_participants,
         n_repeat_trials: int,
-        wait_for_networks: bool,
+        wait_for_chains: bool,
         fail_trials_on_premature_exit: bool = False,
         assets=None,
         sync_group_type: Optional[str] = None,
@@ -3968,10 +3968,10 @@ class NetworkTrialMaker(TrialMaker):
             sync_group_newcomer_max_wait=sync_group_newcomer_max_wait,
             n_participants_completion=n_participants_completion,
         )
-        if network_class is not None:
-            network_class._check_async_post_grow_network_cpu_heavy()
-        self.network_class = network_class
-        self.wait_for_networks = wait_for_networks
+        if chain_class is not None:
+            chain_class._check_async_post_grow_network_cpu_heavy()
+        self.chain_class = chain_class
+        self.wait_for_chains = wait_for_chains
 
     def _generic_removed_selection_hooks(
         self, find_networks_instruction, find_node_instruction
@@ -4284,12 +4284,9 @@ class NetworkTrialMaker(TrialMaker):
             self._check_run_async_post_grow_network(network)
 
     def _check_run_async_post_grow_network(self, network):
-        if (
-            network.run_async_post_grow_network is not None
-            and not network.run_async_post_grow_network
-        ):
+        if network.run_async_post_grow is not None and not network.run_async_post_grow:
             return
-        elif not is_method_overridden(network, TrialNetwork, "async_post_grow_network"):
+        elif not is_method_overridden(network, TrialNetwork, "async_post_grow"):
             return
         else:
             self.queue_async_post_grow_network(network)
@@ -4303,12 +4300,12 @@ class NetworkTrialMaker(TrialMaker):
             network=network,
             # Participants may wait for the network's next node.
             priority="high",
-            cpu_heavy=network.async_post_grow_network_cpu_heavy,
+            cpu_heavy=network.async_post_grow_cpu_heavy,
         ).enqueue()
 
     @property
     def network_query(self):
-        return self.network_class.query.filter_by(trial_maker_id=self.id)
+        return self.chain_class.query.filter_by(trial_maker_id=self.id)
 
     @property
     def n_networks(self):
@@ -4442,7 +4439,7 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
     A network class to be used by :class:`~psynet.trial.main.NetworkTrialMaker`.
     The user must override the abstract method :meth:`~psynet.trial.main.TrialNetwork.add_node`.
     The user may also wish to override the
-    :meth:`~psynet.trial.main.TrialNetwork.async_post_grow_network` method
+    :meth:`~psynet.trial.main.TrialNetwork.async_post_grow` method
     if they wish to implement asynchronous network processing.
 
     Parameters
@@ -4485,15 +4482,15 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
     var : :class:`~psynet.field.VarStore`
         A repository for arbitrary variables; see :class:`~psynet.field.VarStore` for details.
 
-    run_async_post_grow_network : bool
-        Set this to ``True`` if you want the :meth:`~psynet.trial.main.TrialNetwork.async_post_grow_network`
+    run_async_post_grow : bool
+        Set this to ``True`` if you want the :meth:`~psynet.trial.main.TrialNetwork.async_post_grow`
         method to run after the network is grown.
 
-    async_post_grow_network_cpu_heavy : bool or None
-        Whether :meth:`~psynet.trial.main.TrialNetwork.async_post_grow_network`
+    async_post_grow_cpu_heavy : bool or None
+        Whether :meth:`~psynet.trial.main.TrialNetwork.async_post_grow`
         computes for long; see the ``cpu_heavy`` parameter of
         :class:`~psynet.async_job.WorkerAsyncJob`. A network class that
-        defines ``async_post_grow_network`` must set it to ``True`` or
+        defines ``async_post_grow`` must set it to ``True`` or
         ``False``, or creating its trial maker fails.
     """
 
@@ -4645,35 +4642,35 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
         self.module_id = module_id
 
         self.async_post_grow_network_required = is_method_overridden(
-            self, TrialNetwork, "async_post_grow_network"
+            self, TrialNetwork, "async_post_grow"
         )
         self.async_post_grow_network_requested = False
         self.async_post_grow_network_complete = False
         self.async_post_grow_network_failed = False
 
-    run_async_post_grow_network = None
-    async_post_grow_network_cpu_heavy = None
+    run_async_post_grow = None
+    async_post_grow_cpu_heavy = None
 
     @classmethod
     def _check_async_post_grow_network_cpu_heavy(cls):
-        """Raise ``TypeError`` if this class defines ``async_post_grow_network`` without :attr:`async_post_grow_network_cpu_heavy`."""
+        """Raise ``TypeError`` if this class defines ``async_post_grow`` without :attr:`async_post_grow_cpu_heavy`."""
         _check_hook_cpu_heavy(
             cls,
             TrialNetwork,
-            "async_post_grow_network",
-            "run_async_post_grow_network",
+            "async_post_grow",
+            "run_async_post_grow",
         )
 
-    def async_post_grow_network(self):
+    def async_post_grow(self):
         """
         Optional function to be run after the network is grown.
-        Will only run if :attr:`~psynet.trial.main.TrialNetwork.run_async_post_grow_network`
+        Will only run if :attr:`~psynet.trial.main.TrialNetwork.run_async_post_grow`
         is set to ``True``.
         """
 
     def call_async_post_grow_network(self):
         try:
-            self.async_post_grow_network()
+            self.async_post_grow()
         except Exception:
             self.async_post_grow_network_failed = True
             raise

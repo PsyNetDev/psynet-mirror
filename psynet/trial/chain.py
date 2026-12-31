@@ -97,7 +97,7 @@ class Candidate:
     """
 
     value: Any
-    network: "ChainNetwork"
+    network: "Chain"
 
 
 def _count_viable_trials_for_nodes(node_ids: Iterable[int]) -> dict[int, int]:
@@ -349,12 +349,12 @@ class ChainVector(SQLMixinDallinger, Vector):
         self.network = self.origin.network
 
 
-class ChainNetwork(TrialNetwork):
+class Chain(TrialNetwork):
     """
     Implements a network in the form of a chain.
     Intended for use with :class:`~psynet.trial.chain.ChainTrialMaker`.
     Typically the user won't have to override anything here,
-    but they can optionally override :meth:`~psynet.trial.chain.ChainNetwork.validate`.
+    but they can optionally override :meth:`~psynet.trial.chain.Chain.validate`.
 
     Parameters
     ----------
@@ -508,17 +508,17 @@ class ChainNetwork(TrialNetwork):
         One approach would be to sample randomly; however, this would not
         guarantee an even distribution of attribute values.
         In this case, a better approach is to use the
-        :meth:`psynet.trial.chain.ChainNetwork.balance_across_networks`
+        :meth:`psynet.trial.chain.Chain.balance_across_chains`
         method, as follows:
 
         ::
 
             colors = ["red", "green", "blue"]
             return {
-                "color": self.balance_across_networks(colors)
+                "color": self.balance_across_chains(colors)
             }
 
-        See :meth:`psynet.trial.chain.ChainNetwork.balance_across_networks`
+        See :meth:`psynet.trial.chain.Chain.balance_across_chains`
         for details on how this balancing works.
 
         Returns
@@ -531,7 +531,7 @@ class ChainNetwork(TrialNetwork):
         """
         return {}
 
-    def balance_across_networks(self, values: list):
+    def balance_across_chains(self, values: list):
         """
         Chooses a value from a list, with choices being balanced across networks.
         Relies on the fact that network IDs are guaranteed to be consecutive.
@@ -544,16 +544,16 @@ class ChainNetwork(TrialNetwork):
         ::
 
             colors = ["red", "green", "blue"]
-            chosen_color = self.balance_across_networks(colors)
+            chosen_color = self.balance_across_chains(colors)
 
         In across-participant chain designs,
-        :meth:`~psynet.trial.chain.ChainNetwork.balance_across_networks`
+        :meth:`~psynet.trial.chain.Chain.balance_across_chains`
         will ensure that the distribution of colors is maximally uniform across
         the experiment by assigning
         the first network to red, the second network to green, the third to blue,
         then the fourth to red, the fifth to green, the sixth to blue,
         and so on. This is achieved by referring to the network's
-        :attr:`~psynet.trial.chain.ChainNetwork.id`
+        :attr:`~psynet.trial.chain.Chain.id`
         attribute.
         In within-participant chain designs,
         the same method is used but within participants,
@@ -650,7 +650,7 @@ class ChainNetwork(TrialNetwork):
     @hybrid_property
     def ready_to_spawn(self):
         raise AttributeError(
-            "ChainNetwork.ready_to_spawn has been removed. Network growth now "
+            "Chain.ready_to_spawn has been removed. Network growth now "
             "uses live readiness queries; use the trial maker's "
             "ready_to_grow_network_query() helper instead."
         )
@@ -658,7 +658,7 @@ class ChainNetwork(TrialNetwork):
     @ready_to_spawn.expression
     def ready_to_spawn(cls):
         raise AttributeError(
-            "ChainNetwork.ready_to_spawn has been removed. Network growth now "
+            "Chain.ready_to_spawn has been removed. Network growth now "
             "uses live readiness queries; use the trial maker's "
             "ready_to_grow_network_query() helper instead."
         )
@@ -763,7 +763,7 @@ class ChainNode(TrialNode):
 
     target_n_trials
         The target number of trials for the node,
-        set from :attr:`psynet.trial.chain.ChainNetwork.trials_per_node`.
+        set from :attr:`psynet.trial.chain.Chain.trials_per_node`.
 
     can_spawn
         Returns ``True`` if the node is structurally allowed to spawn a child.
@@ -1130,7 +1130,7 @@ UniqueConstraint(ChainNode.module_id, ChainNode.key)
 
 class ChainTrial(Trial):
     """
-    Represents a trial in a :class:`~psynet.trial.chain.ChainNetwork`.
+    Represents a trial in a :class:`~psynet.trial.chain.Chain`.
     The user is expected to override the following methods:
 
     * :meth:`~psynet.trial.chain.ChainTrial.make_definition`,
@@ -1311,7 +1311,7 @@ class ChainTrialMakerState(NetworkTrialMakerState):
     planned_network_ids = Column(PythonList)
     plan_position = Column(Integer)
     # Blocks the participant finished early because every eligible chain or
-    # node was busy, one still needed trials, and wait_for_networks=False;
+    # node was busy, one still needed trials, and wait_for_chains=False;
     # performance tests report it.
     blocks_ended_busy = Column(Integer, default=0)
     # Set during one selection when discovery found every candidate busy.
@@ -1370,9 +1370,9 @@ class ChainTrialMaker(NetworkTrialMaker):
         The class object for trials administered by this maker
         (should subclass :class:`~psynet.trial.chain.ChainTrial`).
 
-    network_class
+    chain_class
         The class object for the networks used by this maker.
-        This should subclass :class:`~psynet.trial.chain.ChainNetwork`.
+        This should subclass :class:`~psynet.trial.chain.Chain`.
 
     chain_type
         Either ``"within"`` for within-participant chains,
@@ -1437,7 +1437,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         returning the planned chains, or a dict giving one of these values
         for every block. The function may take any of ``participant``,
         ``experiment``, ``block`` and ``chains`` (the block's
-        :class:`~psynet.trial.chain.ChainNetwork` objects in start-node
+        :class:`~psynet.trial.chain.Chain` objects in start-node
         order). See :ref:`trial_order`.
 
     interleave_chains
@@ -1445,7 +1445,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         chains. If ``False``, the participant stays on one chain until it can
         give them no more trials, then moves to the next, waiting whenever that
         chain is busy. Needs ``chain_type="within"`` or
-        ``allow_revisiting_networks_in_across_chains=True``.
+        ``allow_revisiting_chains=True``.
 
     start_nodes
         A list of nodes that are used to initialize the chains.
@@ -1508,11 +1508,11 @@ class ChainTrialMaker(NetworkTrialMaker):
         responses.
         Defaults to ``0``.
 
-    wait_for_networks
+    wait_for_chains
         If ``True``, then the participant will be made to wait if there are
         still more networks to participate in, but these networks are pending async jobs.
 
-    allow_revisiting_networks_in_across_chains : bool
+    allow_revisiting_chains : bool
         If this is set to ``True``, then participants can revisit the same network
         in across-participant chains. The default is ``False``.
 
@@ -1629,7 +1629,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         id_,
         trial_class: Type[ChainTrial],
         node_class: Type[ChainNode],
-        network_class: Optional[Type[ChainNetwork]] = None,
+        chain_class: Optional[Type[Chain]] = None,
         chain_type: str,
         expected_trials_per_participant: int | str,
         max_trials_per_participant: Optional[int | str] = None,
@@ -1652,8 +1652,8 @@ class ChainTrialMaker(NetworkTrialMaker):
         fail_trials_on_premature_exit: bool = False,
         fail_trials_on_participant_performance_check: bool = False,
         propagate_failure: bool = True,
-        wait_for_networks: bool = False,
-        allow_revisiting_networks_in_across_chains: bool = False,
+        wait_for_chains: bool = False,
+        allow_revisiting_chains: bool = False,
         assets=None,
         choose_participant_group: Optional[callable] = None,
         sync_group_type: Optional[str] = None,
@@ -1665,8 +1665,8 @@ class ChainTrialMaker(NetworkTrialMaker):
         sync_group_waiting_message=None,
         sync_group_newcomer_max_wait: Optional[float] = None,
     ):
-        if network_class is None:
-            network_class = self.default_network_class
+        if chain_class is None:
+            chain_class = self.default_chain_class
 
         assert chain_type in ["within", "across"]
         _reject_removed_balance_argument(
@@ -1691,11 +1691,11 @@ class ChainTrialMaker(NetworkTrialMaker):
             and expected_trials_per_participant
             and chains_per_experiment
             and expected_trials_per_participant > chains_per_experiment
-            and not allow_revisiting_networks_in_across_chains
+            and not allow_revisiting_chains
         ):
             raise ValueError(
                 "In across-participant chain experiments, <expected_trials_per_participant> "
-                "cannot exceed <chains_per_experiment> unless ``allow_revisiting_networks_in_across_chains`` "
+                "cannot exceed <chains_per_experiment> unless ``allow_revisiting_chains`` "
                 "is ``True``."
             )
 
@@ -1718,11 +1718,11 @@ class ChainTrialMaker(NetworkTrialMaker):
                 or callable(start_nodes)
                 or is_list_of(start_nodes, ChainNode)
             )
-            if allow_revisiting_networks_in_across_chains and (
+            if allow_revisiting_chains and (
                 max_trials_per_participant is None and max_trials_per_block is None
             ):
                 raise ValueError(
-                    "allow_revisiting_networks_in_across_chains=True needs "
+                    "allow_revisiting_chains=True needs "
                     "max_trials_per_participant or max_trials_per_block, so that "
                     "participants do not revisit chains forever."
                 )
@@ -1776,12 +1776,12 @@ class ChainTrialMaker(NetworkTrialMaker):
         if (
             not interleave_chains
             and chain_type == "across"
-            and not allow_revisiting_networks_in_across_chains
+            and not allow_revisiting_chains
         ):
             raise ValueError(
                 "interleave_chains=False keeps a participant on one chain for consecutive "
                 "trials, so it needs chain_type='within' or "
-                "allow_revisiting_networks_in_across_chains=True."
+                "allow_revisiting_chains=True."
             )
         self.block_order = _validate_block_order(block_order)
         if callable(block_order):
@@ -1805,15 +1805,13 @@ class ChainTrialMaker(NetworkTrialMaker):
         self.check_performance_at_end = check_performance_at_end
         self.check_performance_every_trial = check_performance_every_trial
         self.propagate_failure = propagate_failure
-        self.allow_revisiting_networks_in_across_chains = (
-            allow_revisiting_networks_in_across_chains
-        )
+        self.allow_revisiting_chains = allow_revisiting_chains
         self.choose_participant_group = choose_participant_group
 
         super().__init__(
             id_=id_,
             trial_class=trial_class,
-            network_class=network_class,
+            chain_class=chain_class,
             expected_trials_per_participant=expected_trials_per_participant
             + n_repeat_trials,
             check_performance_at_end=check_performance_at_end,
@@ -1824,7 +1822,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             recruit_mode=recruit_mode,
             target_n_participants=target_n_participants,
             n_repeat_trials=n_repeat_trials,
-            wait_for_networks=wait_for_networks,
+            wait_for_chains=wait_for_chains,
             assets=assets,
             sync_group_type=sync_group_type,
             sync_group_max_wait_time=sync_group_max_wait_time,
@@ -1973,8 +1971,8 @@ class ChainTrialMaker(NetworkTrialMaker):
                 )
 
     @property
-    def default_network_class(self):
-        return ChainNetwork
+    def default_chain_class(self):
+        return Chain
 
     def init_participant(self, experiment, participant):
         super().init_participant(experiment, participant)
@@ -1994,7 +1992,7 @@ class ChainTrialMaker(NetworkTrialMaker):
                 networks = self.create_networks_within(experiment, participant)
                 rows = [(n.block, n.participant_group) for n in networks]
             else:
-                network = self.network_class
+                network = self.chain_class
                 rows = (
                     self.network_query.with_entities(
                         network.block, network.participant_group
@@ -2137,7 +2135,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         return None
 
     def all_participant_networks_ready(self, participant):
-        cls = self.network_class
+        cls = self.chain_class
         return (
             db.session.query(func.count(cls.id))
             .join(self.node_class, cls.head_id == self.node_class.id)
@@ -2156,7 +2154,7 @@ class ChainTrialMaker(NetworkTrialMaker):
     @property
     def n_trials_still_required(self):
         assert self.chain_type == "across"
-        network = self.network_class
+        network = self.chain_class
         completed = (
             select(Trial.network_id, func.count(Trial.id).label("n"))
             .where(
@@ -2261,7 +2259,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         else:
             sync_group = None
 
-        network = self.network_class(
+        network = self.chain_class(
             trial_maker_id=self.id,
             start_node=start_node,
             experiment=experiment,
@@ -2350,7 +2348,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         """Narrow the database query that finds candidate chains.
 
         Override this to remove chains in SQL rather than in Python. ``query``
-        selects ``self.network_class`` joined to the chain's head node
+        selects ``self.chain_class`` joined to the chain's head node
         (``self.node_class``) and already applies PsyNet's built-in checks.
         Add conditions with ``query.filter(...)`` on columns of either class
         and return the result. Unlike
@@ -2366,7 +2364,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         orders them by these expressions (ascending; use ``.desc()`` to
         reverse), then by balancing when ``chain_order="balanced"``, then
         randomly. The default ``select_chain`` takes the first chain in that
-        order. Expressions may use columns of ``self.network_class`` and
+        order. Expressions may use columns of ``self.chain_class`` and
         ``self.node_class``. Planned chain orders (``"listed"`` or a function)
         cannot be combined with this hook.
         """
@@ -2452,7 +2450,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         Candidates are busy when they await an async job or, in
         chains, have no trial capacity left for now. A participant committed
         to one chain or planned node waits for it; otherwise
-        ``wait_for_networks`` decides. Finishing the block is noted for
+        ``wait_for_chains`` decides. Finishing the block is noted for
         :meth:`_select_in_block` if a busy candidate still needs trials (see
         :meth:`_busy_candidates_need_trials`). ``busy_networks`` are the busy
         candidates' networks when discovery loaded them for a Python filter.
@@ -2461,11 +2459,11 @@ class ChainTrialMaker(NetworkTrialMaker):
         if self._focus_network_id(state) is not None:
             logger.debug("Will wait for the current %s.", self._candidate_label)
             return "wait"
-        if self.wait_for_networks:
+        if self.wait_for_chains:
             logger.debug("Will wait for an eligible %s.", self._candidate_label)
             return "wait"
         logger.info(
-            "Every eligible %s in block %r is busy and wait_for_networks=False; "
+            "Every eligible %s in block %r is busy and wait_for_chains=False; "
             "finishing the block.",
             self._candidate_label,
             state.block,
@@ -2505,7 +2503,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         """
         if busy_networks is not None:
             return any(_network_needs_trials(n) for n in busy_networks)
-        network, node = self.network_class, self.node_class
+        network, node = self.chain_class, self.node_class
         still_growing = and_(
             node.can_spawn.is_(True),
             or_(network.max_size.is_(None), node.degree + 1 < network.max_size),
@@ -2534,7 +2532,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         is narrowed to the chain or planned item the participant is
         committed to, if any.
         """
-        network = self.network_class
+        network = self.chain_class
         module_state = participant.module_state
         query = network.query.filter_by(
             trial_maker_id=self.id,
@@ -2556,10 +2554,7 @@ class ChainTrialMaker(NetworkTrialMaker):
                 query = query.filter_by(sync_group_id=sync_group.id)
             else:
                 query = self.filter_by_participant_id(query, participant)
-        elif (
-            self.chain_type == "across"
-            and not self.allow_revisiting_networks_in_across_chains
-        ):
+        elif self.chain_type == "across" and not self.allow_revisiting_chains:
             query = self.exclude_participated(query, participant)
 
         # A failed recording must not silently turn into another capture of the
@@ -2599,7 +2594,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         """Return a SQL condition for candidates not awaiting an async job."""
         return and_(
             # The pending flags are nullable; NULL means not pending.
-            self.network_class.async_post_grow_network_pending.is_not(True),
+            self.chain_class.async_post_grow_network_pending.is_not(True),
             self.node_class.async_on_deploy_pending.is_not(True),
         )
 
@@ -2625,7 +2620,7 @@ class ChainTrialMaker(NetworkTrialMaker):
                 network_id: (index - position) % len(plan)
                 for index, network_id in enumerate(plan)
             }
-            return [case(turns, value=self.network_class.id)]
+            return [case(turns, value=self.chain_class.id)]
         priority = self._candidate_priority(participant, experiment)
         if not isinstance(priority, (list, tuple)):
             priority = [priority]
@@ -2672,7 +2667,7 @@ class ChainTrialMaker(NetworkTrialMaker):
         Headless networks, which are data errors, sort last and are only
         reported if they are among the ranked candidates.
         """
-        network, node = self.network_class, self.node_class
+        network, node = self.chain_class, self.node_class
         ranked = (
             query.filter(available)
             .order_by(*order_by)
@@ -2965,7 +2960,7 @@ class ChainTrialMaker(NetworkTrialMaker):
             return
         networks = (
             self._candidate_query(participant, experiment, focused=False)
-            .order_by(self.network_class.id)
+            .order_by(self.chain_class.id)
             .all()
         )
         if self._filters_candidates_in_python():
@@ -3037,8 +3032,7 @@ class ChainTrialMaker(NetworkTrialMaker):
                 "(the same objects, not re-queried copies)."
             )
         repeats_allowed = (
-            self._plan_entries_are_single_trials
-            and self.allow_revisiting_networks_in_across_chains
+            self._plan_entries_are_single_trials and self.allow_revisiting_chains
         )
         if not repeats_allowed and len({id(value) for value in planned}) != len(
             planned
@@ -3203,9 +3197,7 @@ class ChainTrialMaker(NetworkTrialMaker):
     def exclude_participated(self, chains, participant):
         return chains.filter(
             not_(
-                self.network_class.id.in_(
-                    participant.module_state.participated_networks
-                )
+                self.chain_class.id.in_(participant.module_state.participated_networks)
             )
         )
 
@@ -3262,7 +3254,7 @@ class ChainTrialMaker(NetworkTrialMaker):
 
     def network_ready_to_grow_condition(self, network_cls=None, node_cls=None):
         if network_cls is None:
-            network_cls = self.network_class
+            network_cls = self.chain_class
         if node_cls is None:
             node_cls = self.node_class
         return and_(
@@ -3276,14 +3268,14 @@ class ChainTrialMaker(NetworkTrialMaker):
         self, network_ids: Optional[Iterable[int]] = None
     ):
         query = (
-            select(self.network_class.id)
-            .select_from(self.network_class)
-            .join(self.node_class, self.network_class.head_id == self.node_class.id)
-            .where(self.network_class.trial_maker_id == self.id)
+            select(self.chain_class.id)
+            .select_from(self.chain_class)
+            .join(self.node_class, self.chain_class.head_id == self.node_class.id)
+            .where(self.chain_class.trial_maker_id == self.id)
             .where(self.network_ready_to_grow_condition())
         )
         if network_ids is not None:
-            query = query.where(self.network_class.id.in_(list(network_ids)))
+            query = query.where(self.chain_class.id.in_(list(network_ids)))
         return query
 
     def ready_to_grow_network_query(self, network_ids: Optional[Iterable[int]] = None):
@@ -3293,8 +3285,8 @@ class ChainTrialMaker(NetworkTrialMaker):
         The scheduler uses the corresponding ID select as the authoritative
         growth check for both within- and across-chain networks.
         """
-        return self.network_class.query.filter(
-            self.network_class.id.in_(self.ready_to_grow_network_id_select(network_ids))
+        return self.chain_class.query.filter(
+            self.chain_class.id.in_(self.ready_to_grow_network_id_select(network_ids))
         ).populate_existing()
 
     def get_networks_ready_to_grow(self, network_ids: Optional[Iterable[int]] = None):
@@ -3303,14 +3295,14 @@ class ChainTrialMaker(NetworkTrialMaker):
         # allow with FOR UPDATE. ``skip_locked`` keeps the poller non-blocking.
         id_rows = db.session.execute(
             self.ready_to_grow_network_id_select(network_ids).with_for_update(
-                of=self.network_class, skip_locked=True
+                of=self.chain_class, skip_locked=True
             )
         ).all()
         network_ids = [row[0] for row in id_rows]
         if not network_ids:
             return []
         return (
-            self.network_class.query.filter(self.network_class.id.in_(network_ids))
+            self.chain_class.query.filter(self.chain_class.id.in_(network_ids))
             .populate_existing()
             .all()
         )

@@ -126,7 +126,7 @@ trial_maker = CustomTrialMaker(
     propagate_failure=False,
     recruit_mode="n_trials",
     target_n_participants=None,
-    wait_for_networks=True,
+    wait_for_chains=True,
 )
 
 

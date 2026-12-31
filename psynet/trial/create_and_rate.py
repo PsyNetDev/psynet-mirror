@@ -36,7 +36,7 @@ class CreateAndRateAssignmentPending(Exception):
     Parameters
     ----------
     outcome
-        ``"wait"`` or ``"exit"``, matching ``wait_for_networks``.
+        ``"wait"`` or ``"exit"``, matching ``wait_for_chains``.
     """
 
     def __init__(self, outcome):
@@ -576,11 +576,9 @@ class CreateAndRateTrialMakerMixin(object):
         ``find_chains`` already turns heads waiting for creators into a
         wait or a finished block. This fallback only runs when the phase
         changes after selection, once block handling is over, so without
-        ``wait_for_networks`` it leaves the trial maker.
+        ``wait_for_chains`` it leaves the trial maker.
         """
-        raise CreateAndRateAssignmentPending(
-            "wait" if self.wait_for_networks else "exit"
-        )
+        raise CreateAndRateAssignmentPending("wait" if self.wait_for_chains else "exit")
 
     def _require_chain_heads(self, chains):
         """Raise if any chain is missing a head.
@@ -677,7 +675,7 @@ class CreateAndRateTrialMakerMixin(object):
             return assignable
 
         has_pending = any(phase == self.WAITING_FOR_CREATORS for _, phase in classified)
-        if has_pending and self.wait_for_networks:
+        if has_pending and self.wait_for_chains:
             return "wait"
         if has_pending:
             self._note_candidates_busy(participant)

@@ -148,7 +148,7 @@ class Exp(psynet.experiment.Experiment):
             fail_trials_on_participant_performance_check=True,
             recruit_mode="n_participants",
             target_n_participants=1,
-            wait_for_networks=True,
+            wait_for_chains=True,
         ),
         InfoPage("You finished the experiment!", time_estimate=0),
     )

@@ -13,7 +13,7 @@ from flask import has_app_context
 
 from psynet.trial.chain import (
     Candidate,
-    ChainNetwork,
+    Chain,
     ChainNode,
     ChainTrial,
     ChainTrialMaker,
@@ -506,7 +506,7 @@ class StaticTrialMaker(ChainTrialMaker):
             id_=id_,
             start_nodes=nodes,
             trial_class=trial_class,
-            network_class=StaticNetwork,
+            chain_class=StaticNetwork,
             node_class=StaticNode,
             recruit_mode=recruit_mode,
             target_n_participants=target_n_participants,
@@ -525,7 +525,7 @@ class StaticTrialMaker(ChainTrialMaker):
             ),
             block_order=block_order,
             chain_order=node_order,
-            allow_revisiting_networks_in_across_chains=allow_repeated_nodes,
+            allow_revisiting_chains=allow_repeated_nodes,
             check_performance_at_end=check_performance_at_end,
             check_performance_every_trial=check_performance_every_trial,
             fail_trials_on_premature_exit=fail_trials_on_premature_exit,
@@ -833,7 +833,7 @@ class StaticTrialMaker(ChainTrialMaker):
         """Narrow the database query that finds candidate nodes.
 
         Override this to remove nodes in SQL rather than in Python. ``query``
-        selects each node's ``self.network_class`` joined to the node
+        selects each node's ``self.chain_class`` joined to the node
         (``self.node_class``) and already applies PsyNet's built-in checks.
         Add conditions with ``query.filter(...)``, typically on columns of your
         node class (``self.node_class`` is always ``StaticNode``, so use your
@@ -851,7 +851,7 @@ class StaticTrialMaker(ChainTrialMaker):
         reverse), then by balancing when ``node_order="balanced"`` (the
         default), then randomly. The default ``select_node`` takes the first
         node in that order. Expressions may use columns of your node class
-        (e.g. ``ColorNode.difficulty``) and ``self.network_class``. Planned
+        (e.g. ``ColorNode.difficulty``) and ``self.chain_class``. Planned
         node orders (``"listed"`` or a function) cannot be combined with this
         hook. Defining it stops balanced selection from giving simultaneous
         requests different nodes, so they may share the top-ranked node.
@@ -1002,7 +1002,7 @@ class StaticTrialMaker(ChainTrialMaker):
         return "nodes"
 
 
-class StaticNetwork(ChainNetwork):
+class StaticNetwork(Chain):
     nodes_can_spawn = False
 
 

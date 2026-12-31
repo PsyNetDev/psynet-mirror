@@ -15,7 +15,7 @@ from ..asset import FileAsset
 from ..field import PythonDict, claim_var
 from ..utils import get_logger
 from .imitation_chain import (
-    ImitationChainNetwork,
+    ImitationChain,
     ImitationChainNode,
     ImitationChainTrial,
     ImitationChainTrialMaker,
@@ -201,7 +201,7 @@ class RecordTrial:
         raise NotImplementedError
 
 
-class MediaImitationChainNetwork(ImitationChainNetwork):
+class MediaImitationChain(ImitationChain):
     """
     A Network class for media imitation chains.
     """
@@ -258,5 +258,5 @@ class MediaImitationChainTrialMaker(ImitationChainTrialMaker):
     """
 
     @property
-    def default_network_class(self):
-        return MediaImitationChainNetwork
+    def default_chain_class(self):
+        return MediaImitationChain

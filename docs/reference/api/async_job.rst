@@ -27,9 +27,9 @@ that nobody is waiting for. Unless you choose a priority, PsyNet picks one:
 
   Low otherwise. Across-participant chains are low because participants are
   usually given another chain while one grows; if your participants often
-  wait for chains (for example with ``wait_for_networks=True`` and few
+  wait for chains (for example with ``wait_for_chains=True`` and few
   chains), set ``async_post_trial_priority = "high"``.
-* :meth:`~psynet.trial.main.TrialNetwork.async_post_grow_network` and
+* :meth:`~psynet.trial.main.TrialNetwork.async_post_grow` and
   :meth:`~psynet.trial.main.TrialNode.async_on_deploy`: high, because
   participants may wait for the next node.
 * A :class:`~psynet.async_job.WorkerAsyncJob` you create yourself: high.
@@ -84,8 +84,8 @@ Every job of yours says which kind it is; PsyNet raises an error otherwise:
     WorkerAsyncJob(refit_model, cpu_heavy=True).enqueue()
 
 Network and node hooks are declared the same way, with
-``async_post_grow_network_cpu_heavy`` on a network class that defines
-:meth:`~psynet.trial.main.TrialNetwork.async_post_grow_network` and
+``async_post_grow_cpu_heavy`` on a network class that defines
+:meth:`~psynet.trial.main.TrialNetwork.async_post_grow` and
 ``async_on_deploy_cpu_heavy`` on a node class that defines
 :meth:`~psynet.trial.main.TrialNode.async_on_deploy`.
 

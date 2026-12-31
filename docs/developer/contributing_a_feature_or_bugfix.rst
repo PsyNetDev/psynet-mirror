@@ -230,14 +230,14 @@ So, having replicated the MCMCP test locally, the next step is to incorporate a 
 
               breakpoint()
 
-Rerunning the pytest command, we see PsyNet spin up a browser window and navigate through the consent form. After this point it freezes because it has hit the breakpoint. At this point we can enter custom code into the Python terminal and see what happens when we execute it. On this basis I replaced the breakpoint with the following lines of code, and added the imports ``from psynet.participant import Participant`` and ``from psynet.trial.mcmcp import MCMCPNetwork`` at the top of the file:
+Rerunning the pytest command, we see PsyNet spin up a browser window and navigate through the consent form. After this point it freezes because it has hit the breakpoint. At this point we can enter custom code into the Python terminal and see what happens when we execute it. On this basis I replaced the breakpoint with the following lines of code, and added the imports ``from psynet.participant import Participant`` and ``from psynet.trial.mcmcp import MCMCPChain`` at the top of the file:
 
 .. code-block:: python
 
   # Testing that network.participant works correctly
   # (we are in a within-participant experiment, so each chain
   # should be associated with a single participant).
-  network = MCMCPNetwork.query.all()[0]
+  network = MCMCPChain.query.all()[0]
   assert isinstance(network.participant, Participant)
   assert network.participant.id == participant_id
 

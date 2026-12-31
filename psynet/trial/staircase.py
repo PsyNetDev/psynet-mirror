@@ -6,7 +6,7 @@ from sqlalchemy import Boolean, Column, Float, Integer, String
 from ..field import PythonObject
 from ..sync import LateAction
 from ..utils import NoArgumentProvided, get_args
-from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 
 # Overview #############################################################################################################
 
@@ -146,7 +146,7 @@ class GeometricStaircaseTrial(ChainTrial):
         return {"parameter": self.node.parameter}
 
 
-class GeometricStaircaseChain(ChainNetwork):
+class GeometricStaircaseChain(Chain):
     start_parameter = Column(PythonObject)
     max_reversals_per_chain = Column(Integer)
     mean_reversal_score = Column(Float)
@@ -195,7 +195,7 @@ class GeometricStaircaseTrialMaker(ChainTrialMaker):
     """
 
     @property
-    def default_network_class(self):
+    def default_chain_class(self):
         return GeometricStaircaseChain
 
     def __init__(
@@ -204,7 +204,7 @@ class GeometricStaircaseTrialMaker(ChainTrialMaker):
         id_,
         trial_class: Type[GeometricStaircaseTrial],
         node_class: Type[GeometricStaircaseNode],
-        network_class: Type["GeometricStaircaseChain"] = None,
+        chain_class: Type["GeometricStaircaseChain"] = None,
         start_nodes: Union[callable, list],
         max_nodes_per_chain: int,
         max_reversals_per_chain: Optional[int] = None,
@@ -239,7 +239,7 @@ class GeometricStaircaseTrialMaker(ChainTrialMaker):
             id_=id_,
             trial_class=trial_class,
             node_class=node_class,
-            network_class=network_class,
+            chain_class=chain_class,
             chain_type="within",
             target_n_participants=target_n_participants,
             n_participants_completion=n_participants_completion,

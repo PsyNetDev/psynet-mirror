@@ -9,8 +9,8 @@ from psynet.experiment import get_experiment
 from psynet.participant import Participant
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.sqlalchemy_profiling import sqlalchemy_profile
-from psynet.trial.chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
-from psynet.trial.graph import GraphChainNetwork, GraphChainNode, GraphChainTrialMaker
+from psynet.trial.chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
+from psynet.trial.graph import GraphChain, GraphChainNode, GraphChainTrialMaker
 from psynet.trial.static import StaticNetwork
 
 N_NETWORKS = 1000
@@ -57,12 +57,12 @@ def make_participant():
     return participant
 
 
-def make_chain_trial_maker(id_, *, network_class=ChainNetwork):
+def make_chain_trial_maker(id_, *, chain_class=Chain):
     return ChainTrialMaker(
         id_=id_,
         node_class=BenchmarkNode,
         trial_class=BenchmarkTrial,
-        network_class=network_class,
+        chain_class=chain_class,
         chain_type="across",
         expected_trials_per_participant=1,
         max_trials_per_participant=1,
@@ -96,9 +96,9 @@ def make_graph_trial_maker(id_):
     )
 
 
-def create_chain_network(trial_maker, experiment, *, network_class=ChainNetwork):
+def create_chain_network(trial_maker, experiment, *, chain_class=Chain):
     start_node = trial_maker.node_class(definition={"x": 0})
-    network = network_class(
+    network = chain_class(
         trial_maker_id=trial_maker.id,
         start_node=start_node,
         experiment=experiment,
@@ -126,17 +126,17 @@ def add_trial(node, participant, *, finalized):
     return trial
 
 
-def create_chain_scenario(trial_maker, participant, *, finalized, network_class):
+def create_chain_scenario(trial_maker, participant, *, finalized, chain_class):
     exp = get_experiment()
     for _ in range(N_NETWORKS):
-        network = create_chain_network(trial_maker, exp, network_class=network_class)
+        network = create_chain_network(trial_maker, exp, chain_class=chain_class)
         add_trial(network.head, participant, finalized=finalized)
     db.session.commit()
 
 
 def create_graph_scenario(trial_maker, participant):
     trial_maker.create_networks_across(get_experiment())
-    for network in GraphChainNetwork.query.filter_by(trial_maker_id=trial_maker.id):
+    for network in GraphChain.query.filter_by(trial_maker_id=trial_maker.id):
         add_trial(network.head, participant, finalized=True)
     db.session.commit()
 
@@ -168,7 +168,7 @@ def test_growth_readiness_query_performance(db_session):
             "name": "ordinary_ready",
             "trial_maker": make_chain_trial_maker("ordinary_ready"),
             "setup": lambda tm: create_chain_scenario(
-                tm, participant, finalized=True, network_class=ChainNetwork
+                tm, participant, finalized=True, chain_class=Chain
             ),
             "expected_ready": N_NETWORKS,
             "n_edges": 0,
@@ -177,7 +177,7 @@ def test_growth_readiness_query_performance(db_session):
             "name": "ordinary_pending",
             "trial_maker": make_chain_trial_maker("ordinary_pending"),
             "setup": lambda tm: create_chain_scenario(
-                tm, participant, finalized=False, network_class=ChainNetwork
+                tm, participant, finalized=False, chain_class=Chain
             ),
             "expected_ready": 0,
             "n_edges": 0,
@@ -185,10 +185,10 @@ def test_growth_readiness_query_performance(db_session):
         {
             "name": "static_excluded",
             "trial_maker": make_chain_trial_maker(
-                "static_excluded", network_class=StaticNetwork
+                "static_excluded", chain_class=StaticNetwork
             ),
             "setup": lambda tm: create_chain_scenario(
-                tm, participant, finalized=True, network_class=StaticNetwork
+                tm, participant, finalized=True, chain_class=StaticNetwork
             ),
             "expected_ready": 0,
             "n_edges": 0,

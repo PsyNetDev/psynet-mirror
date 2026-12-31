@@ -174,7 +174,7 @@ class Exp(psynet.experiment.Experiment):
         The relationship works by retrieving all participants with trials in that network.
         We check this relationship by cross-referencing it against the participant.all_trials relationship.
         """
-        participant_networks = set([trial.network for trial in participant.all_trials])
+        participant_networks = set([trial.chain for trial in participant.all_trials])
         all_networks = StaticNetwork.query.all()
 
         assert len(participant_networks) > 0

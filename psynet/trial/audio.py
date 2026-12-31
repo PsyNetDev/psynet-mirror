@@ -1,7 +1,7 @@
 from ..media import recode_wav
 from ..utils import get_logger
 from .record import (
-    MediaImitationChainNetwork,
+    MediaImitationChain,
     MediaImitationChainNode,
     MediaImitationChainTrial,
     MediaImitationChainTrialMaker,
@@ -24,7 +24,7 @@ class AudioRecordTrial(RecordTrial):
         recode_wav(path)
 
 
-class AudioImitationChainNetwork(MediaImitationChainNetwork):
+class AudioImitationChain(MediaImitationChain):
     """
     A Network class for audio imitation chains.
     """
@@ -60,5 +60,5 @@ class AudioImitationChainTrialMaker(MediaImitationChainTrialMaker):
     """
 
     @property
-    def default_network_class(self):
-        return AudioImitationChainNetwork
+    def default_chain_class(self):
+        return AudioImitationChain

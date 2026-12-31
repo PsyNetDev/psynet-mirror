@@ -12,7 +12,7 @@ from psynet.pytest_psynet import (
     next_page,
     path_to_demo_experiment,
 )
-from psynet.trial.gibbs import GibbsNetwork, GibbsNode
+from psynet.trial.gibbs import GibbsChain, GibbsNode
 
 logger = logging.getLogger(__file__)
 PYTEST_BOT_CLASS = bot_class()
@@ -35,7 +35,7 @@ class TestExp:
                 )
                 next_page(driver, "next-button")
 
-            dimension_order = GibbsNetwork.query.one().dimension_order
+            dimension_order = GibbsChain.query.one().dimension_order
             nodes = GibbsNode.query.order_by(GibbsNode.id).all()
             assert len(set([node.initial_index for node in nodes])) == 1, (
                 "All nodes should have same initial index."

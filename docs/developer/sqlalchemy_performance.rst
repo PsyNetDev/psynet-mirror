@@ -128,7 +128,7 @@ bulk aggregate values to selection hooks.
 Injecting the loaded network into ``Node.network``
 --------------------------------------------------
 
-Loading ``ChainNetwork.head`` does not populate ``head.network`` automatically:
+Loading ``Chain.head`` does not populate ``head.network`` automatically:
 the former uses ``network.head_id -> node.id``, while the latter uses
 ``node.network_id -> network.id``. They are not ``back_populates`` counterparts.
 

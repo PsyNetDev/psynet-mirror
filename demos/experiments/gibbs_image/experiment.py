@@ -4,7 +4,7 @@ import psynet.experiment
 import psynet.media
 from psynet.timeline import Timeline
 from psynet.trial.media_gibbs import (
-    ImageGibbsNetwork,
+    ImageGibbsChain,
     ImageGibbsNode,
     ImageGibbsTrial,
     ImageGibbsTrialMaker,
@@ -65,14 +65,14 @@ class CustomNode(ImageGibbsNode):
         custom_synth.synth_stimulus(vector, output_path, {})
 
 
-class CustomGibbsNetwork(ImageGibbsNetwork):
+class CustomGibbsChain(ImageGibbsChain):
     modality = "image"
 
 
 class CustomGibbsTrialMaker(ImageGibbsTrialMaker):
     @property
-    def default_network_class(self):
-        return CustomGibbsNetwork
+    def default_chain_class(self):
+        return CustomGibbsChain
 
 
 trial_maker = CustomGibbsTrialMaker(
@@ -92,7 +92,7 @@ trial_maker = CustomGibbsTrialMaker(
     propagate_failure=False,
     recruit_mode="n_trials",
     target_n_participants=None,
-    wait_for_networks=True,
+    wait_for_chains=True,
 )
 
 

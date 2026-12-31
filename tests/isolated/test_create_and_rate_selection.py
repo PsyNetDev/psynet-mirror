@@ -22,7 +22,7 @@ class _Parent:
             for chain in chains
             if chain not in self._unavailable and chain.head is not None
         ]
-        if chains and not available and self.wait_for_networks:
+        if chains and not available and self.wait_for_chains:
             return "wait"
         return available
 
@@ -38,7 +38,7 @@ class CreateAndRateSelectionHarness(CreateAndRateTrialMakerMixin, _Parent):
         self,
         candidates,
         phases,
-        wait_for_networks=False,
+        wait_for_chains=False,
         role=None,
         unavailable=(),
     ):
@@ -48,7 +48,7 @@ class CreateAndRateSelectionHarness(CreateAndRateTrialMakerMixin, _Parent):
         self._unavailable = list(unavailable)
         self.creator_class = "creator"
         self.rater_class = "rater"
-        self.wait_for_networks = wait_for_networks
+        self.wait_for_chains = wait_for_chains
         self.phase_batch_calls = 0
         self.busy_notes = []
 
@@ -80,7 +80,7 @@ def test_create_and_rate_pending_creations_are_not_assignable():
     maker = CreateAndRateSelectionHarness(
         candidates=[chain(1)],
         phases={node.id: CreateAndRateTrialMakerMixin.WAITING_FOR_CREATORS},
-        wait_for_networks=True,
+        wait_for_chains=True,
     )
 
     with pytest.raises(CreateAndRateAssignmentPending) as exc_info:
@@ -94,7 +94,7 @@ def test_create_and_rate_pending_assignment_exits_when_wait_is_disabled():
     maker = CreateAndRateSelectionHarness(
         candidates=[chain(1)],
         phases={node.id: CreateAndRateTrialMakerMixin.WAITING_FOR_CREATORS},
-        wait_for_networks=False,
+        wait_for_chains=False,
     )
 
     with pytest.raises(CreateAndRateAssignmentPending) as exc_info:
@@ -109,7 +109,7 @@ def test_create_and_rate_prepare_trial_maps_pending_assignment_to_wait():
 
     class Harness(CreateAndRateTrialMakerMixin, Parent):
         def __init__(self):
-            self.wait_for_networks = True
+            self.wait_for_chains = True
 
     assert Harness().prepare_trial(None, None) == (None, "wait")
 
@@ -119,7 +119,7 @@ def test_participant_role_filters_chains_and_waits_on_phase_flip():
     maker = CreateAndRateSelectionHarness(
         candidates=[pending],
         phases={pending.head.id: CreateAndRateTrialMakerMixin.READY_FOR_RATERS},
-        wait_for_networks=True,
+        wait_for_chains=True,
         role=CreateAndRateTrialMakerMixin.RATER_ROLE,
     )
     assert maker.find_chains(participant=None, experiment=None) == [pending]
@@ -134,7 +134,7 @@ def test_create_and_rate_phase_flip_after_selection_defers_assignment():
     maker = CreateAndRateSelectionHarness(
         candidates=[chain(1)],
         phases={node.id: CreateAndRateTrialMakerMixin.NEEDS_CREATORS},
-        wait_for_networks=True,
+        wait_for_chains=True,
     )
     assert maker.find_chains(participant=None, experiment=None)[0].head.id == 1
     maker._phases[node.id] = CreateAndRateTrialMakerMixin.WAITING_FOR_CREATORS
@@ -154,7 +154,7 @@ def test_rater_role_assigns_ready_chains_and_skips_waiting():
             ready.head.id: CreateAndRateTrialMakerMixin.READY_FOR_RATERS,
             needs.head.id: CreateAndRateTrialMakerMixin.NEEDS_CREATORS,
         },
-        wait_for_networks=True,
+        wait_for_chains=True,
         role=CreateAndRateTrialMakerMixin.RATER_ROLE,
     )
     assert maker.find_chains(None, None) == [ready]
@@ -165,7 +165,7 @@ def test_rater_role_waits_when_only_pending_chains_remain():
     maker = CreateAndRateSelectionHarness(
         candidates=[pending],
         phases={pending.head.id: CreateAndRateTrialMakerMixin.WAITING_FOR_CREATORS},
-        wait_for_networks=True,
+        wait_for_chains=True,
         role=CreateAndRateTrialMakerMixin.RATER_ROLE,
     )
     assert maker.find_chains(participant=None, experiment=None) == "wait"
@@ -176,7 +176,7 @@ def test_rater_role_finishes_block_when_only_creator_heads_remain():
     maker = CreateAndRateSelectionHarness(
         candidates=[needs],
         phases={needs.head.id: CreateAndRateTrialMakerMixin.NEEDS_CREATORS},
-        wait_for_networks=True,
+        wait_for_chains=True,
         role=CreateAndRateTrialMakerMixin.RATER_ROLE,
     )
     assert maker.find_chains(None, None) == []
@@ -188,7 +188,7 @@ def test_headless_chain_is_an_error_even_when_other_chains_are_assignable():
     maker = CreateAndRateSelectionHarness(
         candidates=[headless, ready],
         phases={ready.head.id: CreateAndRateTrialMakerMixin.READY_FOR_RATERS},
-        wait_for_networks=True,
+        wait_for_chains=True,
         role=CreateAndRateTrialMakerMixin.RATER_ROLE,
     )
 
@@ -202,7 +202,7 @@ def test_phase_driven_headless_chain_is_an_error():
     maker = CreateAndRateSelectionHarness(
         candidates=[headless, needs],
         phases={needs.head.id: CreateAndRateTrialMakerMixin.NEEDS_CREATORS},
-        wait_for_networks=True,
+        wait_for_chains=True,
     )
 
     with pytest.raises(RuntimeError, match="have no head: \\[99\\]"):
@@ -214,7 +214,7 @@ def test_phase_driven_all_headless_chains_raise_instead_of_waiting():
     maker = CreateAndRateSelectionHarness(
         candidates=[headless],
         phases={},
-        wait_for_networks=True,
+        wait_for_chains=True,
     )
 
     with pytest.raises(RuntimeError, match="have no head: \\[99\\]"):
@@ -230,7 +230,7 @@ def test_creator_role_ignores_chains_waiting_to_become_ratable():
             pending.head.id: CreateAndRateTrialMakerMixin.WAITING_FOR_CREATORS,
             needs.head.id: CreateAndRateTrialMakerMixin.NEEDS_CREATORS,
         },
-        wait_for_networks=True,
+        wait_for_chains=True,
         role=CreateAndRateTrialMakerMixin.CREATOR_ROLE,
     )
 
@@ -243,7 +243,7 @@ def test_fixed_role_filter_runs_before_availability_checks():
     maker = CreateAndRateSelectionHarness(
         candidates=[rater_chain],
         phases={rater_chain.head.id: CreateAndRateTrialMakerMixin.READY_FOR_RATERS},
-        wait_for_networks=True,
+        wait_for_chains=True,
         role=CreateAndRateTrialMakerMixin.CREATOR_ROLE,
         unavailable=[rater_chain],
     )
@@ -269,7 +269,7 @@ def test_role_phase_mismatch_defers_instead_of_switching_trial_class(role, phase
     maker = CreateAndRateSelectionHarness(
         candidates=[chain(1)],
         phases={node.id: phase},
-        wait_for_networks=True,
+        wait_for_chains=True,
         role=role,
     )
 
@@ -306,7 +306,7 @@ def test_role_phase_mismatch_exits_when_wait_is_disabled():
     maker = CreateAndRateSelectionHarness(
         candidates=[chain(1)],
         phases={1: CreateAndRateTrialMakerMixin.READY_FOR_RATERS},
-        wait_for_networks=False,
+        wait_for_chains=False,
         role=CreateAndRateTrialMakerMixin.CREATOR_ROLE,
     )
 
@@ -320,7 +320,7 @@ def test_create_and_rate_waits_when_only_pending_chains_remain():
     maker = CreateAndRateSelectionHarness(
         candidates=[pending],
         phases={pending.head.id: CreateAndRateTrialMakerMixin.WAITING_FOR_CREATORS},
-        wait_for_networks=True,
+        wait_for_chains=True,
     )
 
     assert maker.find_chains(participant=None, experiment=None) == "wait"
@@ -331,7 +331,7 @@ def test_create_and_rate_finishes_block_when_only_pending_chains_remain_without_
     maker = CreateAndRateSelectionHarness(
         candidates=[pending],
         phases={pending.head.id: CreateAndRateTrialMakerMixin.WAITING_FOR_CREATORS},
-        wait_for_networks=False,
+        wait_for_chains=False,
     )
 
     assert maker.find_chains(participant="p", experiment=None) == []
@@ -347,7 +347,7 @@ def test_create_and_rate_returns_assignable_chains():
             pending.head.id: CreateAndRateTrialMakerMixin.WAITING_FOR_CREATORS,
             ready.head.id: CreateAndRateTrialMakerMixin.NEEDS_CREATORS,
         },
-        wait_for_networks=True,
+        wait_for_chains=True,
     )
 
     assert maker.find_chains(participant=None, experiment=None) == [ready]
