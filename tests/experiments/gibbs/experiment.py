@@ -83,13 +83,13 @@ class ColorSliderPage(ModularPage):
         }
 
 
-class CustomNetwork(GibbsChain):
+class CustomChain(GibbsChain):
     run_async_post_grow = True
     async_post_grow_cpu_heavy = False
 
     def async_post_grow(self):
         # This is a silly example of how we might define a function that runs every time
-        # the network grows.
+        # the chain grows.
         try:
             self.var.growth_counter += 1
         except KeyError:
@@ -183,7 +183,7 @@ start_nodes = [
 trial_maker = CustomTrialMaker(
     id_="gibbs_demo",
     start_nodes=start_nodes,
-    chain_class=CustomNetwork,
+    chain_class=CustomChain,
     trial_class=CustomTrial,
     node_class=CustomNode,
     chain_type="across",  # can be "within" or "across"

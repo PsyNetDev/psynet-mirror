@@ -16,7 +16,7 @@ class MCMCPChain(Chain):
 
 class MCMCPTrial(ChainTrial):
     """
-    A Network class for MCMCP.
+    A Chain class for MCMCP.
 
     Attributes
     ----------

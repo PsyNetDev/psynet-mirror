@@ -33,12 +33,12 @@ class TestExp:
             )
             next_page(driver, "consent")
 
-            # Testing that network.participant works correctly
+            # Testing that chain.participant works correctly
             # (we are in a within-participant experiment, so each chain
             # should be associated with a single participant).
-            network = MCMCPChain.query.all()[0]
-            assert isinstance(network.participant, Participant)
-            assert network.participant.id == participant_id
+            chain = MCMCPChain.query.all()[0]
+            assert isinstance(chain.participant, Participant)
+            assert chain.participant.id == participant_id
 
             # Iterating through the trials
             for i in range(9):

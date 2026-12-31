@@ -344,14 +344,14 @@ class GibbsNode(ChainNode):
 
         vector = seed["vector"]
         initial_index = seed["initial_index"]
-        if self.network is None:
+        if self.chain is None:
             return {
                 "vector": vector,
                 "initial_index": initial_index,
                 "active_index": initial_index,
             }
         else:
-            dimension_order = self.network.dimension_order
+            dimension_order = self.chain.dimension_order
             dimension_index = dimension_order.index(initial_index)
             dimension_index = (dimension_index + self.degree) % len(vector)
             active_index = dimension_order[dimension_index]

@@ -181,15 +181,15 @@ class DenseTrialMaker(StaticTrialMaker):
         which in turn depends on :attr:`~psynet.trial.main.TrialMaker.check_timeout_interval_sec`.
         Users are invited to override this.
 
-    network_query : sqlalchemy.orm.Query
-        An SQLAlchemy query for retrieving all networks owned by the current trial maker.
-        Can be used for operations such as the following: ``self.network_query.count()``.
+    chain_query : sqlalchemy.orm.Query
+        An SQLAlchemy query for retrieving all chains owned by the current trial maker.
+        Can be used for operations such as the following: ``self.chain_query.count()``.
 
-    n_networks : int
-        Returns the number of networks owned by the trial maker.
+    n_chains : int
+        Returns the number of chains owned by the trial maker.
 
-    networks : list
-        Returns the networks owned by the trial maker.
+    chains : list
+        Returns the chains owned by the trial maker.
 
     performance_threshold : float
         Threshold for the built-in performance check chosen by ``performance_check_type``,

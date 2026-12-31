@@ -178,18 +178,18 @@ class GraphChainTrial(ChainTrial):
 
     def on_finalized(self):
         super().on_finalized()
-        # Graph chains have cross-network dependencies, so a finalized trial can
+        # Graph chains have cross-chain dependencies, so a finalized trial can
         # make outgoing graph vertices growable. Keep this request-path fast by
         # checking only targets that depend on this finalized node's vertex and
         # degree; the scheduled poller remains the correctness backstop.
         if not self.trial_maker:
             return
         db.session.flush()
-        network_ids = self.trial_maker.get_candidate_network_ids_after_finalized_node(
+        chain_ids = self.trial_maker.get_candidate_chain_ids_after_finalized_node(
             self.node
         )
-        for network in self.trial_maker.get_networks_ready_to_grow(network_ids):
-            self.trial_maker.call_grow_network(network, check_readiness=False)
+        for chain in self.trial_maker.get_chains_ready_to_grow(chain_ids):
+            self.trial_maker.call_grow_chain(chain, check_readiness=False)
 
 
 class GraphChainNode(ChainNode):
@@ -208,7 +208,7 @@ class GraphChainNode(ChainNode):
         self,
         seed,
         degree: int,
-        network,
+        chain,
         experiment,
         propagate_failure: bool,
         vertex_id: int,
@@ -222,7 +222,7 @@ class GraphChainNode(ChainNode):
         super().__init__(
             seed=seed,
             degree=degree,
-            network=network,
+            chain=chain,
             experiment=experiment,
             propagate_failure=propagate_failure,
             participant=participant,
@@ -304,28 +304,28 @@ class GraphChainNode(ChainNode):
 
     @property
     def incoming_vertex_ids(self):
-        if self.network is None:
+        if self.chain is None:
             raise AttributeError(
                 "GraphChainNode.incoming_vertex_ids is now derived from "
                 "GraphChainEdge rows and is only available once the node has "
-                "been assigned to a network."
+                "been assigned to a chain."
             )
-        return self.network.incoming_vertex_ids
+        return self.chain.incoming_vertex_ids
 
     @property
     def outgoing_vertex_ids(self):
-        if self.network is None:
+        if self.chain is None:
             raise AttributeError(
                 "GraphChainNode.outgoing_vertex_ids is now derived from "
                 "GraphChainEdge rows and is only available once the node has "
-                "been assigned to a network."
+                "been assigned to a chain."
             )
-        return self.network.outgoing_vertex_ids
+        return self.chain.outgoing_vertex_ids
 
     def get_incoming_nodes(self):
         return (
             db.session.query(GraphChainNode)
-            .join(GraphChain, GraphChainNode.network_id == GraphChain.id)
+            .join(GraphChain, GraphChainNode.chain_id == GraphChain.id)
             .join(
                 GraphChainEdge,
                 and_(
@@ -334,8 +334,8 @@ class GraphChainNode(ChainNode):
                 ),
             )
             .filter(
-                GraphChainEdge.trial_maker_id == self.network.trial_maker_id,
-                GraphChainEdge.target_vertex_id == self.network.vertex_id,
+                GraphChainEdge.trial_maker_id == self.chain.trial_maker_id,
+                GraphChainEdge.target_vertex_id == self.chain.vertex_id,
                 GraphChainNode.degree == self.degree,
                 GraphChainNode.failed.is_(False),
             )
@@ -345,7 +345,7 @@ class GraphChainNode(ChainNode):
 
 Index(
     "ix_graph_chain_node_chain_degree",
-    GraphChainNode.network_id,
+    GraphChainNode.chain_id,
     GraphChainNode.degree,
 )
 
@@ -467,7 +467,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             )
         super().pre_deploy_routine(experiment)
 
-    def create_networks_across(self, experiment):
+    def create_chains_across(self, experiment):
         network_structure = self.network_structure
         vertices = network_structure["vertices"]
         blocks = network_structure.get("blocks", dict())
@@ -486,7 +486,7 @@ class GraphChainTrialMaker(ChainTrialMaker):
             start_node = self.node_class(
                 seed=source_seed,
                 degree=0,
-                network=None,
+                chain=None,
                 experiment=experiment,
                 propagate_failure=self.propagate_failure,
                 vertex_id=vertex_id,
@@ -494,16 +494,16 @@ class GraphChainTrialMaker(ChainTrialMaker):
                 block=blocks.get(vertex_id, None),
                 participant_group=groups.get(vertex_id, None),
             )
-            self.create_graph_network(experiment, start_node)
+            self.create_graph_chain(experiment, start_node)
 
-    def create_graph_network(
+    def create_graph_chain(
         self,
         experiment,
         start_node,
         participant=None,
         id_within_participant=None,
     ):
-        network = self.chain_class(
+        chain = self.chain_class(
             trial_maker_id=self.id,
             start_node=start_node,
             experiment=experiment,
@@ -513,9 +513,9 @@ class GraphChainTrialMaker(ChainTrialMaker):
             participant=participant,
             id_within_participant=id_within_participant,
         )
-        db.session.add(network)
+        db.session.add(chain)
         db.session.flush()
-        return network
+        return chain
 
     def create_graph_topology(self, network_structure, blocks, groups):
         if GraphChainVertex.query.filter_by(trial_maker_id=self.id).count() > 0:
@@ -550,16 +550,16 @@ class GraphChainTrialMaker(ChainTrialMaker):
         outgoing_vertex_ids = [e["target"] for e in edges if e["origin"] == source]
         return outgoing_vertex_ids
 
-    def get_candidate_network_ids_after_finalized_node(self, finalized_node):
+    def get_candidate_chain_ids_after_finalized_node(self, finalized_node):
         """
-        Return graph networks that can be newly unlocked by a finalized node.
+        Return graph chains that can be newly unlocked by a finalized node.
 
         A graph node at vertex ``u`` and degree ``d`` can only affect target
-        networks ``v`` with an edge ``u -> v`` whose current head is also at
+        chains ``v`` with an edge ``u -> v`` whose current head is also at
         degree ``d``. The full readiness predicate is applied by the caller.
         """
-        network = finalized_node.network
-        if network is None:
+        chain = finalized_node.chain
+        if chain is None:
             return []
 
         rows = db.session.execute(
@@ -575,32 +575,32 @@ class GraphChainTrialMaker(ChainTrialMaker):
             .join(self.node_class, self.chain_class.head_id == self.node_class.id)
             .where(
                 GraphChainEdge.trial_maker_id == self.id,
-                GraphChainEdge.origin_vertex_id == network.vertex_id,
+                GraphChainEdge.origin_vertex_id == chain.vertex_id,
                 self.node_class.degree == finalized_node.degree,
             )
         ).all()
         return [row[0] for row in rows]
 
-    def grow_network(self, network, experiment, check_readiness=True):
+    def grow_chain(self, chain, experiment, check_readiness=True):
         # We set participant = None because of Dallinger's constraint of not allowing participants
         # to create nodes after they have finished working.
         participant = None
-        head = network.head
-        if not check_readiness or self.network_is_ready_to_grow(network):
+        head = chain.head
+        if not check_readiness or self.chain_is_ready_to_grow(chain):
             seed_bundle = self.create_seed_bundle(head, experiment, participant)
             node = self.node_class(
                 seed_bundle,
                 head.degree + 1,
-                network,
+                chain,
                 experiment,
                 self.propagate_failure,
-                network.vertex_id,
+                chain.vertex_id,
                 participant=participant,
-                block=network.block,
-                participant_group=network.participant_group,
+                block=chain.block,
+                participant_group=chain.participant_group,
             )
             db.session.add(node)
-            network.add_node(node)
+            chain.add_node(node)
             node.check_on_deploy()
             return True
         return False
@@ -610,13 +610,13 @@ class GraphChainTrialMaker(ChainTrialMaker):
         incoming_nodes = head.get_incoming_nodes()
         bundle = [
             {
-                "vertex_id": head.network.vertex_id,
+                "vertex_id": head.chain.vertex_id,
                 "content": head_seed,
                 "is_center": True,
             }
         ] + [
             {
-                "vertex_id": p.network.vertex_id,
+                "vertex_id": p.chain.vertex_id,
                 "content": p.create_seed(
                     experiment, participant
                 ),  # might require some thought if participant becomes relevant
@@ -626,54 +626,54 @@ class GraphChainTrialMaker(ChainTrialMaker):
         ]
         return bundle
 
-    def network_ready_to_grow_condition(self, network_cls=None, node_cls=None):
-        if network_cls is None:
-            network_cls = self.chain_class
+    def chain_ready_to_grow_condition(self, chain_cls=None, node_cls=None):
+        if chain_cls is None:
+            chain_cls = self.chain_class
         if node_cls is None:
             node_cls = self.node_class
 
-        incoming_network = aliased(self.chain_class)
+        incoming_chain = aliased(self.chain_class)
         incoming_head = aliased(self.node_class)
 
         missing_ready_incoming = (
             select(GraphChainEdge.id)
             .outerjoin(
-                incoming_network,
+                incoming_chain,
                 and_(
-                    incoming_network.trial_maker_id == GraphChainEdge.trial_maker_id,
-                    incoming_network.vertex_id == GraphChainEdge.origin_vertex_id,
-                    incoming_network.failed.is_(False),
+                    incoming_chain.trial_maker_id == GraphChainEdge.trial_maker_id,
+                    incoming_chain.vertex_id == GraphChainEdge.origin_vertex_id,
+                    incoming_chain.failed.is_(False),
                 ),
             )
             .outerjoin(
                 incoming_head,
                 and_(
-                    incoming_head.network_id == incoming_network.id,
+                    incoming_head.chain_id == incoming_chain.id,
                     incoming_head.degree == node_cls.degree,
                     incoming_head.failed.is_(False),
                     self.local_head_ready_condition(incoming_head),
                 ),
             )
             .where(
-                GraphChainEdge.trial_maker_id == network_cls.trial_maker_id,
-                GraphChainEdge.target_vertex_id == network_cls.vertex_id,
+                GraphChainEdge.trial_maker_id == chain_cls.trial_maker_id,
+                GraphChainEdge.target_vertex_id == chain_cls.vertex_id,
                 incoming_head.id.is_(None),
             )
-            .correlate(network_cls, node_cls)
+            .correlate(chain_cls, node_cls)
             .exists()
         )
 
         return and_(
-            super().network_ready_to_grow_condition(network_cls, node_cls),
+            super().chain_ready_to_grow_condition(chain_cls, node_cls),
             ~missing_ready_incoming,
         )
 
-    def network_is_ready_to_grow(self, network):
-        if not super().network_is_ready_to_grow(network):
+    def chain_is_ready_to_grow(self, chain):
+        if not super().chain_is_ready_to_grow(chain):
             return False
 
-        incoming_nodes = network.head.get_incoming_nodes()
-        return len(incoming_nodes) == len(network.incoming_vertex_ids) and all(
+        incoming_nodes = chain.head.get_incoming_nodes()
+        return len(incoming_nodes) == len(chain.incoming_vertex_ids) and all(
             node.reached_target_n_trials and len(node.pending_trials) == 0
             for node in incoming_nodes
         )

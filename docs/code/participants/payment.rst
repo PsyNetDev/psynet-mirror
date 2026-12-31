@@ -46,7 +46,7 @@ cent per point:
    :pyobject: AnimalTrial.compute_performance_reward
 
 The trial maker's
-:meth:`compute_performance_reward <psynet.trial.main.NetworkTrialMaker.compute_performance_reward>`
+:meth:`compute_performance_reward <psynet.trial.main.BaseChainTrialMaker.compute_performance_reward>`
 runs once at the end of the trial maker, after the final performance check.
 It receives the check's ``score`` and ``passed`` values, and runs only if the
 trial maker has ``check_performance_at_end=True``:

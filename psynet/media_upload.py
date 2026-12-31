@@ -260,7 +260,7 @@ def _reserve_recording(
     asset.storage = storage
     asset.ensure_keys_and_paths()
     parent.assets[local_key] = asset
-    for kind in ("network", "node", "trial", "participant"):
+    for kind in ("chain", "node", "trial", "participant"):
         setattr(asset, f"{kind}_id", ancestors[kind])
     token = secrets.token_urlsafe(32)
     asset.upload_token_hash = hashlib.sha256(token.encode()).hexdigest()

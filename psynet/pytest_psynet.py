@@ -53,7 +53,7 @@ from .test_helpers.mock_s3 import (
 )
 from .testing.chrome_driver import create_psynet_chrome_driver
 from .testing.locks import experiment_directory_lock
-from .trial.main import TrialNetwork
+from .trial.main import BaseChain
 from .trial.static import StaticNode, StaticTrial, StaticTrialMaker
 from .utils import (
     clear_all_caches,
@@ -829,8 +829,8 @@ def node(launched_experiment):
 
 
 @pytest.fixture(scope="class")
-def network(launched_experiment):
-    return TrialNetwork.query.all()[0]
+def chain(launched_experiment):
+    return BaseChain.query.all()[0]
 
 
 @pytest.fixture(scope="class")

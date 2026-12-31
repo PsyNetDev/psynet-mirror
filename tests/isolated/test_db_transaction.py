@@ -191,7 +191,7 @@ def test_forbid_commits_rejects_commits_but_allows_savepoints(db_session):
     DummyTransactionModel.__table__.create(bind=db_session.get_bind(), checkfirst=True)
 
     with transaction(commit=False):
-        with forbid_commits("grow_network"):
+        with forbid_commits("grow_chain"):
             with db.session.begin_nested():
                 db.session.add(DummyTransactionModel(id="savepoint"))
             with pytest.raises(RuntimeError) as error:

@@ -463,7 +463,7 @@ class Exp(psynet.experiment.Experiment):
     )
 
     test_n_bots = 9
-    test_time_factor = 0.1  # allow grow_network to keep up with the bots
+    test_time_factor = 0.1  # allow grow_chain to keep up with the bots
 
     def test_check_bot(self, bot: Bot, **kwargs):
         assert len(bot.alive_trials) == 3

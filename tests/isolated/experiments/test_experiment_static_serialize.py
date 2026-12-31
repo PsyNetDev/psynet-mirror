@@ -36,19 +36,19 @@ class Test:
     def test_psynet_method_2(self):
         from dallinger.models import Network
 
-        network = Network()
-        db.session.add(network)
+        chain = Network()
+        db.session.add(chain)
         db.session.commit()
 
-        net_serialized = serialize(network)
+        net_serialized = serialize(chain)
         assert re.match(
             '{"py/object": "dallinger.models.Network", "identifiers": {"id": [0-9]+}}',
             net_serialized,
         )
-        network_2 = unserialize(net_serialized)
-        assert network_2.id == network.id
+        chain_2 = unserialize(net_serialized)
+        assert chain_2.id == chain.id
 
-    def test_config(self, trial, node, network, participant):
+    def test_config(self, trial, node, chain, participant):
         # Checking that loading Dallinger config doesn't mess up the mappers in the way it used to
         self.check_mappers()
 
@@ -63,7 +63,7 @@ class Test:
 
         self.check_mappers()
 
-    def test_serialize_sql(self, trial, node, network, participant):
+    def test_serialize_sql(self, trial, node, chain, participant):
         trial_id = trial.id
         trial_serialized = serialize(trial)
         assert (

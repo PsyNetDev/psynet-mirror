@@ -181,7 +181,7 @@ from .timeline import (
 from .translation.check import check_translations
 from .translation.translate import create_pot
 from .translation.utils import compile_mo, load_po
-from .trial.main import Trial, TrialMaker, TrialNetwork
+from .trial.main import BaseChain, Trial, TrialMaker
 from .trial.record import (  # noqa -- this is to make sure the SQLAlchemy class is registered
     Recording,
 )
@@ -639,11 +639,11 @@ def _reset_clock_poller_state():
     _clock_feature_enabled.clear()
 
 
-def _should_poll_grow_networks(exp):
-    """Return True if *exp* needs periodic network growth polling."""
+def _should_poll_grow_chains(exp):
+    """Return True if *exp* needs periodic chain growth polling."""
     return (
         not isinstance(exp, Experiment)
-        or type(exp).grow_networks is not Experiment.grow_networks
+        or type(exp).grow_chains is not Experiment.grow_chains
         or exp.timeline.has_growable_trial_makers
     )
 
@@ -1510,7 +1510,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             if key in route_names:
                 tabs[route_names.index(key)].title = title
 
-        _rename("monitoring", "Networks")
+        _rename("monitoring", "Chains")
         return tabs
 
     @classmethod
@@ -2765,57 +2765,57 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @scheduled_task("interval", seconds=2, max_instances=1)
     @log_time_taken
     @staticmethod
-    def _grow_networks():
+    def _grow_chains():
         if not is_experiment_launched():
             return
         exp = get_experiment()
-        if not _should_poll_grow_networks(exp):
+        if not _should_poll_grow_chains(exp):
             return
-        if not _should_run_clock_poller("grow_networks"):
+        if not _should_run_clock_poller("grow_chains"):
             return
         with transaction():
-            exp.grow_networks()
+            exp.grow_chains()
 
     @staticmethod
-    def _fail_grown_network(network):
-        """Mark a network's head (or degree-0 trials) failed after a grow error."""
-        if network.head is not None and network.head.degree > 0:
-            network.head.fail()
-        elif network.head is not None and network.head.degree == 0:
-            for trial in network.head.all_trials:
+    def _fail_grown_chain(chain):
+        """Mark a chain's head (or degree-0 trials) failed after a grow error."""
+        if chain.head is not None and chain.head.degree > 0:
+            chain.head.fail()
+        elif chain.head is not None and chain.head.degree == 0:
+            for trial in chain.head.all_trials:
                 trial.fail()
 
     @staticmethod
-    def grow_networks():
+    def grow_chains():
         from psynet.timeline import _is_growable_trial_maker
 
         # The poller is the authoritative growth backstop for both across- and
-        # within-chain networks. Within-chain trial finalization still attempts
+        # within-chains. Within-chain trial finalization still attempts
         # immediate growth to reduce participant latency, but correctness does
         # not depend on that callback running. The readiness helpers use
-        # ``skip_locked=True`` so maintenance can grow other networks rather
+        # ``skip_locked=True`` so maintenance can grow other chains rather
         # than waiting behind rows locked by participant requests or manual
         # grow calls.
-        networks = []
+        chains = []
         exp = get_experiment()
         for trial_maker in exp.timeline.trial_makers.values():
             if _is_growable_trial_maker(trial_maker):
-                networks.extend(trial_maker.get_networks_ready_to_grow())
+                chains.extend(trial_maker.get_chains_ready_to_grow())
 
-        if len(networks) > 0:
-            logger.info("Growing %i networks...", len(networks))
-            for network in networks:
+        if len(chains) > 0:
+            logger.info("Growing %i chains...", len(chains))
+            for chain in chains:
                 exp._run_batch_item(
                     partial(
-                        network.trial_maker.call_grow_network,
-                        network,
+                        chain.trial_maker.call_grow_chain,
+                        chain,
                         check_readiness=False,
                     ),
-                    fail=partial(Experiment._fail_grown_network, network),
-                    network=network,
+                    fail=partial(Experiment._fail_grown_chain, chain),
+                    chain=chain,
                 )
 
-            logger.info("Finished growing networks.")
+            logger.info("Finished growing chains.")
 
     @scheduled_task("interval", seconds=2, max_instances=1)
     @staticmethod
@@ -2993,8 +2993,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     def setup_experiment_config(self):
         if self.experiment_config is None:
             logger.info("Setting up ExperimentConfig.")
-            network = ExperimentConfig()
-            db.session.add(network)
+            chain = ExperimentConfig()
+            db.session.add(chain)
             db.session.commit()
 
     @classproperty
@@ -3220,16 +3220,16 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         )
 
     def setup_experiment_variables(self):
-        # Note: the experiment network must be setup first before we can set these variables.
+        # Note: the experiment chain must be setup first before we can set these variables.
         for key, value in self.variables_initial_values.items():
             self.var.set(key, value)
 
         db.session.commit()
 
-    # def prepare_generic_trial_network(self):
-    #     network = GenericTrialNetwork(experiment=self)
-    #     source = GenericTrialNode(network=network)
-    #     db.session.add(network)
+    # def prepare_generic_trial_chain(self):
+    #     chain = CuedTrialContainer(experiment=self)
+    #     source = GenericTrialNode(chain=chain)
+    #     db.session.add(chain)
     #     db.session.add(source)
     #     db.session.commit()
 
@@ -3415,7 +3415,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             Skip asset deposits and the database snapshot.
         update : bool
             Prepare only the image for an in-place SSH update. The running app
-            keeps its database and assets, so networks, pre-deploy routines,
+            keeps its database and assets, so chains, pre-deploy routines,
             asset deposits and the snapshot are skipped.
         """
         from .asset import _preparing_for_deployment
@@ -3510,7 +3510,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         cls.check_max_concurrent_participants_support(config)
 
         if not config.get("clock_on"):
-            # We force the clock to be on because it's necessary for the check_networks functionality.
+            # We force the clock to be on because it's necessary for the check_chains functionality.
             raise RuntimeError(
                 "PsyNet requires the clock process to be enabled; please set clock_on = true in the "
                 + "'[Server]' section of the config.txt."
@@ -6954,40 +6954,40 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         trial.fail(reason="http_fail_route_called")
         return success_response()
 
-    @experiment_route("/network/<int:network_id>/grow", methods=["POST"])
+    @experiment_route("/chain/<int:chain_id>/grow", methods=["POST"])
     @classmethod
     @login_required
     @with_transaction
-    def grow_network(cls, network_id):
+    def grow_chain(cls, chain_id):
         exp = get_experiment()
 
-        network = (
-            TrialNetwork.query.with_for_update(of=[TrialNetwork])
+        chain = (
+            BaseChain.query.with_for_update(of=[BaseChain])
             .populate_existing()
-            .get(network_id)
+            .get(chain_id)
         )
-        trial_maker = exp.timeline.get_trial_maker(network.trial_maker_id)
-        trial_maker.call_grow_network(network)
+        trial_maker = exp.timeline.get_trial_maker(chain.trial_maker_id)
+        trial_maker.call_grow_chain(chain)
         return success_response()
 
     @experiment_route(
-        "/network/<int:network_id>/call_async_post_grow_network",
+        "/chain/<int:chain_id>/call_async_post_grow",
         methods=["POST"],
     )
     @staticmethod
     @login_required
     @with_transaction
-    def call_async_post_grow_network(network_id):
-        from .trial.main import NetworkTrialMaker
+    def call_async_post_grow(chain_id):
+        from .trial.main import BaseChainTrialMaker
 
-        network = (
-            TrialNetwork.query.with_for_update(of=TrialNetwork)
+        chain = (
+            BaseChain.query.with_for_update(of=BaseChain)
             .populate_existing()
-            .get(network_id)
+            .get(chain_id)
         )
-        trial_maker = get_trial_maker(network.trial_maker_id)
-        assert isinstance(trial_maker, NetworkTrialMaker)
-        trial_maker.queue_async_post_grow_network(network)
+        trial_maker = get_trial_maker(chain.trial_maker_id)
+        assert isinstance(trial_maker, BaseChainTrialMaker)
+        trial_maker.queue_async_post_grow(chain)
         return success_response()
 
     # Lucid recruitment specific route
@@ -7490,19 +7490,19 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @classmethod
     def _error_trial_context(cls, participant):
-        """Return the trial, node and network for an error report.
+        """Return the trial, node and chain for an error report.
 
         The participant can be detached from the session after a rollback,
         in which case its current trial cannot be loaded. The error is then
         reported without trial context rather than failing again.
         """
-        context = {"trial": None, "node": None, "network": None}
+        context = {"trial": None, "node": None, "chain": None}
         if participant is None:
             return context
         try:
             trial = participant.current_trial
             if trial is not None:
-                context = {"trial": trial, "node": trial.node, "network": trial.network}
+                context = {"trial": trial, "node": trial.node, "chain": trial.network}
         except DetachedInstanceError:
             identity = getattr(
                 sqlalchemy_inspect(participant, raiseerr=False), "identity", None
@@ -7774,7 +7774,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         """Run one item of a poller batch in a savepoint.
 
         Used by pollers that process many candidates in one transaction
-        (network growth, finalize backstop). If ``function`` raises, only its
+        (chain growth, finalize backstop). If ``function`` raises, only its
         own changes are rolled back; the error is recorded in the batch's
         transaction, ``fail()`` marks the item failed, and the researcher is
         notified once the batch commits. If ``fail()`` itself raises, the
@@ -7897,7 +7897,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "response",
             "trial",
             "node",
-            "network",
+            "chain",
             "participant",
         ]
         for i, parent_type in enumerate(types):

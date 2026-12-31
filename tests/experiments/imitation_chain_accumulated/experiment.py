@@ -81,7 +81,7 @@ class CustomTrial(ImitationChainTrial):
         return InfoPage("Thank you.", time_estimate=2)
 
 
-class CustomNetwork(ImitationChain):
+class CustomChain(ImitationChain):
     pass
 
 
@@ -120,7 +120,7 @@ class Exp(psynet.experiment.Experiment):
         ),
         CustomTrialMaker(
             id_="imitation_demo",
-            chain_class=CustomNetwork,
+            chain_class=CustomChain,
             trial_class=CustomTrial,
             node_class=CustomNode,
             chain_type="within",

@@ -324,11 +324,11 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
     nodes : list
         Lists all nodes associated with the asset.
 
-    network :
-        If the parent is a ``Network``, returns that participant.
+    chain :
+        If the parent is a ``Chain``, returns that participant.
 
-    networks : list
-        Lists all networks associated with the asset.
+    chains : list
+        Lists all chains associated with the asset.
 
     errors : list
         Lists the errors associated with the asset.
@@ -389,7 +389,7 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
     participant_id = Column(Integer, ForeignKey("participant.id"), index=True)
     trial_id = Column(Integer, ForeignKey("trial.id"), index=True)
     node_id = Column(Integer, ForeignKey("node.id"), index=True)
-    network_id = Column(Integer, ForeignKey("network.id"), index=True)
+    chain_id = Column(Integer, ForeignKey("network.id"), index=True)
 
     description = Column(String)
     content_id = Column(String)
@@ -431,11 +431,11 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
     )
     nodes = association_proxy("node_links", "node")
 
-    network_links = relationship(
-        "AssetNetwork",
-        order_by="AssetNetwork.creation_time",
+    chain_links = relationship(
+        "AssetChain",
+        order_by="AssetChain.creation_time",
     )
-    networks = association_proxy("network_links", "network")
+    chains = association_proxy("chain_links", "chain")
 
     errors = relationship("ErrorRecord")
 
@@ -458,13 +458,13 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
             return self.parent
 
     @property
-    def network(self):
-        from .trial.main import Trial, TrialNetwork, TrialNode
+    def chain(self):
+        from .trial.main import BaseChain, Trial, TrialNode
 
         self._raise_if_detached()
         if isinstance(self.parent, (Trial, TrialNode)):
             return self.parent.network
-        elif isinstance(self.parent, TrialNetwork):
+        elif isinstance(self.parent, BaseChain):
             return self.parent
 
     @property
@@ -603,7 +603,7 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
         self.parent = parent
 
         from psynet.participant import Participant
-        from psynet.trial.main import Trial, TrialNetwork, TrialNode
+        from psynet.trial.main import BaseChain, Trial, TrialNode
 
         if isinstance(parent, Participant):
             self.participant_id = parent.id
@@ -611,8 +611,8 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
             self.trial_id = parent.id
         elif isinstance(parent, TrialNode):
             self.node_id = parent.id
-        elif isinstance(parent, TrialNetwork):
-            self.network_id = parent.id
+        elif isinstance(parent, BaseChain):
+            self.chain_id = parent.id
 
         if module_id:
             self.module_id = module_id
@@ -632,7 +632,7 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
 
     def get_ancestors(self):
         return {
-            "network": self.network.id if self.network else None,
+            "chain": self.chain.id if self.chain else None,
             "node": self.node.id if self.node else None,
             "degree": self.node.degree if hasattr(self.node, "degree") else None,
             "trial": self.trial.id if self.trial else None,
@@ -745,14 +745,14 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
         return "__".join(ids)
 
     def generate_key_within_module_child_ids(self):
-        from psynet.trial.static import StaticNetwork
+        from psynet.trial.static import StaticChain
 
         ancestors = self.get_ancestors()
 
-        if self.network and isinstance(self.network, StaticNetwork):
+        if self.chain and isinstance(self.chain, StaticChain):
             id_types = ["node", "trial"]
         else:
-            id_types = ["network", "degree", "node", "trial"]
+            id_types = ["chain", "degree", "node", "trial"]
 
         labels = {"network": "chain"}
         return [
@@ -824,7 +824,7 @@ class Asset(AssetSpecification, SQLBase, SQLMixin):
                 self.parent.assets[_local_key] = self
 
                 ancestors = self.get_ancestors()
-                self.network_id = ancestors["network"]
+                self.chain_id = ancestors["chain"]
                 self.node_id = ancestors["node"]
                 self.trial_id = ancestors["trial"]
                 self.participant_id = ancestors["participant"]
@@ -1046,15 +1046,15 @@ class AssetNode(AssetLink, SQLBase, SQLMixin):
 
 
 @register_table
-class AssetNetwork(AssetLink, SQLBase, SQLMixin):
-    __tablename__ = "asset_network"
+class AssetChain(AssetLink, SQLBase, SQLMixin):
+    __tablename__ = "asset_chain"
 
-    network_id = Column(Integer, ForeignKey("network.id"), primary_key=True)
-    network = relationship("TrialNetwork", back_populates="asset_links")
+    chain_id = Column(Integer, ForeignKey("network.id"), primary_key=True)
+    chain = relationship("BaseChain", back_populates="asset_links")
 
     asset = relationship(
         "Asset",
-        back_populates="network_links",
+        back_populates="chain_links",
     )
 
 
@@ -1711,11 +1711,11 @@ class ExternalAsset(Asset):
     nodes : list
         Lists all nodes associated with the asset.
 
-    network :
-        If the parent is a ``Network``, returns that participant.
+    chain :
+        If the parent is a ``Chain``, returns that participant.
 
-    networks : list
-        Lists all networks associated with the asset.
+    chains : list
+        Lists all chains associated with the asset.
 
     errors : list
         Lists the errors associated with the asset.

@@ -29,7 +29,7 @@ that nobody is waiting for. Unless you choose a priority, PsyNet picks one:
   usually given another chain while one grows; if your participants often
   wait for chains (for example with ``wait_for_chains=True`` and few
   chains), set ``async_post_trial_priority = "high"``.
-* :meth:`~psynet.trial.main.TrialNetwork.async_post_grow` and
+* :meth:`~psynet.trial.main.BaseChain.async_post_grow` and
   :meth:`~psynet.trial.main.TrialNode.async_on_deploy`: high, because
   participants may wait for the next node.
 * A :class:`~psynet.async_job.WorkerAsyncJob` you create yourself: high.
@@ -85,7 +85,7 @@ Every job of yours says which kind it is; PsyNet raises an error otherwise:
 
 Chain and node hooks are declared the same way, with
 ``async_post_grow_cpu_heavy`` on a chain class that defines
-:meth:`~psynet.trial.main.TrialNetwork.async_post_grow` and
+:meth:`~psynet.trial.main.BaseChain.async_post_grow` and
 ``async_on_deploy_cpu_heavy`` on a node class that defines
 :meth:`~psynet.trial.main.TrialNode.async_on_deploy`.
 

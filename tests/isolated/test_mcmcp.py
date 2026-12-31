@@ -2,22 +2,22 @@ import pytest
 from dallinger import db
 
 from psynet.pytest_psynet import path_to_test_experiment
-from psynet.trial.main import TrialNetwork
+from psynet.trial.main import BaseChain
 
 
 def make_mcmcp_node(cls, experiment):
     seed = {"age": 55}
-    network = TrialNetwork(
+    chain = BaseChain(
         trial_maker_id="mcmcp",
         experiment=experiment,
     )
-    network.trials_per_node = (
+    chain.trials_per_node = (
         3  # This is a hack but it's a simple way to make the tests work
     )
     return cls(
         seed=seed,
         degree=1,
-        network=network,
+        chain=chain,
         experiment=experiment,
         propagate_failure=False,
         participant=None,
@@ -95,16 +95,16 @@ def test_trial_accessors(experiment_module, experiment_object, participant):
     )
     db.session.commit()
 
-    assert node.network.all_trials[0].id == trial.id
-    assert node.network.alive_trials[0].id == trial.id
-    assert len(node.network.failed_trials) == 0
+    assert node.chain.all_trials[0].id == trial.id
+    assert node.chain.alive_trials[0].id == trial.id
+    assert len(node.chain.failed_trials) == 0
 
     trial.fail()
     db.session.commit()
 
-    assert node.network.all_trials[0].id == trial.id
-    assert len(node.network.alive_trials) == 0
-    assert len(node.network.failed_trials) == 1
+    assert node.chain.all_trials[0].id == trial.id
+    assert len(node.chain.alive_trials) == 0
+    assert len(node.chain.failed_trials) == 1
 
 
 @pytest.mark.usefixtures("in_experiment_directory")

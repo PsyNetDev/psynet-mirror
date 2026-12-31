@@ -84,7 +84,7 @@ class VideoTrialMaker(CameraImitationChainTrialMaker):
         assert failed.failed_reason == "recording_upload_timeout"
         assert failed.recording.upload_status == "expired"
         assert not failed.async_post_trial_requested
-        assert failed.network_id != seed.network_id == imitation.network_id
+        assert failed.chain_id != seed.chain_id == imitation.chain_id
         assert (seed.degree, imitation.degree) == (0, 1)
         assert seed.finalized and imitation.finalized
         assert seed.recording.deposited and imitation.recording.deposited

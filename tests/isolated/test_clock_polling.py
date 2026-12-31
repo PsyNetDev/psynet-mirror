@@ -37,7 +37,7 @@ from psynet.pytest_psynet import path_to_test_experiment
 from psynet.sync import Barrier, SimpleGrouper
 from psynet.timeline import Timeline, for_loop
 from psynet.trial.chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
-from psynet.trial.static import StaticNetwork, StaticNode, StaticTrial, StaticTrialMaker
+from psynet.trial.static import StaticChain, StaticNode, StaticTrial, StaticTrialMaker
 
 
 class _DummyStaticTrial(StaticTrial):
@@ -58,7 +58,7 @@ class _DynamicSpawnChain(Chain):
     nodes_can_spawn = False
 
 
-class _GrowableStaticSubclassNetwork(StaticNetwork):
+class _GrowableStaticSubclassChain(StaticChain):
     nodes_can_spawn = True
 
 
@@ -169,25 +169,23 @@ def test_timeline_feature_flags_and_cache_invalidation():
     assert not Timeline(static_maker).has_growable_trial_makers
     assert Timeline(_make_chain_maker()).has_growable_trial_makers
 
-    # Custom network subclasses and readiness overrides stay growable.
-    for chain_class in (_DynamicSpawnChain, _GrowableStaticSubclassNetwork):
+    # Custom chain subclasses and readiness overrides stay growable.
+    for chain_class in (_DynamicSpawnChain, _GrowableStaticSubclassChain):
         maker = _make_chain_maker(chain_class=chain_class)
         assert Timeline(maker).has_growable_trial_makers
 
     class CustomReadyStaticMaker(ChainTrialMaker):
-        def get_networks_ready_to_grow(self):
+        def get_chains_ready_to_grow(self):
             return []
 
-    tm_override = _make_chain_maker(
-        cls=CustomReadyStaticMaker, chain_class=StaticNetwork
-    )
+    tm_override = _make_chain_maker(cls=CustomReadyStaticMaker, chain_class=StaticChain)
     assert Timeline(tm_override).has_growable_trial_makers
 
     class CustomReadyCondition(ChainTrialMaker):
         def local_head_ready_condition(self, node_cls):
             return node_cls.failed.is_(False)
 
-    custom = _make_chain_maker(cls=CustomReadyCondition, chain_class=StaticNetwork)
+    custom = _make_chain_maker(cls=CustomReadyCondition, chain_class=StaticChain)
     assert Timeline(custom).has_growable_trial_makers
 
     barrier_tl = Timeline(Barrier("b1", lambda: True))
@@ -215,7 +213,7 @@ def test_unused_feature_pollers_skip_without_transactions_unless_overridden(
         lambda *a, **kw: calls.append("tx") or nullcontext(),
     )
     monkeypatch.setattr(
-        Experiment, "grow_networks", staticmethod(lambda: calls.append("grow"))
+        Experiment, "grow_chains", staticmethod(lambda: calls.append("grow"))
     )
     monkeypatch.setattr(
         Experiment, "check_sync_groups", staticmethod(lambda: calls.append("groups"))
@@ -227,7 +225,7 @@ def test_unused_feature_pollers_skip_without_transactions_unless_overridden(
 
     timeline = Timeline(InfoPage("hello", time_estimate=1))
     _use_experiment(monkeypatch, timeline)
-    Experiment._grow_networks()
+    Experiment._grow_chains()
     Experiment._check_barriers()
     Experiment._check_sync_groups()
     Experiment._check_recording_uploads()
@@ -235,7 +233,7 @@ def test_unused_feature_pollers_skip_without_transactions_unless_overridden(
 
     class CustomExperiment(Experiment):
         @staticmethod
-        def grow_networks():
+        def grow_chains():
             calls.append("custom_grow")
 
         @staticmethod
@@ -243,7 +241,7 @@ def test_unused_feature_pollers_skip_without_transactions_unless_overridden(
             calls.append("custom_groups")
 
     _use_experiment(monkeypatch, timeline, CustomExperiment)
-    Experiment._grow_networks()
+    Experiment._grow_chains()
     Experiment._check_sync_groups()
     assert calls == ["tx", "custom_grow", "custom_groups"]
 

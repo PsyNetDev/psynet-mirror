@@ -3559,7 +3559,7 @@ class Timeline:
 
     @cached_property
     def has_growable_trial_makers(self):
-        """Return whether any registered trial maker can grow chain networks."""
+        """Return whether any registered trial maker can grow chains."""
         return any(
             _is_growable_trial_maker(trial_maker)
             for trial_maker in self.trial_makers.values()
@@ -3955,22 +3955,22 @@ def estimate_duration(logic):
 
 
 def _is_growable_trial_maker(trial_maker):
-    """Return True if *trial_maker* is a chain trial maker whose networks can grow."""
+    """Return True if *trial_maker* is a chain trial maker whose chains can grow."""
     from .trial.chain import ChainTrialMaker
-    from .trial.static import StaticNetwork
+    from .trial.static import StaticChain
 
     if not isinstance(trial_maker, ChainTrialMaker):
         return False
-    if trial_maker.chain_class is not StaticNetwork:
+    if trial_maker.chain_class is not StaticChain:
         return True
-    # The standard selector requires head.can_spawn, which StaticNetwork
+    # The standard selector requires head.can_spawn, which StaticChain
     # clears. An override at any stage can select different candidates.
     return any(
         getattr(type(trial_maker), method) is not getattr(ChainTrialMaker, method)
         for method in (
-            "get_networks_ready_to_grow",
-            "ready_to_grow_network_id_select",
-            "network_ready_to_grow_condition",
+            "get_chains_ready_to_grow",
+            "ready_to_grow_chain_id_select",
+            "chain_ready_to_grow_condition",
             "local_head_ready_condition",
         )
     )
@@ -5046,7 +5046,7 @@ class Module(EltCollection):
             db.session.add(node)
             assert node.module_id == self.id
             if node.network is None:
-                node.add_default_network()
+                node.add_container()
         db.session.commit()
         for node in self.nodes:
             node.check_on_deploy()

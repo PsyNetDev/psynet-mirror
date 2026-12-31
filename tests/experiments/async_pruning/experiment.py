@@ -82,7 +82,7 @@ class ColorSliderPage(ModularPage):
         }
 
 
-class CustomNetwork(GibbsChain):
+class CustomChain(GibbsChain):
     def make_definition(self):
         return {"target": self.balance_across_chains(TARGETS)}
 
@@ -91,9 +91,7 @@ class CustomNetwork(GibbsChain):
     async_post_grow_cpu_heavy = False
 
     def async_post_grow(self):
-        logger.info(
-            "Running custom async_post_grow function (network id = %i)", self.id
-        )
+        logger.info("Running custom async_post_grow function (chain id = %i)", self.id)
         if len(self.alive_nodes) > 1:
             if self.head.id % 3 == 0:
                 assert False, "Intentional failure in async_post_grow"
@@ -111,7 +109,7 @@ class CustomTrial(GibbsTrial):
     time_estimate = 5
 
     def show_trial(self, experiment, participant):
-        target = self.network.definition["target"]
+        target = self.chain.definition["target"]
         prompt = Markup(
             "Adjust the slider to match the following word as well as possible: "
             "<strong>{target}</strong>"
@@ -186,7 +184,7 @@ class CustomTrialMaker(GibbsTrialMaker):
 
 trial_maker = CustomTrialMaker(
     id_="async_pruning",
-    chain_class=CustomNetwork,
+    chain_class=CustomChain,
     trial_class=CustomTrial,
     node_class=CustomNode,
     chain_type="across",  # can be "within" or "across"

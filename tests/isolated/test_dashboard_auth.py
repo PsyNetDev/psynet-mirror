@@ -19,8 +19,8 @@ DASHBOARD_EXPERIMENT_ROUTES = [
     "fail_node",
     "fail_info",
     "fail_trial",
-    "grow_network",
-    "call_async_post_grow_network",
+    "grow_chain",
+    "call_async_post_grow",
 ]
 
 
@@ -72,8 +72,8 @@ def client():
         ("POST", "/node/1/fail"),
         ("POST", "/info/1/fail"),
         ("POST", "/trial/1/fail"),
-        ("POST", "/network/1/grow"),
-        ("POST", "/network/1/call_async_post_grow_network"),
+        ("POST", "/chain/1/grow"),
+        ("POST", "/chain/1/call_async_post_grow"),
     ],
 )
 def test_dashboard_routes_reject_anonymous_requests(client, method, path):
@@ -93,8 +93,8 @@ def test_dashboard_routes_reject_anonymous_requests(client, method, path):
         "/node/1/fail",
         "/info/1/fail",
         "/trial/1/fail",
-        "/network/1/grow",
-        "/network/1/call_async_post_grow_network",
+        "/chain/1/grow",
+        "/chain/1/call_async_post_grow",
     ],
 )
 def test_data_changing_routes_refuse_get(client, path):

@@ -204,7 +204,7 @@ Inspect the experiment in the dashboard
 
 The dashboard (see :ref:`experiment_dashboard`) shows the current state of
 the experiment. Its **Database** tab lists the objects in the database, and
-**Monitor > Monitoring** shows the experiment's networks.
+**Monitor > Monitoring** shows the experiment's chains.
 
 Query the database directly
 ---------------------------

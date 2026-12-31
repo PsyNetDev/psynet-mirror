@@ -28,7 +28,7 @@ def _loads_to_prepare_one_trial(n_nodes):
         target_trials_per_node=2,
         recruit_mode="n_trials",
     )
-    trial_maker.create_networks_across(exp)
+    trial_maker.create_chains_across(exp)
     participant = Participant(
         experiment=exp,
         recruiter_id="hotair",

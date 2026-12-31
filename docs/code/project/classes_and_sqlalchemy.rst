@@ -219,7 +219,7 @@ PsyNet runs experiment code inside a database transaction and commits it
 once the step has finished. This includes code blocks, page makers, page
 methods such as ``format_answer``, ``validate``, ``on_complete`` and
 ``pre_render``, trial methods such as ``show_trial`` and
-``finalize_definition``, and trial maker hooks such as ``grow_network``,
+``finalize_definition``, and trial maker hooks such as ``grow_chain``,
 ``finalize_trial`` and ``select_node``. While this code runs, the
 transaction holds a lock on the participant's database row.
 

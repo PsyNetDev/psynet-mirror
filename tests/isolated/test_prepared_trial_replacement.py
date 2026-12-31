@@ -33,5 +33,5 @@ def test_failed_prepared_trials_are_replaced_up_to_the_limit(monkeypatch):
     assert trial in replacements and len(replacements) == len(trials) - 1
     # The failed trials' nodes can be chosen again.
     assert set(participant.module_state.participated_chains) == {
-        t.network_id for t in replacements
+        t.chain_id for t in replacements
     }

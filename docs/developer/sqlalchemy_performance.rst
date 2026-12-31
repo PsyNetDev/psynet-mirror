@@ -112,10 +112,10 @@ accessing ``node.network.id`` and potentially resolving a relationship.
 Approaches considered but not retained
 ======================================
 
-Deferring mapped network counts during discovery
+Deferring mapped chain counts during discovery
 ------------------------------------------------
 
-Trial networks expose mapped aggregate properties such as
+Trial chains expose mapped aggregate properties such as
 ``n_completed_trials``. Omitting their correlated subqueries made the discovery
 statement cheaper, but it changed later property access into a lazy query.
 An author hook that sorted every candidate by such a property could therefore
@@ -304,14 +304,14 @@ The retained changes are small:
 * ``deployment_info.read`` decodes ``.deploy/deployment_info.json`` only when
   the file changes, instead of several times per asset.
 
-Network creation
+Chain creation
 ----------------
 
-Network creation is the remaining cost. At 100,000 nodes, SQL takes 18 s of
+Chain creation is the remaining cost. At 100,000 nodes, SQL takes 18 s of
 the 77 s, even though SQLAlchemy already sends each table as one multi-row
 ``INSERT``. Most of the rest is ORM work: constructing instrumented objects,
 cascading them into the session, and tracking their changes during the flush.
-The ``network.head_id`` column also costs 8 s, because the network and its head
+The ``network.head_id`` column also costs 8 s, because the chain and its head
 node reference each other, so SQLAlchemy inserts both and then issues one
 ``UPDATE`` per network.
 
@@ -323,10 +323,10 @@ identifiers with ``nextval``, inserted networks and then nodes, and filled
    :header-rows: 1
 
    * - Approach at 100,000 nodes
-     - Network creation
+     - Chain creation
    * - ORM (current)
      - 77 s
-   * - Construct ``StaticNetwork`` objects, write rows with Core
+   * - Construct ``StaticChain`` objects, write rows with Core
      - 27 s
    * - Build row dictionaries directly, write rows with Core
      - 17 s
@@ -348,7 +348,7 @@ would need to:
   NULL from the empty string as the export code does;
 * fall back to the ORM path whenever an experiment overrides network
   construction hooks such as ``make_definition``, ``validate``, or ``add_node``.
-  Static trial makers always use ``StaticNetwork``, so they are the natural
+  Static trial makers always use ``StaticChain``, so they are the natural
   first scope;
 * create asset rows and node-to-asset link rows in bulk. Nodes written with
   ``COPY`` are not in the session, so ``ChainNode.stage_assets`` cannot run on
