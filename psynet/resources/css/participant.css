@@ -1155,3 +1155,7 @@ body.timeline-transition-pending #main-body:has(> #wait-page) {
 .psynet-time-limit {
     font-variant-numeric: tabular-nums;
 }
+
+.psynet-time-limit[hidden] {
+    display: none;
+}

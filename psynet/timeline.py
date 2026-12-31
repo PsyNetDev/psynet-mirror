@@ -1551,7 +1551,7 @@ class Page(Elt):
           limit counts as late and is treated the same way.
         - Answers given because of the time limit skip validation, and their
           :attr:`Response.time_limit_reached` is ``True``.
-        - The page shows "N s left" below its content. An element with the attribute
+        - The page shows "N s left" at the top. An element with the attribute
           ``data-psynet-seconds-left`` in the page's content shows the
           countdown instead.
         - Just before the page submits itself, the browser dispatches a

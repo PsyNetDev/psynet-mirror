@@ -4547,7 +4547,8 @@ def test_reloaded_hold_hides_the_empty_page_but_not_the_indicator(
         html = html if isinstance(html, str) else html.get_data(as_text=True)
         indicator = html.index('id="psynet-timeline-hold-indicator"')
         main_body = html.index('id="main-body"')
-        assert "Waiting for your partner" in html[indicator:main_body]
+        assert "Waiting for your partner" in html[indicator:]
+        assert indicator > main_body
         assert "#main-body:has(> .psynet-hold-without-page)" in html
         assert html.index('class="psynet-hold-without-page"') > main_body
     finally:

@@ -462,9 +462,10 @@ configuration on the page (``page.attributes.timeline_hold``) instead of a
 timeline fragment. The browser updates only its
 submission UUID, makes the visible controls inert, and renders a compact status
 indicator in ``#timeline-hold-region``. That region follows ``#main-body``, so
-the indicator neither covers the participant's content nor moves it when a
-hold starts or ends. On a page longer than the window, the region sticks to the
-window's bottom edge on an opaque strip, and the rest of the page can be
+the indicator does not cover the participant's content, and starting a hold
+does not move it. (Content can only move if the message is what makes the page
+scroll, or if the participant scrolls past its end during the hold.) On a page longer than the window, the region sticks to the
+window's bottom edge (``position: sticky``) on an opaque strip, and the rest of the page can be
 scrolled clear of it. It stacks below the Leave confirmation so an open Leave
 dialog covers the wait chip.
 
@@ -522,7 +523,8 @@ separate waiting screen should use :class:`psynet.page.WaitPage` directly or
 pass it explicitly as ``wait_page``/``waiting_logic``. A wait is often a run of
 short wait pages, each replacing ``#main-body``, so screen readers hear the
 message from ``#psynet-wait-announcement``, which stays in the document and
-changes only when the message does.
+changes only when the message does. With full page reloads
+(``inplace_timeline_transitions = false``) it is read out on each reload.
 
 By default, holds credit actual participant-visible waiting time up to
 ``max_wait_time``. This may differ from the ``expected_wait`` used for progress,

@@ -30,28 +30,34 @@
            When the content runs past the window, they stay at the window's
            bottom edge on a strip in the page's colour, which ends the visible
            content above them; the rest can still be scrolled into view.
-           Being below the content, they appear and go without moving it. */
-        #timeline-hold-region {
+           Being below the content, they appear and go without moving it.
+           An ancestor with `overflow: hidden` would stop them sticking. */
+        #timeline-hold-region:has(> #psynet-timeline-hold-indicator) {
             background: var(--psynet-page-bg);
             bottom: 0;
             display: grid;
             justify-items: center;
-            padding: 0 0.75rem;
+            padding: 0.5rem 0.75rem 0.75rem;
             position: sticky;
-            /* Below #early-exit-modal (1050) so Leave confirmation covers the
-               wait chip. Leave stays clickable during a hold. */
+            /* Above the page's content but below every dialog, so that the
+               Leave and comment dialogs cover the strip. Leave stays
+               clickable during a hold. */
+            z-index: 900;
+        }
+
+        /* The countdown is there for the whole page, so it takes no space
+           from it: it sits over the top of the window. */
+        .psynet-time-limit {
+            left: 50%;
+            position: fixed;
+            top: {% if config.show_progress_bar %}1.5rem{% else %}0.5rem{% endif %};
+            transform: translateX(-50%);
+            width: max-content;
             z-index: 1040;
         }
 
-        /* A countdown and the waiting message that follows it share one
-           place. The margins are here so that an empty region has no height. */
-        #timeline-hold-region > * {
-            grid-area: 1 / 1;
-            margin-block: 0.5rem 0.75rem;
-        }
-
         /* Keep a focused control above the strip. */
-        html:has(#timeline-hold-region > *) {
+        html:has(#psynet-timeline-hold-indicator) {
             scroll-padding-bottom: 4rem;
         }
 
@@ -151,6 +157,13 @@
             #timeline-header:not(:has(.progress)) #psynet-arrival-notice {
                 font-size: 0.75rem;
                 padding: 0.12rem 0.7rem;
+            }
+
+            /* Narrow pages start right under the progress bar. */
+            .psynet-time-limit {
+                font-size: 0.8rem;
+                padding: 0.28rem 0.8rem;
+                top: 0.2rem;
             }
         }
     </style>

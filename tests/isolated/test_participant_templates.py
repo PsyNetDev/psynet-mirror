@@ -881,8 +881,8 @@ def test_exit_navigation_replaces_the_finished_timeline_in_history():
     assert 'response.headers["Cache-Control"] = "no-store"' in experiment_source
 
 
-def test_hold_chip_stacks_under_the_leave_modal():
-    """Leave stays available during a hold, so its overlay must cover the chip."""
+def test_hold_chip_stacks_under_the_dialogs():
+    """An open Leave or comment dialog must cover the waiting message's strip."""
     template = (resources.files("psynet") / "templates/timeline-page.html").read_text(
         encoding="utf-8"
     )
@@ -890,13 +890,11 @@ def test_hold_chip_stacks_under_the_leave_modal():
         encoding="utf-8"
     )
     hold_block = template[
-        template.index("#timeline-hold-region {") : template.index(
-            "#timeline-hold-region > *"
+        template.index("#timeline-hold-region:has(") : template.index(
+            ".psynet-time-limit {"
         )
     ]
-    modal_block = css[
-        css.index("#early-exit-modal {") : css.index("#comment-modal .modal-content")
-    ]
+    modal_block = css[css.index("#comment-modal {") : css.index("#early-exit-modal {")]
     hold_z = int(re.search(r"z-index:\s*(\d+)", hold_block).group(1))
     modal_z = int(re.search(r"z-index:\s*(\d+)", modal_block).group(1))
     assert hold_z < modal_z
