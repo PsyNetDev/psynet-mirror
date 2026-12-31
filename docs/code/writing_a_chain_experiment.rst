@@ -187,7 +187,7 @@ Built-in paradigms
 
 The ``demos/experiments`` folder has a demo for each, for example
 ``imitation_chain``, ``gibbs``, ``mcmcp``, ``staircase_pitch_discrimination``,
-``create_and_rate``, and ``graph``.
+``create_and_rate``, and ``network_stories``.
 
 A :class:`~psynet.trial.staircase.GeometricStaircaseTrialMaker` runs
 within-participant staircases. Subclass

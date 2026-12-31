@@ -1,0 +1,64 @@
+# Stories passed through a network
+
+What happens to a story as people in a network retell it? This is a small,
+human-only version of Shiiku, Marjieh, Griffiths, Anglada-Tort and Jacoby,
+[Hybrid human–AI societies balance creativity and diversity](https://doi.org/10.1073/pnas.2610278123)
+(*PNAS*, 2026), which was run with PsyNet
+([preprint](https://arxiv.org/abs/2502.17962)). It is the simplest way to
+start with networks of chains.
+
+## The question
+
+The study compared networks of people, networks of AI agents, and networks
+that mixed them. It asked how creative the stories became, and how different
+from each other they stayed. The AI-only networks wrote the most creative
+stories, but soon left the original story behind and became alike. The human
+ones kept closer to the original and grew more diverse. The mixed ones
+combined both strengths.
+
+## What participants do
+
+Every place on a grid starts with the same story. Each participant is given
+one place, reads the last stories from there and from the places next to it,
+and chooses one. They then write their own version, adding details and
+ideas. Their version becomes that place's next story. Each person takes part
+once, so stories spread only along the links. In the first generation there is only
+one story, so there is nothing to choose.
+
+## What it shows
+
+- The parts every network of chains needs: a structure (`lattice`), a node
+  class with a starting story and an output, and a trial that reads the
+  neighbours' stories from `contents`.
+- A trial of two pages, where the second depends on the answer to the first.
+
+## Running the full study
+
+| | This demo | The preprint's human-only network |
+| --- | --- | --- |
+| Grid | 3 × 3 | 5 × 5 |
+| Generations | 3 | 25 |
+| Participants | 27 | 625 |
+
+Change `lattice(3, 3)` and `N_GENERATIONS`, and add your own consent form. The
+published paper is larger, with 1,473 people and 8,590 AI agents in all.
+
+This demo leaves out:
+
+- the AI-only and mixed networks. To add AI participants, a good place to
+  start is a bot whose `bot_response` asks a language model for the story;
+- the separate study in which other people rated the stories' creativity,
+  and the analysis of how similar they were;
+- the study's own starting story: this one was written for the demo. The
+  limits of 15 to 80 words are the demo's too.
+
+## Data you get
+
+The node and trial tables. Each node has its place (`vertex_id`), generation
+(`degree`) and story, and each trial records which story was chosen and what
+was written. The `GraphChainEdge` table records the links.
+
+## Usage
+
+For instructions on how to run PsyNet experiments like this one, visit the
+[PsyNet documentation](https://psynetdev.gitlab.io/PsyNet/).

@@ -75,37 +75,20 @@ The node class says how each vertex starts and what a node passes on:
   it, so every node made from it gets the same output even when
   ``summarize_trials`` is random.
 
-For example, suppose each participant estimates a number after seeing the
-last estimates of their own vertex and its neighbours. The node class gives
-each vertex a starting estimate and passes on the mean answer:
+The ``experiments/network_stories`` demo is the best place to start. Each
+vertex holds a short story, and every vertex starts from the same one:
 
-.. code-block:: python
+.. literalinclude:: ../../demos/experiments/network_stories/experiment.py
+   :pyobject: StoryNode
 
-    class EstimateNode(GraphChainNode):
-        @staticmethod
-        def generate_class_seed(vertex=None):
-            return random.randint(20, 100)
+A participant reads the last stories from their own vertex and its
+neighbours, which the trial takes from ``contents``, chooses one, and writes
+their own version of it:
 
-        def summarize_trials(self, trials, experiment, participant):
-            return round(mean(trial.answer for trial in trials))
+.. literalinclude:: ../../demos/experiments/network_stories/experiment.py
+   :pyobject: StoryTrial
 
-The trial reads the earlier estimates from ``contents``:
-
-.. code-block:: python
-
-    class EstimateTrial(GraphChainTrial):
-        time_estimate = 10
-
-        def show_trial(self, experiment, participant):
-            estimates = ", ".join(map(str, self.contents.values()))
-            return ModularPage(
-                "estimate",
-                f"Earlier estimates: {estimates}. What is yours?",
-                NumberControl(),
-                time_estimate=self.time_estimate,
-            )
-
-For a complete experiment, see the ``experiments/graph`` demo.
+What they wrote becomes their vertex's next story.
 
 How a network grows
 -------------------
@@ -260,7 +243,7 @@ failed (see ``sync_group_max_wait_time`` in
 :doc:`/code/multiplayer/synchronization`). That includes members who finish
 early and members without a vertex, who wait for the whole round. With
 ``sync_group_late_after``, waiting has no limit, and the member who holds up
-the round is removed instead. Both demos of this trial maker set it.
+the round is removed instead. The ``experiments/network_cooperation`` demo sets it.
 
 Each group that reaches the trial maker gets its own population, built from
 ``network_structure``. It can also be a function that takes ``group`` or
@@ -286,9 +269,16 @@ content is a state that persists, such as an estimate, and a "no action"
 value, such as ``None``, when it is something done each round, such as a
 contribution. Either way the node is marked ``output_without_responses``.
 
-.. literalinclude:: ../../demos/features/graph_vertex_holders/experiment.py
-   :language: python
-   :pyobject: EstimateNode
+.. code-block:: python
+
+    class EstimateNode(GraphChainNode):
+        @staticmethod
+        def generate_class_seed(vertex=None):
+            return random.randint(20, 100)
+
+        def content_without_responses(self, experiment):
+            # Someone who doesn't answer still holds their estimate.
+            return self.own_content
 
 :meth:`~psynet.trial.graph.GraphChainTrialMaker.plan_generation` runs at the
 start of every round after the first. Members keep their vertex from round
@@ -345,9 +335,6 @@ above. The group stops accepting newcomers as soon as
 the last round has holders. If every member leaves, the group closes, and
 later arrivals form a new group with its own population. Members who finish
 because their vertex was removed leave the group.
-
-The ``features/graph_vertex_holders`` demo runs groups of three on a ring of
-four, so one vertex is always empty.
 
 .. _graph_chain_failed_trials:
 
@@ -416,9 +403,9 @@ answered it in ``sync_group_id``.
 
 .. seealso::
 
-   The demos: ``experiments/graph``, ``experiments/network_melodies``,
-   ``features/graph_vertex_holders`` and
-   ``experiments/network_cooperation`` (see :doc:`/demos/index`).
+   The demos: ``experiments/network_stories``,
+   ``experiments/network_melodies`` and ``experiments/network_cooperation``
+   (see :doc:`/demos/index`).
 
    :doc:`/reference/api/trial/graph` and
    :doc:`/reference/api/trial/held_graph` in the API reference.

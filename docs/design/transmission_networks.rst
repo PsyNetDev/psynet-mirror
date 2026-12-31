@@ -19,7 +19,7 @@ chains.
 
 In PsyNet you build one with a graph chain trial maker (see
 :doc:`/code/writing_a_network_experiment`). To see how the choices on this
-page combine in a real study, see the `Two example studies`_ at the end, and
+page combine in a real study, see the `Three example studies`_ at the end, and
 the `Demos`_ that run them.
 
 From chains to networks
@@ -350,11 +350,21 @@ at any generation and trace any node back to the nodes it was made from.
 With the same people throughout, each trial also records which member held
 the chain in that round.
 
-Two example studies
--------------------
+Three example studies
+---------------------
 
-These two studies show how the choices on this page combine. They differ
-in who answers the nodes and whether the network changes.
+These studies show how the choices on this page combine. They differ in who
+answers the nodes and whether the network changes.
+
+**Stories passed through a network.** What happens to a story as people
+retell it? Every place on a grid starts with the same story. A participant
+reads the last stories from one place and its neighbours, chooses one, and
+writes their own version, which becomes that place's next story. Each
+person takes part once. Shiiku et al. (2026) ran this with PsyNet, and
+compared networks of people, of AI agents, and of both. The AI agents wrote
+the most creative stories, but these soon became alike; the people's stayed
+closer to the original and grew more diverse; the mixed networks combined
+both strengths.
 
 **Melodies spreading between villages.** Does the shape of a network decide
 whether a musical culture stays diverse or settles on a few tunes? Each chain
@@ -369,8 +379,8 @@ hears only its neighbours, and some fully connected, where every village
 hears every other. Each participant sings once, so what they heard reaches
 other villages only through the melody they sing. How quickly melodies become
 alike within and between villages, in each kind of population, answers the
-question. Marjieh et al. (2025) ran a study of this kind with PsyNet: 2,404
-people chose and sang back their neighbours' melodies. The melodies became
+question. Marjieh et al. (2025) ran a study of this kind with PsyNet: 1,931
+people chose and sang back melodies from their neighbours. The melodies became
 more complex and more pleasant than in single chains, and differed between
 network shapes, but less so once biases in choosing or in reproducing the
 melodies were removed. The design extends the iterated singing experiments of
@@ -393,10 +403,9 @@ Demos
 
 The demos (see :doc:`/demos/index`) cover both ways to run a network.
 
-- **Different people at each step**: ``graph`` (a lattice, in two
-  populations) and ``network_melodies`` (the melody study);
+- **Different people at each step**: ``network_stories`` (the story study, and
+  the simplest) and ``network_melodies`` (the melody study);
 - **The same people throughout**, each holding one chain:
-  ``graph_vertex_holders`` (the smallest example) and
   ``network_cooperation`` (the cooperation study).
 
 Further reading
@@ -437,3 +446,7 @@ Further reading
 - Shalizi, C. R., & Thomas, A. C. (2011). Homophily and contagion are
   generically confounded in observational social network studies.
   *Sociological Methods & Research*, 40(2), 211–239.
+- Shiiku, S., Marjieh, R., Griffiths, T. L., Anglada-Tort, M., & Jacoby, N.
+  (2026). Hybrid human–AI societies balance creativity and diversity. *PNAS*,
+  123(50), e2610278123. `doi:10.1073/pnas.2610278123
+  <https://doi.org/10.1073/pnas.2610278123>`__.

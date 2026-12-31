@@ -1,3 +1,11 @@
+"""
+A graph chain on a grid, run as two independent populations.
+
+Each row of the grid is a block and each column a participant group, so each
+participant answers one vertex in each row of their column. Trials choose
+between clickable drawings, then recolor one.
+"""
+
 import random
 from collections import Counter
 from typing import List
@@ -10,7 +18,6 @@ from psynet.bot import Bot
 from psynet.consent import MainConsent
 from psynet.graphics import Circle, Frame, GraphicPrompt
 from psynet.modular_page import ModularPage
-from psynet.page import InfoPage
 from psynet.timeline import Timeline
 from psynet.trial.graph import (
     GraphChainNode,
@@ -187,13 +194,13 @@ class CustomTrial(GraphChainTrial):
     def show_trial(self, experiment, participant):
         page_1 = NecklaceNAFCPage(
             label="choose",
-            prompt="Pick a necklace for your village. Tap a bead in your favourite row and remember the pattern.",
+            prompt="Choose a necklace.",
             necklace_states=list(self.contents.values()),
         )
 
         page_2 = NecklaceInteractivePage(
             label="reproduce",
-            prompt="Recreate the pattern from memory. Tap each bead to cycle through red, green and blue.",
+            prompt="Recolor the necklace to match it.",
             necklace_state=random_necklace(),
         )
 
@@ -222,17 +229,10 @@ def grid(size):
 
 
 class Exp(psynet.experiment.Experiment):
-    label = "Graph demo"
+    label = "Graph"
 
     timeline = Timeline(
         MainConsent(),
-        InfoPage(
-            "You’re a travelling bead maker. At each of three villages, "
-            "choose a pattern from the local necklaces and those of nearby "
-            "villages. Then make a copy from memory. Your version becomes "
-            "part of the tradition the next bead makers inherit.",
-            time_estimate=10,
-        ),
         GraphChainTrialMaker(
             id_="graph_demo",
             trial_class=CustomTrial,
@@ -256,7 +256,6 @@ class Exp(psynet.experiment.Experiment):
                 f"col_{participant.id % GRID_SIZE}"
             ),
         ),
-        InfoPage("Thank you for passing on the necklace patterns!", time_estimate=0),
     )
 
     test_n_bots = GRID_SIZE**2 * N_POPULATIONS
