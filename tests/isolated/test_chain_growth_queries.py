@@ -2347,8 +2347,8 @@ def test_graph_rejects_overrides_that_bypass_stored_outputs(monkeypatch):
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
-def test_graph_growth_error_fails_a_network_whose_head_has_an_output(
-    db_session, participant
+def test_graph_growth_error_keeps_the_data_and_is_retried(
+    db_session, participant, monkeypatch
 ):
     exp = get_experiment()
     trial_maker = graph_trial_maker()
@@ -2356,13 +2356,28 @@ def test_graph_growth_error_fails_a_network_whose_head_has_an_output(
     network = GraphChainNetwork.query.filter_by(
         trial_maker_id=trial_maker.id, vertex_id=1
     ).one()
-    add_trial(GrowthQueryGraphTrial, network.head, participant)
+    trial = add_trial(GrowthQueryGraphTrial, network.head, participant)
     trial_maker.prepare_to_grow(exp)
+    first = network.head
 
-    trial_maker._fail_after_grow_error(network)
+    def broken(*args, **kwargs):
+        raise OSError("storage is down")
 
-    assert network.failed
-    assert network not in trial_maker.get_networks_ready_to_grow()
+    with monkeypatch.context() as patch:
+        patch.setattr(GrowthQueryGraphNode, "create_definition_from_seed", broken)
+        for _ in range(2):
+            assert not trial_maker.call_grow_network(network)
+            db.session.commit()
+
+    # Reported once, with the answers kept.
+    assert (
+        ErrorRecord.query.filter(ErrorRecord.message.contains("storage")).count() == 1
+    )
+    assert not network.failed and not trial.failed and network.head is first
+    assert network in trial_maker.get_networks_ready_to_grow()
+
+    assert trial_maker.call_grow_network(network)
+    assert network.head.degree == first.degree + 1
 
 
 @pytest.mark.parametrize(

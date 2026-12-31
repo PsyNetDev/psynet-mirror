@@ -2160,13 +2160,25 @@ class GraphChainTrialMaker(ChainTrialMaker):
             return self.n_generations
         return vertex.last_generation
 
-    def _fail_after_grow_error(self, network):
-        if network.head is not None and network.head.has_output:
-            # The output stays when its trials fail, so the network would
-            # only be grown, and fail, again.
-            network.fail(reason="grow_error")
-        else:
-            super()._fail_after_grow_error(network)
+    def call_grow_network(self, network, check_readiness=True):
+        # The head's output is already stored, so failing its trials would not
+        # stop the network being grown again. Keep the data and retry instead.
+        grown = False
+
+        def grow():
+            nonlocal grown
+            grown = super(GraphChainTrialMaker, self).call_grow_network(
+                network, check_readiness=check_readiness
+            )
+
+        vertex_id, population = network.vertex_id, network.population
+        succeeded = self._try_growth_step(
+            f"{type(self).__name__} growing a vertex",
+            grow,
+            f"Trial maker {self.id!r} could not grow vertex {vertex_id} of "
+            f"population {population}; retrying on the next poll.",
+        )
+        return succeeded and grown
 
     def _grow_after_finalized(self, node):
         """Grow the networks that a newly finalized node has made ready."""
