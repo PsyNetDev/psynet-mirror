@@ -1369,6 +1369,20 @@ def _launch_is_recorded(experiment_path: Path, owner: DatabaseOwner) -> bool:
     )
 
 
+def database_belongs_to(
+    owner: Optional[DatabaseOwner], experiment_path: Path | str, local_id: str
+) -> bool:
+    """Return whether the database holds ``local_id``, run from this directory."""
+    path = Path(experiment_path).resolve()
+    return (
+        owner is not None
+        and owner.managed
+        and owner.local_id == local_id
+        # The second case is a directory that was moved after the launch.
+        and (owner.experiment_path == path or _launch_is_recorded(path, owner))
+    )
+
+
 def _owner_directory_is_missing(owner: DatabaseOwner) -> bool:
     """Return whether ``owner``'s directory is gone, or is now a different one.
 

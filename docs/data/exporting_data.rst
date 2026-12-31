@@ -28,6 +28,9 @@ with the same dependencies as the deployed experiment:
 The export is written to ``exports/latest/`` in the experiment directory.
 Useful options:
 
+- ``--id`` picks the study to export, for ``psynet export local``. Use the ID
+  that you gave to ``psynet deploy local`` (see :doc:`/deploy/local`). Without
+  it, you export whatever is in the local database.
 - ``--server`` picks the server when more than one is registered.
 - ``--app`` names the app as ``psynet apps ssh`` lists it. An app deployed
   without ``--app`` by an older PsyNet version has a name like
@@ -90,7 +93,9 @@ back to a complete archive. It also falls back if rsync fails or doesn't
 deliver every requested file, so an export is never published incomplete.
 
 ``psynet export local`` builds the export directly from your local
-deployment's database.
+deployment's database. With ``--id``, if that database now holds something else,
+PsyNet loads the study's latest snapshot into a temporary database and exports
+that.
 
 Checks before transfer
 ^^^^^^^^^^^^^^^^^^^^^^

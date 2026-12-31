@@ -2761,3 +2761,99 @@ print("finished")
         timeout=60,
     )
     assert result.stdout.strip() == "finished", result.stderr
+
+
+@pytest.fixture
+def export_local(tmp_path, monkeypatch):
+    """Run ``psynet export local`` with a given database owner, and record what it does."""
+    from contextlib import nullcontext
+
+    from click.testing import CliRunner
+
+    from psynet import command_line
+
+    (tmp_path / "data/snapshots/gibbs").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    snapshot = Mock(path=tmp_path / "1.zip", sequence=1, created_at="today")
+    calls = Mock()
+    calls.child.return_value.returncode = 0
+    monkeypatch.setattr(command_line, "db_connection", lambda _: nullcontext())
+    monkeypatch.setattr(command_line, "list_snapshots", lambda *_: [snapshot])
+    monkeypatch.setattr(command_line, "choose_snapshot", lambda *_: snapshot)
+    monkeypatch.setattr(command_line, "_check_archive_fits_experiment", Mock())
+    monkeypatch.setattr(command_line, "export_", calls.database)
+    monkeypatch.setattr(
+        command_line,
+        "_scratch_environment",
+        lambda _: nullcontext({"DATABASE_URL": "scratch"}),
+    )
+    monkeypatch.setattr(command_line.subprocess, "run", calls.child)
+
+    def run(owner, *args):
+        monkeypatch.setattr(command_line, "read_database_owner", lambda: owner)
+        result = CliRunner().invoke(command_line.export__local, args)
+        return result, calls
+
+    return run
+
+
+def _owner(path, local_id="gibbs", mode="live"):
+    from psynet.local_deployment import DatabaseOwner
+
+    return DatabaseOwner(local_id, path, f"x__mode={mode}__launch=1", "Gibbs demo")
+
+
+def test_export_local_with_id_uses_the_database_if_it_holds_the_study(
+    export_local, tmp_path
+):
+    result, calls = export_local(_owner(tmp_path.resolve()), "--id", "gibbs")
+    assert result.exit_code == 0, result.output
+    calls.database.assert_called_once()
+    calls.child.assert_not_called()
+
+
+@pytest.mark.parametrize("held", ["nothing", "debug", "other id", "other directory"])
+def test_export_local_with_id_falls_back_to_the_latest_snapshot(
+    export_local, tmp_path, held
+):
+    owner = {
+        "nothing": None,
+        "debug": _owner(None, None, "debug"),
+        "other id": _owner(tmp_path.resolve(), "other"),
+        "other directory": _owner(tmp_path.resolve() / "elsewhere"),
+    }[held]
+    result, calls = export_local(
+        owner, "--id", "gibbs", "--path", "out", "--assets", "none", "--comment", "hi"
+    )
+    assert result.exit_code == 0, result.output
+    calls.database.assert_not_called()
+    load, export = calls.child.call_args_list
+    assert load.args[0][-2:] == ["load", str(tmp_path / "1.zip")]
+    assert export.args[0][3:] == (
+        ["export", "local", "--assets", "none", "--path", "out", "--comment", "hi"]
+    )
+    # Both must leave the local database alone.
+    assert [c.kwargs["env"]["DATABASE_URL"] for c in (load, export)] == ["scratch"] * 2
+
+
+def test_export_local_with_id_refuses_what_it_cannot_check(export_local):
+    from psynet.local_deployment import UNREADABLE_DATABASE_OWNER
+
+    result, calls = export_local(UNREADABLE_DATABASE_OWNER, "--id", "gibbs")
+    assert result.exit_code == 1 and "Try again" in result.output
+    result, calls = export_local(None, "--id", "nope")
+    assert result.exit_code == 1 and "no local deployment 'nope'" in result.output
+    calls.child.assert_not_called()
+    calls.database.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["live", "debug"])
+def test_export_local_without_id_mentions_studies_that_it_does_not_export(
+    export_local, tmp_path, mode
+):
+    live = mode == "live"
+    owner = _owner(tmp_path.resolve(), "gibbs") if live else _owner(None, None, mode)
+    result, calls = export_local(owner)
+    assert result.exit_code == 0, result.output
+    calls.database.assert_called_once()
+    assert ("psynet export local --id gibbs" in result.output) is not live

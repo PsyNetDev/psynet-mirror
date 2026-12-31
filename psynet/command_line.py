@@ -100,6 +100,7 @@ from .local_deployment import (
     choose_snapshot,
     create_snapshot,
     current_database_url,
+    database_belongs_to,
     database_identity,
     latest_snapshot_covers_owner,
     list_snapshots,
@@ -108,6 +109,7 @@ from .local_deployment import (
     protect_existing_database,
     read_database_owner,
     should_skip_shutdown_snapshot,
+    snapshots_directory,
     validate_local_id,
 )
 from .log import bold
@@ -1422,6 +1424,22 @@ def _prepare_in_scratch_database(archive):
     click.ClickException
         If the scratch database or Redis can't be created, or ``prepare`` fails.
     """
+    with _scratch_environment("prepare the launch in") as env:
+        database = urlsplit(env["DATABASE_URL"]).path.lstrip("/")
+        log(f"Preparing the experiment in the scratch database {database}.")
+        command = [sys.executable, "-c", _PSYNET_CLI_CODE]
+        command += ["prepare"] + (["--archive", archive] if archive else [])
+        # On any exception, including SystemExit, run() kills and reaps prepare.
+        if subprocess.run(command, env=env).returncode != 0:
+            raise click.ClickException("Preparing the experiment failed; see above.")
+
+
+@contextmanager
+def _scratch_environment(purpose):
+    """Yield environment variables for child processes that use a scratch database.
+
+    The scratch database and Redis are removed afterwards.
+    """
     from .isolated_environment import (
         IsolatedEnvironment,
         IsolationError,
@@ -1434,23 +1452,14 @@ def _prepare_in_scratch_database(archive):
         except IsolationError as e:
             advice = postgres_connection_limit_message(e.__cause__)
             raise click.ClickException(
-                "Could not create a scratch database and Redis to prepare the "
-                f"launch in ({e.__cause__})." + (f" {advice}" if advice else "")
+                f"Could not create a scratch database and Redis to {purpose} "
+                f"({e.__cause__})." + (f" {advice}" if advice else "")
             ) from e
         with environment:
-            database = urlsplit(environment.env["DATABASE_URL"]).path.lstrip("/")
-            log(f"Preparing the experiment in the scratch database {database}.")
-            env = {
+            yield {
                 **os.environ,
                 **{key: environment.env[key] for key in ("DATABASE_URL", "REDIS_URL")},
             }
-            command = [sys.executable, "-c", _PSYNET_CLI_CODE]
-            command += ["prepare"] + (["--archive", archive] if archive else [])
-            # On any exception, including SystemExit, run() kills and reaps prepare.
-            if subprocess.run(command, env=env).returncode != 0:
-                raise click.ClickException(
-                    "Preparing the experiment failed; see above."
-                )
 
 
 def _holding_experiment_directory(func):
@@ -5156,18 +5165,97 @@ def export():
 
 
 @export.command("local")
+@click.option(
+    "--id",
+    "local_id",
+    default=None,
+    help=(
+        "ID of the local deployment to export. If the local database now holds "
+        "something else, its latest snapshot is exported instead."
+    ),
+)
 @export_arguments
 @click.pass_context
-def export__local(ctx=None, **kwargs):
+def export__local(ctx=None, local_id=None, **kwargs):
     """
     Export the experiment locally.
     """
+    with db_connection("local"):  # Explains it if the database isn't running.
+        owner = read_database_owner()
+    if local_id is not None:
+        try:
+            local_id = validate_local_id(local_id)
+        except ValueError as error:
+            raise click.BadParameter(str(error), param_hint="--id") from error
+        if owner is not None and not owner.readable:
+            # It may be this study, with data that its snapshots don't have yet.
+            raise click.ClickException(
+                "Could not check which experiment is in the local database, because "
+                "another process is using it. Try again in a moment."
+            )
+        if not database_belongs_to(owner, Path.cwd(), local_id):
+            _export_latest_snapshot(local_id, **kwargs)
+            return
+    elif owner is not None and not (
+        owner.managed and database_belongs_to(owner, Path.cwd(), owner.local_id)
+    ):
+        _suggest_exporting_a_deployment()
     export_(
         ctx,
         get_exp_variables=lambda: _read_experiment_variables("local"),
         local=True,
         **kwargs,
     )
+
+
+def _suggest_exporting_a_deployment():
+    """Say how to export this directory's studies, which aren't in the database."""
+    directory = Path("data/snapshots")
+    ids = sorted(path.name for path in directory.glob("*") if path.is_dir())
+    ids = [local_id for local_id in ids if list_snapshots(Path.cwd(), local_id)]
+    if ids:
+        log(
+            "NOTE: This exports what is in the local database now, for example from "
+            "psynet debug local. That is not one of this directory's local "
+            f"deployments ({', '.join(ids)}). To export one of them, add --id, for "
+            f"example: psynet export local --id {ids[0]}"
+        )
+
+
+def _export_latest_snapshot(local_id, path, assets, comment, **_):
+    """Export a local deployment that is no longer in the local database.
+
+    The snapshot is loaded into a temporary database, so the local database,
+    and any experiment that is using it, is left alone.
+    """
+    if not snapshots_directory(Path.cwd(), local_id).is_dir():
+        raise click.ClickException(
+            f"There is no local deployment '{local_id}' in this directory. Check the "
+            "ID, and run this command in the study's own directory."
+        )
+    try:
+        snapshot = choose_snapshot(Path.cwd(), local_id, "latest")
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
+    _check_archive_fits_experiment(str(snapshot.path))
+    log(
+        f"The local database doesn't hold local deployment '{local_id}', so its "
+        f"latest snapshot is exported: {snapshot.sequence:06d}, saved at "
+        f"{snapshot.created_at}."
+    )
+
+    export_command = ["export", "local", "--assets", assets]
+    if path is not None:
+        export_command += ["--path", path]
+    if comment is not None:
+        export_command += ["--comment", comment]
+    with _scratch_environment("open the snapshot in") as env:
+        for command in (["load", str(snapshot.path)], export_command):
+            command = [sys.executable, "-c", _PSYNET_CLI_CODE, *command]
+            if subprocess.run(command, env=env).returncode != 0:
+                raise click.ClickException(
+                    f"Exporting snapshot {snapshot.sequence:06d} failed; see above."
+                )
 
 
 @export.command("heroku")

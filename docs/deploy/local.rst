@@ -2,21 +2,10 @@ Local deployments
 =================
 
 Use a local deployment to collect data on one computer, for example in a
-laboratory or in the field. PsyNet saves copies of the database, called
-snapshots, while the study runs. You can stop the study at the end of the day,
-or lose power, and carry on later.
-
-Participants must take part on the computer that runs the study. Phones,
-tablets and other computers on the network are not supported, even if they can
-open the experiment: for example, their browsers block the microphone and
-camera. To use several devices, deploy to a server instead (see
-:doc:`how_deployment_works`).
-
-.. warning::
-
-    Snapshots are not a backup. They stay on this computer, and they don't
-    contain recordings or other asset files. Export your data regularly, and
-    copy the exports somewhere else.
+laboratory or in the field. You start the study with one command, and
+participants take part on that computer. PsyNet saves the study as it goes, so
+you can stop at the end of the day, or lose power, and carry on later. When you
+export, you get a folder with all the answers and recordings.
 
 Run a study
 -----------
@@ -37,8 +26,14 @@ you to check, and prints a link to each. For real participants, open the
 participant link in your own browser on this computer. Open it again for each
 new participant.
 
+Participants can't use their own phones, or other computers on the network, even
+if the link opens there: browsers block the microphone and camera on such links.
+To use several devices, deploy to a server instead (see
+:doc:`how_deployment_works`).
+
 **2. Stop the study.** Press Ctrl-C in the terminal, and wait until the command
-finishes. PsyNet saves a snapshot if the latest one is out of date.
+finishes. PsyNet saves a snapshot, which is a copy of the study's database, if
+the latest one is out of date.
 
 **3. Resume the study.** Run the same command again:
 
@@ -59,18 +54,16 @@ while it is running, from a second terminal:
 
 .. code-block:: bash
 
-    psynet export local
+    psynet export local --id gibbs
 
-The data is saved in ``exports/latest/``. See :ref:`data` for what it contains.
+The answers and recordings are saved in ``exports/latest/``. See :ref:`data` for
+what the folder contains. This works even if you have run or debugged something
+else since: PsyNet then exports the study's latest snapshot.
 
-.. warning::
-
-    Export the data before you run or debug anything else on this computer.
-    That includes debugging this same experiment, or starting it with another
-    ID or an empty database. All of these replace the database that ``psynet
-    export local`` reads. If you have already done one of them, first resume the
-    snapshot that has your data, under the ID that you collected it with. Then
-    export.
+**5. Copy the export to another disk or computer.** Do this after each day of
+testing. The export is your backup: it is complete, whereas the snapshots stay on
+this computer and leave out recordings. It contains participants' data, so keep
+the copy somewhere secure.
 
 Common situations
 -----------------
@@ -86,7 +79,8 @@ which snapshot to resume, or run:
     psynet deploy local --id gibbs --snapshot none
 
 This doesn't delete the earlier snapshots. You can still resume them, but the
-new run becomes the default.
+new run becomes the default, both for resuming and for exporting. Export the
+earlier data first if you want to keep it.
 
 Collect a second wave of participants
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -97,17 +91,16 @@ To collect the second wave in a new, empty database, use a new ID:
 
     psynet deploy local --id gibbs-wave2
 
-Don't use the same ID with ``--snapshot none`` for this. PsyNet always offers
-the most recent snapshot first. If you went back to the first wave to export
-it, the first wave would become the default again, and new participants could
-be added to it by mistake.
+You can then export or resume either wave by its ID. With the same ID and
+``--snapshot none``, you could add new participants to the wrong wave by mistake.
 
 Move or rename the experiment directory
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Stop the study first. The snapshots are inside the directory, so they move with
-it. Then run the same command in the new location. This works only on the same
-computer, because snapshots don't contain recordings.
+it. Then run the same command in the new location. You can't move a study to
+another computer in this way, because snapshots don't contain recordings. Export
+it, and finish it on this computer.
 
 If you moved it while the study was running, stop the study now, and run the
 same command in the new location. PsyNet can't save snapshots in between, and
@@ -251,6 +244,9 @@ them out of Git. They don't contain asset files, such as recordings, which are
 stored separately on the same computer (by default in
 ``~/psynet-data/assets/``). Don't delete those files before you have exported
 them.
+
+Without ``--id``, ``psynet export local`` exports whatever is in the local
+database, such as a debug run.
 
 You can change two settings in ``config.txt``:
 
