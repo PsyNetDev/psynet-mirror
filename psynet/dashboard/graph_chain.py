@@ -18,7 +18,7 @@ shares its conditions with network growth; don't reimplement them here.
 
 from dallinger.models import timenow
 from sqlalchemy import inspect, select
-from sqlalchemy.orm import defer, undefer
+from sqlalchemy.orm import defer, lazyload, undefer
 
 from psynet.data import db
 from psynet.field import PythonObject
@@ -238,7 +238,8 @@ def _node_states(trial_maker, populations, ended, planned):
     ).all()
     if not rows:
         return {}
-    networks = _by_id(network_cls, {row[1] for row in rows})
+    # Heads would bring their contents, which _load_nodes loads in batches.
+    networks = _by_id(network_cls, {row[1] for row in rows}, lazyload(network_cls.head))
     nodes, contents = _load_nodes(
         node_cls,
         [row[0] for row in rows],
@@ -365,8 +366,9 @@ def _waiting_for(trial_maker, population, vertex_id, generation, planned):
     }
 
 
-def _by_id(cls, ids):
-    return {obj.id: obj for obj in cls.query.filter(cls.id.in_(list(ids)))}
+def _by_id(cls, ids, *options):
+    query = cls.query.options(*options).filter(cls.id.in_(list(ids)))
+    return {obj.id: obj for obj in query}
 
 
 def _load_nodes(node_cls, ids, heads):

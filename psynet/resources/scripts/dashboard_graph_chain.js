@@ -425,7 +425,7 @@
             } else if (!missing.size) {
                 html += errorHint;
             }
-        } else if (!incoming.length && (undecided || node.status === "not_started")) {
+        } else if (!incoming.length) {
             html += errorHint;
         }
         const roots = rootBlockers(node);
