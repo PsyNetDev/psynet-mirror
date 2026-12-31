@@ -470,11 +470,6 @@ test("wait_while preserves the submitted page and wakes after async work", { tag
   page,
   context
 }) => {
-  test.fail(
-    ["iphone", "android"].includes(test.info().project.name),
-    "Found with Dallinger#10095: at phone width the hold indicator sits " +
-      "above the bottom of the header."
-  );
   const experimentDir = path.resolve(
     "tests/playwright/experiments/timeline_hold"
   );
@@ -514,55 +509,31 @@ test("wait_while preserves the submitted page and wakes after async work", { tag
     ).toBe(true);
     await expect(experimentPage.locator("#comment-button")).toBeDisabled();
 
-    // The indicator floats, so the preserved page must not shift when it appears.
-    const holdLayout = await experimentPage.evaluate(() => {
-      const mainBody = document.getElementById("main-body");
-      const header = document.getElementById("timeline-header");
-      const region = document.getElementById("timeline-hold-region");
-      return {
-        mainBodyTop: mainBody.getBoundingClientRect().top + window.scrollY,
-        regionPosition: getComputedStyle(region).position,
-        indicatorTop: document
-          .getElementById("psynet-timeline-hold-indicator")
-          .getBoundingClientRect().top,
-        headerBottom: header.getBoundingClientRect().bottom
-      };
-    });
-    expect(holdLayout.mainBodyTop).toBeCloseTo(mainBodyTop, 1);
-    expect(holdLayout.regionPosition).toBe("fixed");
-    expect(holdLayout.indicatorTop).toBeGreaterThanOrEqual(
-      holdLayout.headerBottom
-    );
+    // The indicator follows the content, so the preserved page must neither
+    // shift when it appears nor be covered by it.
+    const holdLayout = () =>
+      experimentPage.evaluate(() => {
+        const mainBody = document.getElementById("main-body");
+        return {
+          mainBodyTop: mainBody.getBoundingClientRect().top + window.scrollY,
+          mainBodyBottom: mainBody.getBoundingClientRect().bottom,
+          indicatorTop: document
+            .getElementById("psynet-timeline-hold-indicator")
+            .getBoundingClientRect().top
+        };
+      });
+    const layout = await holdLayout();
+    expect(layout.mainBodyTop).toBeCloseTo(mainBodyTop, 1);
+    expect(layout.indicatorTop).toBeGreaterThanOrEqual(layout.mainBodyBottom);
 
-    // Narrow pages start right under the progress bar; the chip must still
-    // leave the page's first line of text readable.
     const viewport = experimentPage.viewportSize();
     await experimentPage.setViewportSize({ width: 640, height: 420 });
-    const narrowLayout = await experimentPage.evaluate(() => {
-      const range = document.createRange();
-      const isVisibleText = (node) => {
-        if (!node.textContent.trim()) return false;
-        range.selectNodeContents(node);
-        return range.getBoundingClientRect().height > 0;
-      };
-      const walker = document.createTreeWalker(
-        document.getElementById("main-body"),
-        NodeFilter.SHOW_TEXT,
-        { acceptNode: (node) => (isVisibleText(node) ? 1 : 3) }
-      );
-      const firstText = walker.nextNode();
-      if (!firstText) return null;
-      range.selectNodeContents(firstText);
-      return {
-        firstTextTop: range.getBoundingClientRect().top,
-        indicatorBottom: document
-          .getElementById("psynet-timeline-hold-indicator")
-          .getBoundingClientRect().bottom
-      };
-    });
-    expect(narrowLayout).not.toBeNull();
-    expect(narrowLayout.indicatorBottom).toBeLessThanOrEqual(
-      narrowLayout.firstTextTop
+    await experimentPage.evaluate(() =>
+      window.scrollTo(0, document.documentElement.scrollHeight)
+    );
+    const narrowLayout = await holdLayout();
+    expect(narrowLayout.indicatorTop).toBeGreaterThanOrEqual(
+      narrowLayout.mainBodyBottom
     );
     if (viewport) await experimentPage.setViewportSize(viewport);
 

@@ -81,7 +81,7 @@ Server-side rendering
 * Partial mode renders the internal ``#psynet-timeline-fragment`` payload used
   by ``/response``. Child templates that extend ``timeline-page.html`` are
   rewritten to ``timeline-fragment.html`` so Jinja does not compile Dallinger's
-  layout and then throw it away. Child ``stylesheets`` extras (wait-page CSS,
+  layout and then throw it away. Child ``stylesheets`` extras (such as
   consent stylesheet links) are emitted into ``#psynet-fragment-assets``.
   Complete templates that do not extend the timeline page still render the
   full document, then extract the fragment.
@@ -461,9 +461,11 @@ The server advances to an internal hold checkpoint and returns hold
 configuration on the page (``page.attributes.timeline_hold``) instead of a
 timeline fragment. The browser updates only its
 submission UUID, makes the visible controls inert, and renders a compact status
-indicator in ``#timeline-hold-region``. That region is fixed-position, so the
-indicator floats above the participant's content instead of reflowing it when a
-hold starts or ends. It stacks below the Leave confirmation so an open Leave
+indicator in ``#timeline-hold-region``. That region follows ``#main-body``, so
+the indicator neither covers the participant's content nor moves it when a
+hold starts or ends. On a page longer than the window, the region sticks to the
+window's bottom edge on an opaque strip, and the rest of the page can be
+scrolled clear of it. It stacks below the Leave confirmation so an open Leave
 dialog covers the wait chip.
 
 The visible page retains its own ``window.pageUuid``, ``session_id``,
@@ -517,7 +519,10 @@ stacked group barriers, the overlay stays up and the browser emits
 ``detail.previousHoldId``. ``timelineHoldEnded`` then carries the last hold's
 id. Authors that deliberately want a
 separate waiting screen should use :class:`psynet.page.WaitPage` directly or
-pass it explicitly as ``wait_page``/``waiting_logic``.
+pass it explicitly as ``wait_page``/``waiting_logic``. A wait is often a run of
+short wait pages, each replacing ``#main-body``, so screen readers hear the
+message from ``#psynet-wait-announcement``, which stays in the document and
+changes only when the message does.
 
 By default, holds credit actual participant-visible waiting time up to
 ``max_wait_time``. This may differ from the ``expected_wait`` used for progress,

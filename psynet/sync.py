@@ -1022,7 +1022,7 @@ class Barrier(EltCollection):
         give participants something to do while they wait, such as filler
         trials, and ``waiting_screen`` to show them something. If left at the
         default value of ``None``, the participant sees ``waiting_screen``,
-        or their current page beneath a lightweight waiting indicator.
+        or their current page above a lightweight waiting indicator.
         Several barriers can share the same elements. Keep it atomic, with
         one short trial or page per pass (the loop repeats it), such as
         ``PageMaker(trial_maker.cue_trial, ...)`` in the ``sync_quorum``
@@ -2091,7 +2091,7 @@ class GroupBarrier(Barrier):
         Either a single timeline element or a list of timeline elements (created by ``join``) that is to be displayed
         to the participant while they are waiting at the barrier, for
         example filler trials. If left at ``None``, the participant sees
-        ``waiting_screen``, or their current page beneath a lightweight
+        ``waiting_screen``, or their current page above a lightweight
         waiting indicator. Pass ``waiting_message`` to customize that indicator's
         message. See :class:`Barrier` for where ``waiting_logic`` can go.
 
@@ -3059,7 +3059,7 @@ class Grouper(Barrier):
         Either a single timeline element or a list of timeline elements (created by ``join``) that is to be displayed
         to the participant while they are waiting at the barrier, for
         example filler trials. If left at ``None``, the participant sees
-        ``waiting_screen``, or their current page beneath a lightweight
+        ``waiting_screen``, or their current page above a lightweight
         waiting indicator. See :class:`Barrier` for where ``waiting_logic``
         can go.
 

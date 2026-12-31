@@ -122,9 +122,11 @@ export function activate({root, psynet}) {
             label.textContent = Math.max(left, 1);
         });
         if (line) {
-            line.hidden = left === 0 || Boolean(
+            // Keeps its space, so that hiding it doesn't move the page.
+            var hide = left === 0 || Boolean(
                 submitting() || psynet.timelineHold || (psynet.waiting && psynet.waiting.released)
             );
+            line.style.visibility = hide ? "hidden" : "";
         }
         if (left > 0) timer = window.setTimeout(tick, 250);
         else submit();

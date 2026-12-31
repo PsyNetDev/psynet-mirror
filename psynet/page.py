@@ -355,7 +355,7 @@ def wait_while(
         (their ``current_trial``, which stays their previous trial until the
         next one is cued) and ``group_round`` (that trial's
         :class:`~psynet.sync.SyncGroupRound`, or ``None``). ``waiting_message`` still sets the
-        waiting indicator shown on top. Only used when ``wait_page`` is
+        waiting indicator shown below it. Only used when ``wait_page`` is
         omitted.
 
     Returns

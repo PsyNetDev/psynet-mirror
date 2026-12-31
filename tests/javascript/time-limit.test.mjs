@@ -108,7 +108,7 @@ it("resumes the countdown when the server's deadline is still to come", async ()
 
 it("hides its chip while the group release notice counts down", async () => {
   globalThis.window = { setTimeout, clearTimeout };
-  const element = () => ({ append() {}, setAttribute() {}, remove() {} });
+  const element = () => ({ style: {}, append() {}, setAttribute() {}, remove() {} });
   globalThis.document = {
     dispatchEvent: () => true,
     createElement: element,
@@ -121,10 +121,10 @@ it("hides its chip while the group release notice counts down", async () => {
   const config = { timeLimit: { secondsLeft: 10, text: "{SECONDS} s left" } };
   const deactivate = start(root, config.timeLimit, psynet);
   try {
-    assert.equal(chip.hidden, false);
+    assert.equal(chip.style.visibility, "");
     psynet.waiting.released = true;
     await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal(chip.hidden, true);
+    assert.equal(chip.style.visibility, "hidden");
   } finally {
     deactivate();
   }

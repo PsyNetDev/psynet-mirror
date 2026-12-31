@@ -395,7 +395,7 @@ Time limits
 -----------
 
 Pass ``time_limit`` to any :class:`~psynet.timeline.Page` to allow only that
-many seconds on it. The page shows "15 s left" at the top, where waiting
+many seconds on it. The page shows "15 s left" below its content, where waiting
 messages also appear, counting down, and when time runs out it submits
 ``time_limit_answer`` for the participant:
 

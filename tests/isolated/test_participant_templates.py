@@ -246,7 +246,6 @@ def test_media_loading_survives_a_missing_progress_bar():
 
 
 def test_media_bar_does_not_animate_through_colours():
-    """The gradient splash animation belongs to the wait page, not a 6px bar."""
     js = (resources.files("psynet") / "resources/scripts/psynet.js").read_text(
         encoding="utf-8"
     )
@@ -677,16 +676,6 @@ def test_jspsych_stage_uses_the_graphic_chrome_token():
     assert "var(--psynet-graphic-vertical-chrome)" in css[start:end]
 
 
-def test_wait_page_fills_space_before_the_footer():
-    source = (resources.files("psynet") / "templates" / "wait-page.html").read_text(
-        encoding="utf-8"
-    )
-    assert "#timeline-root:not(:has(#footer))" in source
-    assert "var(--psynet-media-progress-height)" in source
-    assert "min-height: 0" in source
-    assert "--psynet-footer-" not in source
-
-
 def test_timeline_fragment_parent_keeps_child_stylesheet_extras():
     fragment = (
         resources.files("psynet") / "templates" / "timeline-fragment.html"
@@ -708,7 +697,7 @@ def test_reduced_motion_does_not_freeze_every_animation():
     )
     start = css.index("@media (prefers-reduced-motion: reduce)")
     block = css[start : start + 600]
-    assert ".colorfadeanim" in block
+    assert "#wait-page .spinner-border" in block
     assert "*," not in block
     assert "*::before" not in block
     assert "!important" not in block
@@ -902,7 +891,7 @@ def test_hold_chip_stacks_under_the_leave_modal():
     )
     hold_block = template[
         template.index("#timeline-hold-region {") : template.index(
-            "#timeline-hold-region:empty"
+            "#timeline-hold-region > *"
         )
     ]
     modal_block = css[

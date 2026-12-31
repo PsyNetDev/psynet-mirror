@@ -2132,9 +2132,21 @@
       );
     };
 
+    // The announcement lives outside the timeline fragment, so a run of wait
+    // pages with the same message is read out once rather than every time.
+    psynet.announceWaitPage = function () {
+      let announcement = document.getElementById("psynet-wait-announcement");
+      let message =
+        document.getElementById("wait-page")?.textContent.trim() || "";
+      if (announcement && announcement.textContent !== message) {
+        announcement.textContent = message;
+      }
+    };
+
     psynet.finalizePageReady = async function () {
       const generation = psynet.pageModuleGeneration;
       await new Promise((resolve) => setTimeout(resolve, 0));
+      psynet.announceWaitPage();
       psynet.setPageReady(true);
       await psynet.trial.registerEvent("pageReady");
       let hold = psynet.page.attributes?.timeline_hold;

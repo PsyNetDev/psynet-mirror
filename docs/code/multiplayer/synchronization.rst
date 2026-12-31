@@ -15,7 +15,7 @@ Forming groups
 
 :class:`~psynet.sync.SimpleGrouper` waits until enough participants are
 waiting, then randomly splits them into groups. Participants stay on their
-current page, under a waiting indicator, until their group is formed, unless
+current page, above a waiting indicator, until their group is formed, unless
 the grouper has a ``waiting_screen`` (see below).
 
 ``group_type``

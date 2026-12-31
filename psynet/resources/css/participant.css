@@ -1038,14 +1038,23 @@ textarea:focus-visible,
 }
 
 /* ------------------------------------------------------------------ */
-/* Animated splash / wait screens                                      */
+/* Wait screens                                                        */
 /* ------------------------------------------------------------------ */
 
-.colorfadeanim {
-    background-image: linear-gradient(-45deg, #ee7752, #e73c7e, #23a6d5, #23d5ab);
-    background-size: 400% 400%;
-    animation: psynet-gradient 15s ease infinite;
-    color: #fff;
+#wait-page {
+    text-align: center;
+}
+
+#wait-page p {
+    margin: 1.25rem 0 0;
+    max-width: none;
+    text-wrap: balance;
+}
+
+/* A wait is often a run of short wait pages, so don't dim the card each time
+   one replaces another. */
+body.timeline-transition-pending #main-body:has(> #wait-page) {
+    opacity: 1;
 }
 
 /*
@@ -1131,18 +1140,10 @@ textarea:focus-visible,
     mix-blend-mode: screen;
 }
 
-@keyframes psynet-gradient {
-    0% { background-position: 0% 50%; }
-    50% { background-position: 100% 50%; }
-    100% { background-position: 0% 50%; }
-}
-
 @media (prefers-reduced-motion: reduce) {
-    .colorfadeanim {
+    /* The message says enough by itself. */
+    #wait-page .spinner-border {
         animation: none;
-        background-image: none;
-        background-color: var(--psynet-accent);
-        color: var(--psynet-accent-contrast);
     }
 
     .psynet-tooltip__content {
@@ -1153,8 +1154,4 @@ textarea:focus-visible,
 /* Countdown added by Page(time_limit=...) when the page has no countdown of its own. */
 .psynet-time-limit {
     font-variant-numeric: tabular-nums;
-}
-
-.psynet-time-limit[hidden] {
-    display: none;
 }

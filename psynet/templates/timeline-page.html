@@ -26,43 +26,60 @@
             pointer-events: none;
         }
 
-        /* The indicator floats over the page so that starting or ending a hold
-           never reflows the participant's content. It clears the progress bar
-           and sits inside the top margin of #main-body when unscrolled. */
+        /* Waiting messages follow the page's content, so they never cover it.
+           When the content runs past the window, they stay at the window's
+           bottom edge on a strip in the page's colour, which ends the visible
+           content above them; the rest can still be scrolled into view.
+           Being below the content, they appear and go without moving it. */
         #timeline-hold-region {
-            align-items: center;
-            display: flex;
-            flex-direction: column;
-            gap: 0.5rem;
-            justify-content: center;
-            left: 0;
-            padding: 0 1rem;
-            pointer-events: none;
-            position: fixed;
-            right: 0;
-            top: {% if config.show_progress_bar %}1.5rem{% else %}0.5rem{% endif %};
+            background: var(--psynet-page-bg);
+            bottom: 0;
+            display: grid;
+            justify-items: center;
+            padding: 0 0.75rem;
+            position: sticky;
             /* Below #early-exit-modal (1050) so Leave confirmation covers the
                wait chip. Leave stays clickable during a hold. */
             z-index: 1040;
         }
 
-        #timeline-hold-region:empty {
-            display: none;
+        /* A countdown and the waiting message that follows it share one
+           place. The margins are here so that an empty region has no height. */
+        #timeline-hold-region > * {
+            grid-area: 1 / 1;
+            margin-block: 0.5rem 0.75rem;
+        }
+
+        /* Keep a focused control above the strip. */
+        html:has(#timeline-hold-region > *) {
+            scroll-padding-bottom: 4rem;
         }
 
         #psynet-timeline-hold-indicator,
         .psynet-status-chip {
-            align-items: center;
             background: var(--bs-body-bg);
             border: 1px solid var(--bs-border-color);
-            border-radius: 999px;
+            border-radius: 1.5rem;
             box-shadow: 0 0.25rem 1rem rgba(0, 0, 0, 0.12);
             color: var(--bs-body-color);
             display: flex;
             gap: 0.6rem;
-            max-width: 100%;
+            max-height: 40vh;
+            max-width: min(100%, var(--psynet-measure));
+            overflow-y: auto;
             padding: 0.65rem 1rem;
             pointer-events: auto;
+        }
+
+        /* Centred, but still scrollable from the first line when too tall. */
+        #psynet-timeline-hold-indicator > *,
+        .psynet-status-chip > * {
+            flex-shrink: 0;
+            margin-block: auto;
+        }
+
+        #psynet-timeline-hold-indicator > .psynet-timeline-hold-message {
+            flex-shrink: 1;
         }
 
         /* A hold without a message (a brief catch-up wait) shows the spinner
@@ -135,28 +152,6 @@
                 font-size: 0.75rem;
                 padding: 0.12rem 0.7rem;
             }
-
-            /* Narrow pages start right under the progress bar, so the hold
-               chip takes the arrival notice's compact size and place there. */
-            #timeline-hold-region {
-                top: 0.2rem;
-            }
-
-            #psynet-timeline-hold-indicator,
-            .psynet-status-chip {
-                font-size: 0.8rem;
-                gap: 0.4rem;
-                padding: 0.28rem 0.8rem;
-            }
-
-            #psynet-timeline-hold-indicator .spinner-border-sm {
-                --bs-spinner-height: 0.75rem;
-                --bs-spinner-width: 0.75rem;
-            }
-
-            body.timeline-held #timeline-progress-label {
-                display: none;
-            }
         }
     </style>
 
@@ -215,8 +210,8 @@
            extend timeline-page.html are rewritten to timeline-fragment.html. #}
         <div id="psynet-timeline-fragment">
             {{ timeline_header() }}
-            {{ timeline_hold_region() }}
             {{ timeline_main_body() }}
+            {{ timeline_hold_region() }}
             {{ timeline_footer() }}
             {% if show_early_exit_button %}
                 {{ early_exit_modal(participant.assignment_id) }}
@@ -228,10 +223,11 @@
            The browser-detect markup stays outside the fragment so that in-place
            transitions do not duplicate it. #}
         {{ browser_detect.body() }}
+        <div id="psynet-wait-announcement" class="visually-hidden" role="status"></div>
         <div id="timeline-root">
             {{ timeline_header() }}
-            {{ timeline_hold_region() }}
             {{ timeline_main_body() }}
+            {{ timeline_hold_region() }}
 
             {% block modals %}
                 {% if show_early_exit_button %}

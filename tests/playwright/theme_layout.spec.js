@@ -37,9 +37,14 @@ const WAIT_PAGE_TEMPLATE = fs.readFileSync(
   path.resolve("psynet/templates/wait-page.html"),
   "utf8"
 );
-const WAIT_PAGE_CSS = WAIT_PAGE_TEMPLATE.match(
-  /<style[^>]*>([\s\S]*?)<\/style>/
-)[1];
+const WAIT_PAGE_HTML = WAIT_PAGE_TEMPLATE.match(
+  /{% block main_body %}([\s\S]*?){% endblock %}/
+)[1]
+  .replace(/{#[\s\S]*?#}/g, "")
+  .replace("{{ content }}", "Please wait for the next participant.");
+const TIMELINE_CSS = fs
+  .readFileSync(path.resolve("psynet/templates/timeline-page.html"), "utf8")
+  .match(/<style>\s*(body\.timeline-held[\s\S]*?)<\/style>/)[1];
 
 async function renderTheme(
   page,
@@ -254,7 +259,6 @@ for (const viewport of [
           viewport,
           includeBootstrap: true,
           scripts: [LAYOUT_JS],
-          extraCss: WAIT_PAGE_CSS,
           html: `
             <div id="timeline-root">
               <div id="timeline-header" class="header">
@@ -262,7 +266,7 @@ for (const viewport of [
               </div>
               <div id="main-body" class="container psynet-surface"
                    data-expect-scrolling="false">
-                <div id="wait-page"><p>Please wait for the next participant.</p></div>
+                ${WAIT_PAGE_HTML}
               </div>
               ${footer}
             </div>`
@@ -283,6 +287,132 @@ for (const viewport of [
     );
   }
 }
+
+for (const viewport of [
+  { width: 1280, height: 720, label: "desktop" },
+  { width: 390, height: 760, label: "phone" }
+]) {
+  for (const fontSize of ["100%", "200%"]) {
+    test(
+      `waiting message never covers the page on a ${viewport.label} with ${fontSize} text`,
+      { tag: "@both" },
+      async ({ page }) => {
+        await renderTheme(page, {
+          viewport,
+          includeBootstrap: true,
+          extraCss: `${TIMELINE_CSS}
+            :root { font-size: ${fontSize}; scroll-behavior: auto; }`,
+          html: `
+            <div id="timeline-root">
+              <div id="timeline-header" class="header"><div class="progress"></div></div>
+              <div id="main-body" class="container psynet-surface">
+                <h2>Instructions</h2>
+                <div id="paragraphs"></div>
+                <p id="last-line">The last line.</p>
+              </div>
+              <div id="timeline-hold-region">
+              </div>
+              <nav id="footer" class="navbar"><button id="leave">Leave</button></nav>
+            </div>`
+        });
+
+        const measured = await page.evaluate(() => {
+          const byId = (id) => document.getElementById(id);
+          const region = byId("timeline-hold-region");
+          const body = byId("main-body");
+          const box = (element) => element.getBoundingClientRect();
+          const show = () => {
+            region.innerHTML = `
+              <div id="psynet-timeline-hold-indicator" role="status">
+                <span class="spinner-border spinner-border-sm"></span>
+                <span class="psynet-timeline-hold-message">
+                  <span class="psynet-timeline-hold-title">${"Waiting for the other members of your group. ".repeat(4)}</span>
+                </span>
+              </div>`;
+          };
+          const hide = () => (region.innerHTML = "\n");
+          const results = { emptyHeight: box(region).height, cases: [] };
+          for (const paragraphs of [1, 30]) {
+            byId("paragraphs").innerHTML = "<p>Some text to read.</p>".repeat(paragraphs);
+            for (const position of [0, 0.5]) {
+              hide();
+              window.scrollTo(0, position * document.documentElement.scrollHeight);
+              const before = box(body).top;
+              show();
+              const during = box(body).top;
+              const strip = box(region);
+              // Scrolled to the end, everything is clear of the message.
+              const scrollY = window.scrollY;
+              window.scrollTo(0, document.documentElement.scrollHeight);
+              const end = {
+                gapAbove: box(region).top - box(byId("last-line")).bottom,
+                gapBelow: box(byId("footer")).top - box(region).bottom
+              };
+              window.scrollTo(0, scrollY);
+              hide();
+              results.cases.push({
+                moved: Math.max(
+                  Math.abs(during - before),
+                  Math.abs(box(body).top - before)
+                ),
+                // Below the content, or docked at the bottom, full width.
+                gap: strip.top - before - body.offsetHeight,
+                docked: Math.abs(strip.bottom - window.innerHeight) < 1,
+                width: strip.width,
+                height: strip.height,
+                sideways: document.documentElement.scrollWidth,
+                ...end
+              });
+            }
+          }
+          return results;
+        });
+
+        expect(measured.emptyHeight).toBe(0);
+        for (const result of measured.cases) {
+          expect(result.moved).toBeLessThan(1);
+          expect(result.gap >= 0 || result.docked).toBe(true);
+          expect(result.width).toBeCloseTo(viewport.width, 0);
+          expect(result.height).toBeLessThan(viewport.height / 2);
+          expect(result.sideways).toBeLessThanOrEqual(viewport.width);
+          expect(result.gapAbove).toBeGreaterThanOrEqual(0);
+          expect(result.gapBelow).toBeGreaterThanOrEqual(-1);
+        }
+      }
+    );
+  }
+}
+
+test(
+  "a run of wait pages is announced once",
+  { tag: "@both" },
+  async ({ page }) => {
+    const start = PSYNET_JS.indexOf("psynet.announceWaitPage = function");
+    const source = PSYNET_JS.slice(
+      start,
+      PSYNET_JS.indexOf("psynet.finalizePageReady", start)
+    );
+    await page.setContent(`
+      <div id="psynet-wait-announcement" role="status"></div>
+      <div id="main-body"></div>`);
+    await page.addScriptTag({ content: `window.psynet = {}; ${source}` });
+    const announced = await page.evaluate(async (waitPage) => {
+      const status = document.getElementById("psynet-wait-announcement");
+      const body = document.getElementById("main-body");
+      const heard = [];
+      new MutationObserver(() => heard.push(status.textContent)).observe(status, {
+        childList: true
+      });
+      for (const html of [waitPage, waitPage, "<p>Next page</p>"]) {
+        body.innerHTML = html;
+        psynet.announceWaitPage();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      return heard;
+    }, WAIT_PAGE_HTML);
+    expect(announced).toEqual(["Please wait for the next participant.", ""]);
+  }
+);
 
 test(
   "Prolific exit control is usable on a phone",
@@ -369,6 +499,7 @@ test(
     await page.emulateMedia({ reducedMotion: "reduce" });
     await renderTheme(page, {
       viewport: { width: 800, height: 600 },
+      includeBootstrap: true,
       extraCss: `
         @keyframes stimulus-pulse {
           from { opacity: 0.25; }
@@ -376,12 +507,13 @@ test(
         }
         #stimulus { animation: stimulus-pulse 2s infinite; }`,
       html: `
-        <div class="colorfadeanim" id="theme-chrome">Waiting</div>
+        ${WAIT_PAGE_HTML}
         <div id="stimulus">Animated experiment stimulus</div>`
     });
 
     const animations = await page.evaluate(() => ({
-      chrome: getComputedStyle(document.getElementById("theme-chrome")).animationName,
+      chrome: getComputedStyle(document.querySelector("#wait-page .spinner-border"))
+        .animationName,
       stimulus: getComputedStyle(document.getElementById("stimulus")).animationName
     }));
     expect(animations.chrome).toBe("none");

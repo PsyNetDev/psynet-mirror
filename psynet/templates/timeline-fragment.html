@@ -16,7 +16,7 @@
     with context %}
 
 {# Children of timeline-page.html may override these. Empty here so extras
-   such as wait-page CSS are only the child's additions, not the document head. #}
+   such as consent stylesheets are only the child's additions, not the document head. #}
 {% block title %}{% endblock %}
 {% block head %}{% endblock %}
 {% block libs %}{% endblock %}
@@ -25,7 +25,6 @@
 
 <div id="psynet-timeline-fragment">
     {{ timeline_header() }}
-    {{ timeline_hold_region() }}
     <div id="main-body" class="container psynet-surface" style="clear: both;"
          data-page-ready="false"
          data-expect-scrolling="{{ page.expect_scrolling | tojson }}">
@@ -55,6 +54,7 @@
             </div>
         </div>
     </div>
+    {{ timeline_hold_region() }}
     {{ timeline_footer() }}
     {% if show_early_exit_button %}
         {{ early_exit_modal(participant.assignment_id) }}
