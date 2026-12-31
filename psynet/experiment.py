@@ -153,7 +153,7 @@ from .recruiters import (  # noqa: F401
     named_recruiter_class,
 )
 from .redis import redis_vars
-from .renames import bridge_renamed_members
+from .renames import bridge_renamed_members, renamed_arguments
 from .serialize import serialize, unserialize
 from .server_logs import recorded_dozzle_url
 from .static_resources import (
@@ -6959,12 +6959,14 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         return success_response()
 
     @experiment_route("/chain/<int:chain_id>/grow", methods=["POST"])
-    @experiment_route(
-        "/network/<int:chain_id>/grow", methods=["POST"]
-    )  # until PsyNet 16
+    @experiment_route(  # until PsyNet 16
+        "/network/<int:chain_id>/grow",
+        methods=["POST"],
+    )
     @classmethod
     @login_required
     @with_transaction
+    @renamed_arguments(network_id="chain_id")
     def grow_chain(cls, chain_id):
         exp = get_experiment()
 
@@ -6988,6 +6990,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @staticmethod
     @login_required
     @with_transaction
+    @renamed_arguments(network_id="chain_id")
     def call_async_post_grow(chain_id):
         from .trial.main import BaseChainTrialMaker
 

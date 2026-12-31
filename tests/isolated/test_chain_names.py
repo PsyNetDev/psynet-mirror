@@ -333,6 +333,10 @@ with pytest.warns(FutureWarning) as growth_warnings:
         def grow_networks():
             OldExperiment.grown.append(True)
 
+        @classmethod
+        def grow_network(cls, network_id):
+            return "grown", network_id
+
 
 def test_old_definitions_around_growth_warn():
     messages = " ".join(str(w.message) for w in growth_warnings)
@@ -345,6 +349,8 @@ def test_an_old_experiment_growth_hook_is_polled():
     assert OldExperiment.grow_chains is not Experiment.grow_chains
     OldExperiment.grow_chains()
     assert OldExperiment.grown == [True]
+    # The route passes the argument by its new name.
+    assert OldExperiment.grow_chain(chain_id=1) == ("grown", 1)
 
 
 def test_trial_maker_overrides_under_old_names():

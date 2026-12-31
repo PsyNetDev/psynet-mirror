@@ -66,7 +66,16 @@ def renamed_arguments(**renames):
     return decorator
 
 
-def bridge_renamed_constructor_arguments(cls, renames):
+#: New to old names of the arguments of the methods that experiments override.
+_OLD_ARGUMENT_NAMES = {
+    "chain": "network",
+    "chain_id": "network_id",
+    "chain_ids": "network_ids",
+    "chain_cls": "network_cls",
+}
+
+
+def bridge_renamed_constructor_arguments(cls):
     """Let constructors that name an argument the old way receive the new name.
 
     PsyNet creates objects of an experiment's classes, and passes arguments by
@@ -76,27 +85,33 @@ def bridge_renamed_constructor_arguments(cls, renames):
     """
     for klass in cls.__mro__:
         init = klass.__dict__.get("__init__")
-        if not inspect.isfunction(init) or klass.__module__.startswith("dallinger."):
-            continue
-        parameters = inspect.signature(init).parameters
-        old_names = {
-            new: old
-            for old, new in renames.items()
-            if old in parameters and new not in parameters
-        }
-        if not old_names or hasattr(init, "_takes_new_names"):
-            continue
-        for new, old in old_names.items():
-            _warn(f"The {old} argument of {klass.__name__}", new)
-        klass.__init__ = _translate_arguments(init, old_names)
+        if inspect.isfunction(init) and not klass.__module__.startswith("dallinger."):
+            bridged = _accept_new_arguments(init)
+            if bridged is not init:
+                _warn(f"The network argument of {klass.__name__}", "chain")
+                klass.__init__ = bridged
 
 
-def _translate_arguments(init, old_names):
-    @functools.wraps(init)
+def _accept_new_arguments(member):
+    """Let a function that has parameters with old names receive the new ones."""
+    if isinstance(member, (classmethod, staticmethod)):
+        return type(member)(_accept_new_arguments(member.__func__))
+    if not inspect.isfunction(member) or hasattr(member, "_accepts_new_arguments"):
+        return member
+    parameters = inspect.signature(member).parameters
+    old_names = {
+        new: old
+        for new, old in _OLD_ARGUMENT_NAMES.items()
+        if old in parameters and new not in parameters
+    }
+    if not old_names:
+        return member
+
+    @functools.wraps(member)
     def wrapper(*args, **kwargs):
-        return init(*args, **{old_names.get(k, k): v for k, v in kwargs.items()})
+        return member(*args, **{old_names.get(k, k): v for k, v in kwargs.items()})
 
-    wrapper._takes_new_names = True
+    wrapper._accepts_new_arguments = True
     return wrapper
 
 
@@ -188,5 +203,5 @@ def bridge_renamed_members(cls, renames):
                 continue
             if has_old:
                 _warn(f"{klass.__name__}.{old}", new)
-                setattr(klass, new, klass.__dict__[old])
+                setattr(klass, new, _accept_new_arguments(klass.__dict__[old]))
             setattr(klass, old, _RenamedMember(klass, old, new))

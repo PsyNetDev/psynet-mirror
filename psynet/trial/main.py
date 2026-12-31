@@ -4761,7 +4761,7 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         bridge_renamed_members(cls, _RENAMED_NODE_MEMBERS)
-        bridge_renamed_constructor_arguments(cls, {"network": "chain"})
+        bridge_renamed_constructor_arguments(cls)
 
     trial_maker_id = Column(String, index=True)
     module_id = Column(String, index=True)
