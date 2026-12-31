@@ -55,6 +55,26 @@ def test_old_class_names(module, old, new):
     assert cls.__mapper__.polymorphic_identity == f"{module.__name__}.{old}"
 
 
+# PsyNet 14 modules that only imported these classes; experiments import them from there.
+REEXPORTED_CLASSES = [
+    ("audio_gibbs", "AudioGibbsNetwork", "AudioGibbsChain"),
+    ("media_gibbs", "GibbsNetwork", "GibbsChain"),
+    ("record", "ImitationChainNetwork", "ImitationChain"),
+    ("audio", "MediaImitationChainNetwork", "MediaImitationChain"),
+    ("video", "MediaImitationChainNetwork", "MediaImitationChain"),
+] + [
+    (module, "ChainNetwork", "Chain")
+    for module in ["gibbs", "graph", "imitation_chain", "mcmcp", "staircase", "static"]
+]
+
+
+@pytest.mark.parametrize("module, old, new", REEXPORTED_CLASSES)
+def test_old_class_names_where_they_were_reexported(module, old, new):
+    module = importlib.import_module(f"psynet.trial.{module}")
+    with pytest.warns(FutureWarning, match=f"{old} has been renamed to {new}"):
+        assert getattr(module, old) is getattr(module, new)
+
+
 def test_unknown_module_attribute():
     with pytest.raises(AttributeError, match="no attribute 'NoSuchName'"):
         importlib.import_module("psynet.trial.chain").NoSuchName
@@ -154,6 +174,53 @@ with pytest.warns(FutureWarning, match="PlainMixin.async_post_grow_network"):
         async_post_grow_cpu_heavy = False
 
 
+class OldNameMixin:
+    def async_post_grow_network(self):
+        super().async_post_grow_network()
+        self.ran.append("old mixin")
+
+
+class NewNameMixin:
+    def async_post_grow(self):
+        super().async_post_grow()
+        self.ran.append("new mixin")
+
+
+with pytest.warns(FutureWarning, match="async_post_grow_network has been renamed"):
+
+    class OldThenNewMixin(OldNameMixin, NewNameMixin, Chain):
+        async_post_grow_cpu_heavy = False
+        ran = []
+
+        def async_post_grow(self):
+            super().async_post_grow()
+            self.ran.append("class")
+
+    class NewThenOldMixin(NewNameMixin, OldNameMixin, Chain):
+        async_post_grow_cpu_heavy = False
+        ran = []
+
+        def async_post_grow_network(self):
+            super().async_post_grow_network()
+            self.ran.append("class")
+
+
+class StaticMethod(Chain):
+    @staticmethod
+    def balance_across_chains(values):
+        return values
+
+
+class ClassMethod(Chain):
+    @classmethod
+    def balance_across_chains(cls, values):
+        return cls, values
+
+
+class ClassValued(GibbsTrialMaker):
+    default_chain_class = BothHooks
+
+
 def test_overrides_under_old_names_warn_where_they_are_defined():
     messages = [str(w.message) for w in definition_warnings]
     assert {w.filename for w in definition_warnings} == {__file__}
@@ -170,7 +237,8 @@ def test_overrides_under_old_names_warn_where_they_are_defined():
 def test_overrides_under_old_names_are_used():
     assert OldHooks.run_async_post_grow is True
     assert MixedIn.async_post_grow(None) == "mixin"
-    assert TrialNetwork.run_async_post_grow_network is None
+    with pytest.warns(FutureWarning, match="TrialNetwork.run_async_post_grow_network"):
+        assert TrialNetwork.run_async_post_grow_network is None
     assert BothHooks.async_post_grow is BothHooks.async_post_grow_network
 
 
@@ -190,6 +258,41 @@ def test_trial_maker_overrides_under_old_names():
     maker = OldMaker.__new__(OldMaker)
     with pytest.warns(FutureWarning, match="GibbsTrialMaker.default_network_class"):
         assert maker.default_chain_class is OldHooks
+
+
+@pytest.mark.parametrize(
+    "cls, order",
+    [
+        (OldThenNewMixin, ["new mixin", "old mixin", "class"]),
+        (NewThenOldMixin, ["old mixin", "new mixin", "class"]),
+    ],
+)
+@pytest.mark.parametrize("name", ["async_post_grow", "async_post_grow_network"])
+@pytest.mark.filterwarnings("ignore:.*has been renamed to:FutureWarning")
+def test_mixins_and_classes_may_use_different_names(cls, order, name):
+    cls.ran.clear()
+    getattr(cls.__new__(cls), name)()
+    assert cls.ran == order
+
+
+def test_old_names_of_plain_attributes_can_be_set_and_read_on_instances():
+    maker = GibbsTrialMaker.__new__(GibbsTrialMaker)
+    with pytest.warns(FutureWarning, match="randomize_dimension_order_per_network"):
+        maker.randomize_dimension_order_per_network = True
+    assert maker.randomize_dimension_order_per_chain is True
+    maker.randomize_dimension_order_per_chain = "changed"
+    with pytest.warns(FutureWarning, match="randomize_dimension_order_per_network"):
+        assert maker.randomize_dimension_order_per_network == "changed"
+
+
+def test_every_kind_of_member_works_by_its_old_name():
+    with pytest.warns(FutureWarning, match="StaticMethod.balance_across_networks"):
+        assert StaticMethod.__new__(StaticMethod).balance_across_networks([1]) == [1]
+    with pytest.warns(FutureWarning, match="ClassMethod.balance_across_networks"):
+        assert ClassMethod.balance_across_networks([1]) == (ClassMethod, [1])
+    maker = ClassValued.__new__(ClassValued)
+    with pytest.warns(FutureWarning, match="ClassValued.default_network_class"):
+        assert maker.default_network_class is BothHooks
 
 
 OLD_ARGUMENTS = [
@@ -243,27 +346,68 @@ def test_every_constructor_that_names_an_argument_takes_its_old_name(maker_class
             maker_class(**{old: None})
 
 
-def test_old_arguments_of_a_create_and_rate_trial_maker():
-    with pytest.warns(FutureWarning, match="wait_for_networks"):
-        maker = CreateAndRateMaker(
-            id_="names",
-            n_creators=2,
-            n_raters=2,
-            node_class=CreateAndRateNode,
-            creator_class=Creator,
-            rater_class=Rater,
-            rate_mode="select",
-            include_previous_iteration=False,
-            target_selection_method="all",
-            start_nodes=[CreateAndRateNode(context={}, seed={})],
-            chain_type="across",
+class ExplicitMaker(ImitationChainTrialMaker):
+    """An experiment's own trial maker, which names an argument the old way."""
+
+    def __init__(
+        self,
+        *,
+        id_,
+        node_class,
+        trial_class,
+        chain_type,
+        max_nodes_per_chain,
+        trials_per_node=None,
+        wait_for_networks=False,
+    ):
+        super().__init__(
+            id_=id_,
+            node_class=node_class,
+            trial_class=trial_class,
+            chain_type=chain_type,
+            trials_per_node=trials_per_node,
+            max_nodes_per_chain=max_nodes_per_chain,
+            wait_for_networks=wait_for_networks,
             expected_trials_per_participant=1,
             max_trials_per_participant=1,
             chains_per_experiment=1,
-            max_nodes_per_chain=2,
             recruit_mode="n_trials",
-            wait_for_networks=True,
         )
+
+
+class CreateAndRateExplicitMaker(CreateAndRateTrialMakerMixin, ExplicitMaker):
+    pass
+
+
+@pytest.mark.parametrize(
+    "maker_class, argument",
+    [
+        (CreateAndRateMaker, "wait_for_networks"),
+        (CreateAndRateExplicitMaker, "wait_for_networks"),
+        (CreateAndRateExplicitMaker, "wait_for_chains"),
+    ],
+)
+def test_old_arguments_of_a_create_and_rate_trial_maker(maker_class, argument):
+    kwargs = dict(
+        id_="names",
+        n_creators=2,
+        n_raters=2,
+        node_class=CreateAndRateNode,
+        creator_class=Creator,
+        rater_class=Rater,
+        rate_mode="select",
+        include_previous_iteration=False,
+        target_selection_method="all",
+        start_nodes=[CreateAndRateNode(context={}, seed={})],
+        chain_type="across",
+        expected_trials_per_participant=1,
+        max_trials_per_participant=1,
+        chains_per_experiment=1,
+        max_nodes_per_chain=2,
+        recruit_mode="n_trials",
+    )
+    with pytest.warns(FutureWarning, match="wait_for_networks"):
+        maker = maker_class(**kwargs, **{argument: True})
     assert maker.wait_for_chains is True
 
 

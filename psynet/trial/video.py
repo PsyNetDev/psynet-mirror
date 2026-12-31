@@ -70,5 +70,9 @@ class CameraImitationChainTrialMaker(MediaImitationChainTrialMaker):
 
 
 __getattr__ = renamed_classes(
-    __name__, {"CameraImitationChainNetwork": "CameraImitationChain"}
+    __name__,
+    {
+        "CameraImitationChainNetwork": "CameraImitationChain",
+        "MediaImitationChainNetwork": "MediaImitationChain",
+    },
 )

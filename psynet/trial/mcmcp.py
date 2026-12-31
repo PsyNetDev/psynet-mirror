@@ -193,4 +193,6 @@ class MCMCPTrialMaker(ChainTrialMaker):
         return MCMCPChain
 
 
-__getattr__ = renamed_classes(__name__, {"MCMCPNetwork": "MCMCPChain"})
+__getattr__ = renamed_classes(
+    __name__, {"MCMCPNetwork": "MCMCPChain", "ChainNetwork": "Chain"}
+)

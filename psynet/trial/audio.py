@@ -68,5 +68,9 @@ class AudioImitationChainTrialMaker(MediaImitationChainTrialMaker):
 
 
 __getattr__ = renamed_classes(
-    __name__, {"AudioImitationChainNetwork": "AudioImitationChain"}
+    __name__,
+    {
+        "AudioImitationChainNetwork": "AudioImitationChain",
+        "MediaImitationChainNetwork": "MediaImitationChain",
+    },
 )

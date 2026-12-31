@@ -445,4 +445,6 @@ class GibbsTrialMaker(ChainTrialMaker):
         return GibbsChain
 
 
-__getattr__ = renamed_classes(__name__, {"GibbsNetwork": "GibbsChain"})
+__getattr__ = renamed_classes(
+    __name__, {"GibbsNetwork": "GibbsChain", "ChainNetwork": "Chain"}
+)

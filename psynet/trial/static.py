@@ -11,6 +11,7 @@ from typing import Callable, List, Literal, Optional, Sequence, Union
 
 from flask import has_app_context
 
+from psynet.renames import renamed_classes
 from psynet.trial.chain import (
     Candidate,
     Chain,
@@ -1012,3 +1013,6 @@ class StaticNode(ChainNode):
 
     def create_definition_from_seed(self, seed, experiment, participant):
         return None
+
+
+__getattr__ = renamed_classes(__name__, {"ChainNetwork": "Chain"})

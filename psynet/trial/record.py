@@ -266,5 +266,9 @@ class MediaImitationChainTrialMaker(ImitationChainTrialMaker):
 
 
 __getattr__ = renamed_classes(
-    __name__, {"MediaImitationChainNetwork": "MediaImitationChain"}
+    __name__,
+    {
+        "MediaImitationChainNetwork": "MediaImitationChain",
+        "ImitationChainNetwork": "ImitationChain",
+    },
 )

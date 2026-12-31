@@ -4,7 +4,7 @@ from typing import Callable, Literal, Optional, Sequence, Type, Union
 from sqlalchemy import Boolean, Column, Float, Integer, String
 
 from ..field import PythonObject
-from ..renames import renamed_arguments
+from ..renames import renamed_arguments, renamed_classes
 from ..sync import LateAction
 from ..utils import NoArgumentProvided, get_args
 from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
@@ -315,3 +315,6 @@ class GeometricStaircaseTrialMaker(ChainTrialMaker):
             return None
         else:
             return mean(scores)
+
+
+__getattr__ = renamed_classes(__name__, {"ChainNetwork": "Chain"})

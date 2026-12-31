@@ -669,6 +669,7 @@ class VideoGibbsTrialMaker(MediaGibbsTrialMaker):
 __getattr__ = renamed_classes(
     __name__,
     {
+        "GibbsNetwork": "GibbsChain",
         "MediaGibbsNetwork": "MediaGibbsChain",
         "AudioGibbsNetwork": "AudioGibbsChain",
         "ImageGibbsNetwork": "ImageGibbsChain",

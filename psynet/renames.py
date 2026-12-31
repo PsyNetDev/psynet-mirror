@@ -103,48 +103,51 @@ class AttributeAlias:
         setattr(instance, self.target, value)
 
 
+class _RenamedMember:
+    """A class member's old name, which warns when used.
+
+    It looks up the member that its own class has under the new name, so
+    ``super()`` works as it would for the member itself.
+    """
+
+    def __init__(self, owner, old, new):
+        self.owner = owner
+        self.old = old
+        self.new = new
+
+    def _warn(self):
+        _warn(f"{self.owner.__name__}.{self.old}", self.new)
+
+    def __get__(self, instance, owner):
+        self._warn()
+        member = self.owner.__dict__[self.new]
+        if hasattr(type(member), "__get__"):
+            return member.__get__(instance, owner)
+        if instance is not None and self.new in vars(instance):
+            return vars(instance)[self.new]
+        return member
+
+    def __set__(self, instance, value):
+        self._warn()
+        setattr(instance, self.new, value)
+
+
 def bridge_renamed_members(cls, renames):
     """Make ``cls`` have the same members under their old and new names.
 
     Call this on the class that introduces the members and, from its
-    ``__init_subclass__``, on every subclass. Each class that defines a member
-    under one name then has it under the other too, so an override is found
-    by either name, and ``super()`` reaches the next override whichever name
-    that one used. A class that defines both, to work with several PsyNet
-    versions, is left alone.
+    ``__init_subclass__``, on every subclass. Each class in the hierarchy that
+    defines a member under one name, mixins included, then has it under the
+    other too, so an override is found by either name, and ``super()`` reaches
+    the next override whichever name that one used. A class that defines both,
+    to work with several PsyNet versions, is left alone.
     """
-    for old, new in renames.items():
-        old_owner = next((c for c in cls.__mro__ if old in c.__dict__), None)
-        new_owner = next((c for c in cls.__mro__ if new in c.__dict__), None)
-        if old_owner is new_owner:
-            continue
-        mro = cls.__mro__
-        if new_owner is None or (
-            old_owner is not None and mro.index(old_owner) < mro.index(new_owner)
-        ):
-            _warn(f"{old_owner.__name__}.{old}", new)
-            setattr(cls, new, old_owner.__dict__[old])
-            if old_owner is not cls:
-                setattr(cls, old, old_owner.__dict__[old])
-        else:
-            member = new_owner.__dict__[new]
-            setattr(
-                cls, old, _warning_member(member, f"{new_owner.__name__}.{old}", new)
-            )
-            if new_owner is not cls:
-                setattr(cls, new, member)
-
-
-def _warning_member(member, old, new):
-    """Return ``member`` for use under its old name, warning when it is called or read."""
-    if isinstance(member, property):
-        return property(_warning_member(member.fget, old, new), member.fset)
-    if not callable(member):
-        return member
-
-    @functools.wraps(member)
-    def wrapper(*args, **kwargs):
-        _warn(old, new)
-        return member(*args, **kwargs)
-
-    return wrapper
+    for klass in reversed(cls.__mro__):
+        for old, new in renames.items():
+            has_old, has_new = old in klass.__dict__, new in klass.__dict__
+            if has_old == has_new:
+                continue
+            if has_old:
+                _warn(f"{klass.__name__}.{old}", new)
+                setattr(klass, new, klass.__dict__[old])
+            setattr(klass, old, _RenamedMember(klass, old, new))

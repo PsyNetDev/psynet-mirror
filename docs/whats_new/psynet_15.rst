@@ -126,7 +126,11 @@ Chains are called chains
 **PsyNet's names now say "chain" where they said "network".** A "network" was
 how PsyNet stored a chain, and the word also suggested a social network. The
 old names keep working until PsyNet 16, with a warning that points at the
-line to change. Rename these in your experiment:
+line to change. Two uses need changing now: set a renamed class attribute,
+such as ``run_async_post_grow_network``, in the class body rather than on the
+finished class, and write ``relationship("psynet.trial.chain.Chain")`` instead
+of ``relationship("ChainNetwork")`` in a table of your own. Rename these in
+your experiment:
 
 .. list-table::
    :header-rows: 1
@@ -184,8 +188,8 @@ Use ``node.chain`` and ``trial.chain`` for a node's or trial's chain, and
 **Your data doesn't change.** The database and exports still have a
 ``network`` table and ``network_id`` columns, and their ``type`` column still
 says, for example, ``psynet.trial.chain.ChainNetwork``, so analysis scripts
-keep working. If you rename your own class,
-such as ``ColorNetwork`` above, its ``type`` changes in new data.
+keep working. Only the dashboard shows the new class names. If you rename your
+own class, such as ``ColorNetwork`` above, its ``type`` changes in new data.
 
 The graph trial maker's ``network_structure`` keeps its name, because it does
 describe a network.

@@ -135,4 +135,6 @@ class ImitationChainTrialMaker(ChainTrialMaker):
         return ImitationChain
 
 
-__getattr__ = renamed_classes(__name__, {"ImitationChainNetwork": "ImitationChain"})
+__getattr__ = renamed_classes(
+    __name__, {"ImitationChainNetwork": "ImitationChain", "ChainNetwork": "Chain"}
+)

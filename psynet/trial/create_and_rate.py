@@ -90,7 +90,19 @@ def get_required_parameters(func):
         return args[: -len(inspected_function.defaults)]
 
 
+_RENAMED_ARGUMENTS = {
+    "network_class": "chain_class",
+    "wait_for_networks": "wait_for_chains",
+    "allow_revisiting_networks_in_across_chains": "allow_revisiting_chains",
+}
+
+
 def split_kwargs(obj, kwargs, trial_maker_class, mixin_class):
+    # An experiment's own trial maker may still name an argument the old way.
+    params = inspect.signature(trial_maker_class.__init__).parameters
+    for old, new in _RENAMED_ARGUMENTS.items():
+        if new in kwargs and old in params and new not in params:
+            kwargs = {**kwargs, old: kwargs[new]}
     required_parameters = list(
         set(
             get_required_parameters(trial_maker_class.__init__)
@@ -398,11 +410,7 @@ class CreateAndRateTrialMakerMixin(object):
     RATER_ROLE = "rater"
 
     # split_kwargs drops arguments that it doesn't know, so rename them first.
-    @renamed_arguments(
-        network_class="chain_class",
-        wait_for_networks="wait_for_chains",
-        allow_revisiting_networks_in_across_chains="allow_revisiting_chains",
-    )
+    @renamed_arguments(**_RENAMED_ARGUMENTS)
     def __init__(self, **kwargs):
         if _uses_planned_order(kwargs.get("chain_order", "random")):
             raise ValueError(

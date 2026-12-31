@@ -707,4 +707,6 @@ class GraphChainTrialMaker(ChainTrialMaker):
         return bundles
 
 
-__getattr__ = renamed_classes(__name__, {"GraphChainNetwork": "GraphChain"})
+__getattr__ = renamed_classes(
+    __name__, {"GraphChainNetwork": "GraphChain", "ChainNetwork": "Chain"}
+)
