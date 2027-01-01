@@ -531,7 +531,8 @@ async function showRecordingBadge(page, text, stopped = false) {
       badge.id = "background-recording-status";
       badge.className = "psynet-status-chip";
       badge.classList.toggle("stopped", stopped);
-      badge.textContent = text;
+      badge.append(document.createElement("span"));
+      badge.firstChild.textContent = text;
       document.getElementById("main-body").before(badge);
     },
     [text, stopped]
@@ -628,7 +629,8 @@ test(
       type: "module",
       content:
         fs.readFileSync(path.resolve("psynet/resources/scripts/recording-capture.js"), "utf8") +
-        ";showRecordingStatus({}, 'Recording', true);"
+        ";window.showBadge = (words) => showRecordingStatus(window, words, true);" +
+        "showBadge('Recording');"
     });
     const badge = page.locator("#background-recording-status");
     const words = badge.locator("span");
@@ -666,6 +668,13 @@ test(
     await expect(words).not.toHaveClass("visually-hidden");
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(words).toHaveClass("visually-hidden");
+    // Usually the countdown is already there when recording starts.
+    const startedAsDot = await page.evaluate(() => {
+      showBadge(null);
+      showBadge("Recording");
+      return document.querySelector("#background-recording-status span").className;
+    });
+    expect(startedAsDot).toBe("visually-hidden");
     await page.evaluate(() =>
       document.getElementById("timeline-countdown-region").replaceChildren()
     );
