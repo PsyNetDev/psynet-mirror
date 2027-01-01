@@ -1368,11 +1368,16 @@ the maximum waiting time:
 
     The count is of pages, not rounds, so a round with two timed pages can
     add two. It counts every page with a ``time_limit`` that a member reaches
-    while in a group, and it carries on when they move to another group. An
-    answer in time sets it back to zero, and so does leaving a group for this
-    reason. Waiting pages, a trial's feedback
-    pages, pages without a time limit and notices with no button to press leave
-    it alone. A page with only a Next button counts.
+    while in a group. Waiting pages, a trial's feedback pages, pages without a
+    time limit and notices with no button to press leave it alone. A page with
+    only a Next button counts.
+
+    An answer in time sets the count back to zero, and so does leaving a group
+    for this reason. Otherwise it carries on when a member moves to another
+    group, so someone who joins with a full count leaves at the new group's
+    first barrier. Because leaving a pair for this reason starts the count
+    again, a cohort barrier with a higher limit might never reach it: list the
+    cohort in ``also_leave`` so that they leave both.
 
     .. warning::
 

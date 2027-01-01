@@ -2182,8 +2182,8 @@ class GroupBarrier(Barrier):
 
     also_leave
         With ``late_action="leave_group"``, the other group types a late member also leaves, with the
-        same reason (``"late"`` or ``"ran_out_of_time"``), for example ``["cohort"]`` for the cohort a pair was formed in, so that the
-        cohort doesn't wait for them either. Their groups of other types keep them. ``None`` (default)
+        same reason (``"late"`` or ``"ran_out_of_time"``), for example ``["cohort"]`` for the cohort a
+        pair was formed in, so that the cohort doesn't wait for them either. Their groups of other types keep them. ``None`` (default)
         leaves only this barrier's group.
 
     on_release
@@ -3088,7 +3088,7 @@ class GroupBarrier(Barrier):
         """
         locked_ids = {participant.id for participant in locked}
         for participant in locked:
-            db.session.expire(participant, ["active_barriers"])
+            db.session.expire(participant, ["active_barriers", "time_outs_in_a_row"])
         for link in group.participant_links:
             if link.participant_id in locked_ids:
                 db.session.refresh(link)

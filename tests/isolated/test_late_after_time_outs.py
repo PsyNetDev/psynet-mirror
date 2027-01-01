@@ -4,7 +4,9 @@ import sys
 from pathlib import Path
 
 import pytest
+from dallinger import db
 from dallinger.models import timenow
+from sqlalchemy import text
 
 from psynet.end import UnsuccessfulEndLogic
 from psynet.experiment import get_experiment
@@ -167,6 +169,22 @@ def test_a_member_away_after_a_time_out_is_recorded_as_late(
     assert away.sync_group_removal_reason("team") == "late"
     # They may still be in other groups, whose barriers go on counting.
     assert away.time_outs_in_a_row == 1
+
+
+@in_consents_experiment
+def test_an_answer_saved_before_the_removal_locks_a_member_counts(
+    in_experiment_directory, db_session
+):
+    exp = get_experiment()
+    barrier = _barrier(1)
+    quiet, *_ = _team(exp)
+    _answer(exp, quiet, in_time=False)
+    db_session.commit()
+    group, waiting = quiet.sync_group, {quiet.id}
+    assert barrier._late_members(group, waiting) == [quiet]
+    with db.engine.connect() as other, other.begin():
+        other.execute(text("UPDATE participant SET time_outs_in_a_row = 0"))
+    assert barrier._still_late(group, [quiet], waiting) == []
 
 
 @in_consents_experiment
