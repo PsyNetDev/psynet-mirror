@@ -51,6 +51,13 @@
             z-index: 900;
         }
 
+        /* The badge shown while recording (background-recording.js) is fixed in
+           the bottom corner, so leave room for it below the message. Not while
+           the page is usable: a taller strip could cover the focused control. */
+        body:has(> #background-recording-status):has(#main-body[inert]) #timeline-hold-region:has(> #psynet-timeline-hold-indicator) {
+            padding-bottom: calc(4rem + 12px);
+        }
+
         /* The countdown is there for the whole page, so it takes no space
            from it: it sits over the top of the window. */
         #timeline-countdown-region {

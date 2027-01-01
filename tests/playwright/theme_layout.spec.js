@@ -523,6 +523,46 @@ for (const [label, width, height, title, progress] of [
   );
 }
 
+for (const fontSize of ["100%", "200%"]) {
+  test(
+    `waiting message is clear of the recording badge on a small phone with ${fontSize} text`,
+    { tag: "@both" },
+    async ({ page }) => {
+      await renderHoldPage(page, {
+        viewport: { width: 320, height: 568 },
+        extraCss: `:root { font-size: ${fontSize}; }`
+      });
+      const badgeCss = fs
+        .readFileSync(
+          path.resolve("psynet/resources/scripts/background-recording.js"),
+          "utf8"
+        )
+        .match(/indicator\.style\.cssText = "([^"]+)"/)[1];
+      const overlap = await page.evaluate((css) => {
+        // Kazakh, whose badge is among the widest.
+        const badge = document.createElement("div");
+        badge.id = "background-recording-status";
+        badge.style.cssText = css;
+        badge.textContent = "Бейнежазба түсіріліп жатыр";
+        document.body.append(badge);
+        psynet.showTimelineHoldIndicator(
+          "Жазбаңыз жүктеліп жатыр, осы бетті ашық қалдырыңыз."
+        );
+        const bubble = document.getElementById("psynet-timeline-hold-indicator");
+        const strip = document.getElementById("timeline-hold-region");
+        const locked =
+          bubble.getBoundingClientRect().bottom - badge.getBoundingClientRect().top;
+        // A usable waiting screen, such as a chat, keeps its shorter strip.
+        const height = strip.offsetHeight;
+        document.getElementById("main-body").inert = false;
+        return { locked, saved: height - strip.offsetHeight };
+      }, badgeCss);
+      expect(overlap.locked).toBeLessThanOrEqual(0);
+      expect(overlap.saved).toBeGreaterThan(0);
+    }
+  );
+}
+
 test(
   "a wait page isn't dimmed while another replaces it",
   { tag: "@both" },
