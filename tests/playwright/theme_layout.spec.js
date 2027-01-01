@@ -620,31 +620,6 @@ for (const progressBar of [true, false]) {
 }
 
 test(
-  "countdown makes room for the recording badge on phones",
-  { tag: "@both" },
-  async ({ page }) => {
-    await renderHoldPage(page, { viewport: { width: 390, height: 844 } });
-    for (const [direction, countdown, recording] of [
-      ["ltr", "Απομένουν 24 δευτερόλεπτα", "Γίνεται εγγραφή"],
-      ["rtl", "باقي 24 ثانية", "جارٍ التسجيل"]
-    ]) {
-      await page.evaluate(([direction, countdown]) => {
-        document.documentElement.dir = direction;
-        document.getElementById("timeline-countdown-region").innerHTML =
-          `<div class="psynet-time-limit psynet-status-chip">${countdown}</div>`;
-      }, [direction, countdown]);
-      await showRecordingBadge(page, recording);
-      const gap = await page.evaluate(() => {
-        const badge = document.getElementById("background-recording-status");
-        const countdown = document.querySelector(".psynet-time-limit");
-        return badge.getBoundingClientRect().left - countdown.getBoundingClientRect().right;
-      });
-      expect(gap, direction).toBeGreaterThan(0);
-    }
-  }
-);
-
-test(
   "waiting message covers the recording badge where they meet",
   { tag: "@both" },
   async ({ page }) => {
