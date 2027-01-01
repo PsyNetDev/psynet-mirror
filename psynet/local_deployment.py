@@ -29,7 +29,7 @@ import tempfile
 import threading
 import time
 import zipfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,6 +68,12 @@ DATABASE_READ_TIMEOUT_SECONDS = 10
 SNAPSHOT_STATEMENT_TIMEOUT_SECONDS = 120
 
 SET_ASIDE_ID_PATTERN = re.compile(r"-old-\d{4}-\d{2}-\d{2}-\d{4}(-\d+)?$")
+
+# In the snapshot folder of a run that a reset has set aside.
+RESET_RECORD = "reset.json"
+
+# Set for a process that exports while its parent holds the export lock.
+EXPORT_LOCK_ENV_VAR = "PSYNET_EXPORT_LOCK_HELD"
 
 logger = logging.getLogger("psynet")
 
@@ -198,21 +204,93 @@ def is_set_aside(local_id: str) -> bool:
 
 
 @contextmanager
-def snapshot_export_lock(experiment_path: Path | str, action: str):
-    """Keep a reset and an export of a snapshot from overlapping.
+def snapshot_export_lock(experiment_path: Path | str):
+    """Keep a reset and an export of a local deployment from overlapping.
 
     The export would otherwise put the old run's data where the new run's
-    exports go.
+    exports go. Raises ``RuntimeError`` if the lock is held. Exporting a
+    snapshot holds it on behalf of the process that it starts.
     """
-    lock = Path(experiment_path).resolve() / "data" / "snapshots" / ".export.lock"
-    try:
-        with file_lock(lock, blocking=False):
-            yield
-    except BlockingIOError as error:
+    directory = Path(experiment_path).resolve() / "data" / "snapshots"
+    if os.environ.get(EXPORT_LOCK_ENV_VAR) or not directory.is_dir():
+        yield
+        return
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(file_lock(directory / ".export.lock", blocking=False))
+        except BlockingIOError as error:
+            raise RuntimeError(
+                "A local deployment in this directory is being exported or reset. "
+                "Try again when that has finished."
+            ) from error
+        yield
+
+
+def _launches_set_aside(experiment_path: Path | str) -> dict[tuple[str, str], str]:
+    """Return the ID that each launch set aside by a reset has now.
+
+    The keys are the original local ID and the launch's deployment ID. A reset
+    writes the launches to a file in the snapshot folder before it renames the
+    folder, so both change in one step, whatever interrupts it.
+    """
+    launches = {}
+    for directory in (Path(experiment_path) / "data" / "snapshots").glob("*-old-*"):
+        if not is_set_aside(directory.name):
+            continue
+        try:
+            record = json.loads((directory / RESET_RECORD).read_text("utf-8"))
+            set_aside = record["launches"]
+        except (OSError, ValueError, KeyError, TypeError):
+            set_aside = [
+                snapshot.deployment_id
+                for snapshot in list_snapshots(experiment_path, directory.name)
+            ]
+        original_id = SET_ASIDE_ID_PATTERN.sub("", directory.name)
+        for launch in set_aside:
+            launches[original_id, launch] = directory.name
+    return launches
+
+
+def check_exports_can_be_set_aside(experiment_path: Path | str) -> None:
+    """Refuse a reset if nobody can tell which run the latest export is from."""
+    latest = Path(experiment_path).resolve() / "exports" / "latest"
+    if latest.exists() and _export_launch(latest) is None:
         raise RuntimeError(
-            f"Cannot {action} while a local deployment in this directory is being "
-            "exported or reset. Try again when that has finished."
-        ) from error
+            f"Cannot tell which run the export in {latest} is from, because its "
+            "manifest.json is missing or damaged. Move that folder somewhere else, "
+            "and try again."
+        )
+
+
+def _export_launch(export: Path) -> Optional[str]:
+    """Return the deployment ID in the manifest of ``export``, if it has one."""
+    try:
+        manifest = json.loads((export / "manifest.json").read_text("utf-8"))
+        return manifest.get("deployment_id")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def move_set_aside_exports(experiment_path: Path | str) -> None:
+    """Move exports of runs that were set aside to those runs' own folders.
+
+    Commands that use the exports call this too, in case a reset was
+    interrupted after it renamed the snapshot folder.
+    """
+    root = Path(experiment_path).resolve()
+    launches = {launch: old for (_, launch), old in _launches_set_aside(root).items()}
+    if not launches:
+        return
+    exports = root / "exports"
+    for export in [exports / "latest", *sorted((exports / "history").glob("*"))]:
+        old_id = launches.get(_export_launch(export))
+        if old_id is None:
+            continue
+        target = exports / old_id / export.name
+        if target.exists():
+            target = exports / old_id / "history" / f"{export.name}-{uuid4().hex[:8]}"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(export, target)
 
 
 def set_aside_local_deployment(experiment_path: Path | str, local_id: str) -> str:
@@ -224,57 +302,52 @@ def set_aside_local_deployment(experiment_path: Path | str, local_id: str) -> st
     :func:`snapshot_export_lock`.
     """
     root = Path(experiment_path).resolve()
-    events = [e for e in load_deployment_events(root) if e.get("id") == local_id]
-    resets = [event for event in events if event.get("event") == "deploy.reset"]
-    if resets:
-        events = events[events.index(resets[-1]) + 1 :]
-    launches = {event.get("deployment_id") for event in events}
-    launches |= {snap.deployment_id for snap in list_snapshots(root, local_id)}
-    launches.discard(None)
-
-    exports = root / "exports"
+    directory = snapshots_directory(root, local_id)
     stem = f"{local_id}-old-{datetime.now():%Y-%m-%d-%H%M}"
     old_id, attempt = stem, 1
-    # Never reuse an ID, even if a reset was interrupted after taking it.
-    while snapshots_directory(root, old_id).exists() or (exports / old_id).exists():
+    while (
+        snapshots_directory(root, old_id).exists()
+        or (root / "exports" / old_id).exists()
+    ):
         attempt += 1
         old_id = f"{stem}-{attempt}"
-    for export in [exports / "latest", *sorted((exports / "history").glob("*"))]:
-        try:
-            manifest = json.loads((export / "manifest.json").read_text("utf-8"))
-        except (OSError, ValueError):
-            continue
-        if manifest.get("deployment_id") in launches:
-            (exports / old_id).mkdir(exist_ok=True)
-            os.rename(export, exports / old_id / export.name)
-    record_deployment_event(
-        root,
-        "deploy.reset",
-        local_id,
-        set_aside_as=old_id,
-        launches=sorted(launches),
-    )
-    os.rename(snapshots_directory(root, local_id), snapshots_directory(root, old_id))
+    with file_lock(directory / ".snapshot.lock"):
+        # An export records the ID in the database, which may be out of date.
+        launches = {
+            event.get("deployment_id")
+            for event in load_deployment_events(root)
+            if event.get("id") == local_id
+            and not event.get("event", "").startswith("export.")
+        }
+        launches |= {snap.deployment_id for snap in list_snapshots(root, local_id)}
+        launches -= {launch for id_, launch in _launches_set_aside(root)}
+        launches.discard(None)
+        _write_json_atomically(directory / RESET_RECORD, {"launches": sorted(launches)})
+        os.rename(directory, snapshots_directory(root, old_id))
+    move_set_aside_exports(root)
+    record_deployment_event(root, "deploy.reset", local_id, set_aside_as=old_id)
     return old_id
 
 
-def _follow_reset(owner: DatabaseOwner) -> DatabaseOwner:
-    """Return ``owner`` with the ID that its run has now, if it was set aside.
+def resolve_owner(
+    owner: Optional[DatabaseOwner], experiment_path: Path | str
+) -> Optional[DatabaseOwner]:
+    """Return ``owner`` with the directory and ID that its run has now.
 
-    A database that a reset didn't empty, such as a second one or one filled by
-    ``psynet load``, still says that it holds the original ID.
+    The database keeps the ones from its launch. Since then, the directory may
+    have been moved to ``experiment_path``, and a reset that didn't empty this
+    database may have set the run aside. That happens to a second database, and
+    to one that ``psynet load`` has filled.
     """
-    if not owner.managed:
+    if owner is None or not owner.managed:
         return owner
-    # The latest one counts: an earlier one may have been interrupted.
-    for event in reversed(load_deployment_events(owner.experiment_path)):
-        if (
-            event.get("event") == "deploy.reset"
-            and event.get("id") == owner.local_id
-            and owner.deployment_id in (event.get("launches") or [])
-        ):
-            return replace(owner, local_id=event["set_aside_as"])
-    return owner
+    path = Path(experiment_path).resolve()
+    if owner.experiment_path != path and _launch_is_recorded(path, owner):
+        owner = replace(owner, experiment_path=path)
+    old_id = _launches_set_aside(owner.experiment_path).get(
+        (owner.local_id, owner.deployment_id)
+    )
+    return owner if old_id is None else replace(owner, local_id=old_id)
 
 
 def missing_asset_files(snapshot: Snapshot) -> tuple[list[str], int]:
@@ -477,6 +550,8 @@ def _write_json_atomically(path: Path, content: dict) -> None:
             encoding="utf-8",
         )
         temporary.chmod(0o600)
+        with temporary.open("rb") as file:
+            os.fsync(file.fileno())
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -503,6 +578,8 @@ def create_snapshot(
             f"moved the directory, run psynet deploy local --id {local_id} in its "
             "new location to save it."
         )
+    # A server that outlived a reset must not save under the new run's ID.
+    local_id = _launches_set_aside(root).get((local_id, deployment_id), local_id)
     directory = snapshots_directory(root, local_id)
     directory.mkdir(parents=True, exist_ok=True)
     # Experiments made before this feature have a .gitignore without it.
@@ -510,6 +587,10 @@ def create_snapshot(
     exporter = exporter or export_database_snapshot
 
     with file_lock(directory / ".snapshot.lock"):
+        if (local_id, deployment_id) in _launches_set_aside(root):
+            raise RuntimeError(
+                f"Cannot save a snapshot: '{local_id}' has just been reset."
+            )
         snapshots = list_snapshots(root, local_id)
         sequence = _next_snapshot_sequence(directory)
         stem = f"{sequence:06d}"
@@ -608,7 +689,8 @@ def remove_old_snapshots(
     keeps all of them. Later snapshots of a launch contain the data of earlier
     ones, so removing those only gives up the option of going back to that
     moment. If a launch's last snapshot is damaged, its other snapshots are
-    kept too, as are snapshots that don't say which launch they belong to.
+    kept too, as are snapshots that don't say which launch they belong to, and
+    any with more data than the last one. ``psynet load`` can cause that.
     """
     directory = snapshots_directory(experiment_path, local_id)
     if keep <= 0 or not directory.exists():
@@ -626,7 +708,12 @@ def remove_old_snapshots(
         for snapshot in snapshots[:-keep]:
             launch = snapshot.deployment_id
             last = last_of_launch[launch]
-            if launch is None or snapshot == last:
+            if (
+                launch is None
+                or snapshot == last
+                or (snapshot.participant_count or 0) > (last.participant_count or 0)
+                or (snapshot.max_response_id or 0) > (last.max_response_id or 0)
+            ):
                 continue
             if launch not in intact:
                 intact[launch] = snapshot_is_valid(last)
@@ -1110,7 +1197,7 @@ def read_database_owner(db_url: Optional[str] = None) -> Optional[DatabaseOwner]
             label=variables.get("label"),
             snapshot_needed_on_shutdown=True if needed is None else bool(needed),
         )
-        return _follow_reset(owner)
+        return owner
     finally:
         connection.close()
 
@@ -1502,14 +1589,46 @@ def database_belongs_to(
 ) -> bool:
     """Return whether the database holds ``local_id``, run from this directory."""
     path = Path(experiment_path).resolve()
-    if owner is None or not owner.managed:
+    owner = resolve_owner(owner, path)
+    return owner is not None and (owner.experiment_path, owner.local_id) == (
+        path,
+        local_id,
+    )
+
+
+def newer_data_is_saved(owner: DatabaseOwner) -> bool:
+    """Return whether ``owner``'s data is an earlier snapshot, not its latest one.
+
+    The study was then continued in another database, or ``psynet load`` has
+    opened an earlier snapshot.
+    """
+    snapshots = list_snapshots(owner.experiment_path, owner.local_id)
+    watermark = read_response_watermark()
+    earlier = [
+        snapshot
+        for snapshot in snapshots[:-1]
+        if snapshot.deployment_id == owner.deployment_id
+        and snapshot.max_response_id == watermark
+        and snapshot_is_valid(snapshot)
+    ]
+    if not earlier or snapshot_content_matches(
+        snapshots[-1], current_watermark=watermark
+    ):
         return False
-    if owner.experiment_path != path:
-        # The directory may have been moved after the launch.
-        if not _launch_is_recorded(path, owner):
-            return False
-        owner = _follow_reset(replace(owner, experiment_path=path))
-    return owner.local_id == local_id
+    # Content tokens only recognize the database that the snapshot was made from.
+    with tempfile.TemporaryDirectory() as directory:
+        current = Path(directory) / "current.zip"
+        export_database_snapshot(current)
+        content = _archive_content(current)
+    return content != _archive_content(snapshots[-1].path) and any(
+        content == _archive_content(snapshot.path) for snapshot in earlier
+    )
+
+
+def _archive_content(path: Path) -> dict[str, int]:
+    """Return the checksum of each table in a snapshot archive."""
+    with zipfile.ZipFile(path) as archive:
+        return {member.filename: member.CRC for member in archive.infolist()}
 
 
 def _owner_directory_is_missing(owner: DatabaseOwner) -> bool:
@@ -1550,7 +1669,8 @@ def _protect_existing_database(
     ):
         # The event log moved with the directory, so this is its new location.
         # Snapshots don't show that: this launch may not have saved one yet.
-        owner = _follow_reset(replace(owner, experiment_path=requested_path))
+        owner = replace(owner, experiment_path=requested_path)
+    owner = resolve_owner(owner, owner.experiment_path) if owner.managed else owner
     directory_missing = owner.managed and _owner_directory_is_missing(owner)
 
     if (
@@ -1609,6 +1729,9 @@ def _protect_existing_database(
             )
         return _adopt_database(requested_path, requested_local_id, owner)
 
+    if newer_data_is_saved(owner):
+        # Saving it again would make it the snapshot that is resumed by default.
+        return None
     latest = _latest_snapshot(owner.experiment_path, owner.local_id)
     # A newer torn archive must not be ignored in favour of an older valid one.
     if not _newer_incomplete_snapshot(

@@ -647,3 +647,19 @@ def test_hydration_rejects_an_escaping_export_path(tmp_path, cache_root):
             rsync_source=str(tmp_path / "remote"),
             cache_root=cache_root,
         )
+
+
+def test_publish_export_only_replaces_exports(tmp_path):
+    from psynet.export.client import TransferError, publish_export
+
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "answers.csv").write_text("1")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    with pytest.raises(TransferError, match="isn't an earlier export"):
+        publish_export(str(staging), str(data))
+    assert (data / "answers.csv").exists()
+    (data / "manifest.json").write_text("{}")
+    publish_export(str(staging), str(data))
+    assert list(data.iterdir()) == []

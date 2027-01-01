@@ -1,0 +1,1 @@
+`psynet load` checks that it can read the file before it empties the local database, and first saves any unsaved data of a local deployment as a snapshot. `psynet estimate` no longer empties a database that holds a study.

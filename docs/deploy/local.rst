@@ -267,10 +267,9 @@ from one with ``--archive``. The next experiment replaces it without asking. The
 exception is ``--adopt-existing``, which saves whatever is in the local
 database, so don't add it straight after debugging.
 
-``psynet load`` replaces the local database without saving it first. Stop your
-study with Ctrl-C before you use it. The next time you resume the study, the
-data you loaded can appear as the latest snapshot, so check the list before you
-press Enter.
+``psynet load`` replaces the local database. If it holds a local deployment with
+unsaved data, PsyNet saves that as a snapshot first. Stop your study with Ctrl-C
+before you use it.
 
 Snapshots contain participants' data, and are **not anonymized**. PsyNet keeps
 them out of Git. They don't contain asset files, such as recordings. PsyNet saves

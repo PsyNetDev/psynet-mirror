@@ -6655,6 +6655,8 @@ def test_load_converts_database_in_use_error_to_click_exception(monkeypatch):
     from psynet.command_line import DatabaseInUseError, load
 
     monkeypatch.setattr("psynet.experiment.import_local_experiment", lambda: None)
+    monkeypatch.setattr("psynet.data.archive_table_mismatches", Mock())
+    monkeypatch.setattr("psynet.command_line.read_database_owner", lambda: None)
     monkeypatch.setattr(
         "psynet.command_line.populate_db_from_zip_file",
         lambda path: (_ for _ in ()).throw(DatabaseInUseError("busy")),

@@ -395,3 +395,74 @@ def test_other_database_sessions_counts_only_other_connections_to_this_database(
         assert other_database_sessions() == 1
     finally:
         connection.close()
+
+
+@pytest.mark.parametrize(
+    "experiment_directory",
+    [path_to_test_experiment("timeline")],
+    indirect=True,
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_commands_keep_a_study_in_the_local_database(db_session, tmp_path, monkeypatch):
+    """``load`` and ``estimate`` can empty the database; ``load`` saves it first."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    from click.testing import CliRunner
+    from dallinger import db
+    from sqlalchemy.exc import ProgrammingError
+
+    from psynet import command_line, deployment_info
+    from psynet.deployment_events import record_deployment_event
+    from psynet.experiment import ExperimentConfig, get_experiment
+    from psynet.local_deployment import (
+        create_snapshot,
+        list_snapshots,
+        newer_data_is_saved,
+        read_database_owner,
+    )
+
+    def label():
+        db.session.rollback()
+        return ExperimentConfig.query.one().var.label
+
+    deployment_info.init(
+        redeploying_from_archive=False,
+        mode="live",
+        is_local_deployment=True,
+        is_ssh_deployment=False,
+        server=None,
+        app=None,
+        local_id="gibbs",
+        local_experiment_path=str(tmp_path),
+    )
+    launch = "x__mode=live__launch=1"
+    experiment = get_experiment()
+    experiment.setup_experiment_config()
+    experiment.var.local_deployment_id = "gibbs"
+    experiment.var.local_experiment_path = str(tmp_path)
+    experiment.var.deployment_id = launch
+    experiment.var.label = "first"
+    db.session.commit()
+    record_deployment_event(tmp_path, "deploy.ready", "gibbs", deployment_id=launch)
+    first = create_snapshot(tmp_path, "gibbs", "periodic", launch)
+    experiment.var.label = "second"
+    db.session.commit()
+
+    result = CliRunner().invoke(command_line.load, ["typo.zip"])
+    assert result.exit_code == 1 and "has not been changed" in result.output
+    assert label() == "second"
+
+    broken = Mock(side_effect=ProgrammingError("", {}, None))
+    monkeypatch.setattr(command_line, "_estimate", broken)
+    result = CliRunner().invoke(command_line.estimate)
+    assert isinstance(result.exception, ProgrammingError)
+    assert label() == "second"
+    db.session.commit()
+
+    result = CliRunner().invoke(command_line.load, [str(first.path)])
+    assert result.exit_code == 0, result.output
+    assert label() == "first"
+    db.session.commit()
+    assert len(list_snapshots(tmp_path, "gibbs")) == 2
+    # Nothing would be gained by saving the first snapshot again.
+    assert newer_data_is_saved(read_database_owner())

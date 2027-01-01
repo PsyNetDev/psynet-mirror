@@ -321,6 +321,18 @@ def staging_path_for(destination: str) -> Path:
     return destination.with_name(f".{destination.name}.incoming-{os.getpid()}")
 
 
+def check_replaceable(destination: str) -> None:
+    """Refuse to replace anything but an earlier export or an empty folder."""
+    target = Path(os.path.expanduser(destination)).absolute()
+    if not target.exists() or (target / "manifest.json").is_file():
+        return
+    if not target.is_dir() or any(target.iterdir()):
+        raise TransferError(
+            f"Cannot export to {target}: it already exists and isn't an earlier "
+            "export, and exporting would delete what is in it. Choose a new folder."
+        )
+
+
 def publish_export(
     staging_dir: str,
     destination: str,
@@ -357,6 +369,7 @@ def publish_export(
         if rotate_history is not None:
             rotated = rotate_history(str(target))
         else:
+            check_replaceable(destination)
             displaced = target.with_name(f".{target.name}.superseded-{os.getpid()}")
             shutil.rmtree(displaced, ignore_errors=True)
             target.rename(displaced)

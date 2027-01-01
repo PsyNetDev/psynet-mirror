@@ -6,6 +6,7 @@ import shutil
 import signal
 import zipfile
 from contextlib import contextmanager
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock
@@ -906,7 +907,6 @@ def test_local_database_lock_retries_when_the_lock_inode_changes(tmp_path, monke
 
 
 def test_lock_refresh_updates_an_old_timestamp(tmp_path):
-    import os
 
     from psynet.deployment_events import file_lock
     from psynet.local_deployment import _refresh_lock_timestamp
@@ -956,7 +956,6 @@ def test_local_database_lock_does_not_remap_permission_error_inside_body(
 
 
 def test_second_process_is_told_to_stop_the_running_experiment(tmp_path, monkeypatch):
-    import os
     import subprocess
     import sys
     import time
@@ -2801,6 +2800,27 @@ def export_local(tmp_path, monkeypatch):
     return run
 
 
+@pytest.mark.parametrize("held", [True, False])
+def test_export_local_does_not_overlap_with_a_reset(export_local, tmp_path, held):
+    from psynet.local_deployment import snapshot_export_lock
+
+    def export(*_, **__):
+        with pytest.raises(RuntimeError, match="being exported or reset"):
+            with snapshot_export_lock(tmp_path):
+                pass
+
+    if held:
+        with snapshot_export_lock(tmp_path):
+            result, calls = export_local(_owner(tmp_path.resolve()))
+        assert result.exit_code == 1 and "Try again" in result.output
+        calls.database.assert_not_called()
+    else:
+        _, calls = export_local(None)
+        calls.database.side_effect = export
+        result, _ = export_local(_owner(tmp_path.resolve()))
+        assert result.exit_code == 0, result.output
+
+
 def _owner(path, local_id="gibbs", mode="live"):
     from psynet.local_deployment import DatabaseOwner
 
@@ -2863,12 +2883,12 @@ def test_export_local_without_id_mentions_studies_that_it_does_not_export(
     assert ("psynet export local --id gibbs" in result.output) is not live
 
 
-def _study(root, local_id="gibbs", reason="shutdown"):
+def _study(root, local_id="gibbs", reason="shutdown", run=1):
     """Make a study with one snapshot, two of its exports and another study's export."""
     from psynet.deployment_events import record_deployment_event
     from psynet.local_deployment import create_snapshot
 
-    launch = f"{local_id}__mode=live__launch=1"
+    launch = f"{local_id}__mode=live__launch={run}"
     record_deployment_event(root, "deploy.ready", local_id, deployment_id=launch)
     create_snapshot(
         root, local_id, reason, launch, exporter=lambda path: _write_archive(path)
@@ -2905,7 +2925,7 @@ def test_set_aside_keeps_old_data_away_from_the_original_id(tmp_path):
 
     # A second reset in the same minute must not merge the two runs.
     shutil.rmtree(exports)
-    _study(tmp_path)
+    _study(tmp_path, run=2)
     second = set_aside_local_deployment(tmp_path, "gibbs")
     assert second != old_id and is_set_aside(second)
     assert len(list_snapshots(tmp_path, old_id)) == 1
@@ -3056,66 +3076,148 @@ def test_missing_asset_files_finds_missing_and_incomplete_files(tmp_path):
     assert missing_asset_files(Mock(path=archive)) == (["cut.wav", "gone.wav"], 3)
 
 
-@pytest.mark.parametrize("exported_since", [False, True])
-def test_a_reset_works_after_an_interrupted_one(tmp_path, monkeypatch, exported_since):
+@pytest.mark.parametrize("after_rename", [False, True])
+def test_an_interrupted_reset_keeps_a_run_together(tmp_path, monkeypatch, after_rename):
     from psynet import local_deployment
-    from psynet.local_deployment import list_snapshots, set_aside_local_deployment
+    from psynet.local_deployment import (
+        list_snapshots,
+        move_set_aside_exports,
+        set_aside_local_deployment,
+    )
 
     _study(tmp_path)
-    exports = tmp_path / "exports"
-    rename = os.rename
+    exports, snapshots = tmp_path / "exports", tmp_path / "data/snapshots"
+    with monkeypatch.context() as patch:
+        if after_rename:
+            stop = Mock(side_effect=KeyboardInterrupt)
+            patch.setattr(local_deployment, "move_set_aside_exports", stop)
+        else:
+            patch.setattr(local_deployment.os, "rename", Mock(side_effect=OSError))
+        with pytest.raises((KeyboardInterrupt, OSError)):
+            set_aside_local_deployment(tmp_path, "gibbs")
+    assert (exports / "latest").exists()
 
-    def interrupted(source, target):
-        if "snapshots" in str(source):
-            raise KeyboardInterrupt
-        rename(source, target)
-
-    monkeypatch.setattr(local_deployment.os, "rename", interrupted)
-    with pytest.raises(KeyboardInterrupt):
+    if after_rename:
+        move_set_aside_exports(tmp_path)  # Called by the next command.
+    else:
+        assert len(list_snapshots(tmp_path, "gibbs")) == 1
         set_aside_local_deployment(tmp_path, "gibbs")
-    monkeypatch.undo()
-    assert len(list_snapshots(tmp_path, "gibbs")) == 1
-
-    if exported_since:
-        shutil.copytree(next(exports.glob("gibbs-old-*/latest")), exports / "latest")
-    old_id = set_aside_local_deployment(tmp_path, "gibbs")
+    (old,) = snapshots.glob("gibbs*")
+    assert len(list_snapshots(tmp_path, old.name)) == 1
     assert not (exports / "latest").exists()
-    assert list_snapshots(tmp_path, "gibbs") == []
-    assert len(list_snapshots(tmp_path, old_id)) == 1
+    assert [path.name for path in exports.glob("gibbs*")] == [old.name]
 
 
 def test_a_database_that_missed_a_reset_belongs_to_the_old_run(tmp_path, monkeypatch):
     """It may be a second database, or have been filled by ``psynet load``."""
     from psynet import local_deployment
+    from psynet.deployment_events import (
+        deployment_event_log,
+        record_deployment_event,
+    )
     from psynet.local_deployment import (
         DatabaseOwner,
-        _follow_reset,
+        create_snapshot,
         database_belongs_to,
         list_snapshots,
         protect_existing_database,
+        resolve_owner,
         set_aside_local_deployment,
     )
 
+    def export(path):
+        return _write_archive(path)
+
     _study(tmp_path)
     launch = "gibbs__mode=live__launch=1"
-    old_id = set_aside_local_deployment(tmp_path, "gibbs")
-    owner = _follow_reset(DatabaseOwner("gibbs", tmp_path.resolve(), launch, "Gibbs"))
-    assert owner.local_id == old_id
-    assert database_belongs_to(owner, tmp_path, old_id)
+    first = set_aside_local_deployment(tmp_path, "gibbs")
+    shutil.rmtree(tmp_path / "exports")
+    _study(tmp_path, run=2)
+    # An export from the old database must not make it part of the second run.
+    record_deployment_event(tmp_path, "export.succeeded", "gibbs", deployment_id=launch)
+    second = set_aside_local_deployment(tmp_path, "gibbs")
+    owner = DatabaseOwner("gibbs", tmp_path.resolve(), launch, "Gibbs")
+    assert resolve_owner(owner, tmp_path).local_id == first
+    assert database_belongs_to(owner, tmp_path, first)
     assert not database_belongs_to(owner, tmp_path, "gibbs")
+    newer = replace(owner, deployment_id="gibbs__mode=live__launch=2")
+    assert resolve_owner(newer, tmp_path).local_id == second
+    assert resolve_owner(replace(owner, deployment_id="3"), tmp_path).local_id == (
+        "gibbs"
+    )
+
+    # The directory may have been moved, too.
+    moved = replace(owner, experiment_path=tmp_path / "before")
+    assert resolve_owner(moved, tmp_path) == replace(owner, local_id=first)
 
     monkeypatch.setattr(local_deployment, "read_database_owner", lambda: owner)
     monkeypatch.setattr(local_deployment, "read_response_watermark", lambda: 99)
+    monkeypatch.setattr(local_deployment, "export_database_snapshot", export)
+    protect_existing_database(tmp_path, "gibbs")
+    assert len(list_snapshots(tmp_path, first)) == 2
+
+    # A server that outlived the reset, without the history log.
+    deployment_event_log(tmp_path).unlink()
+    create_snapshot(tmp_path, "gibbs", "periodic", launch, exporter=export)
+    assert len(list_snapshots(tmp_path, first)) == 3
+    assert list_snapshots(tmp_path, "gibbs") == []
+
+
+def test_a_reset_needs_to_know_whose_the_latest_export_is(deploy_local, tmp_path):
+    from psynet.local_deployment import list_snapshots
+
+    _study(tmp_path)
+    (tmp_path / "exports/latest/manifest.json").unlink()
+    result, calls = deploy_local("--id", "gibbs", "--reset")
+    assert result.exit_code == 1 and "manifest.json" in result.output
+    assert "empty" not in calls
+    assert len(list_snapshots(tmp_path, "gibbs")) == 1
+
+
+def test_an_archive_is_not_added_to_a_study_that_has_data(deploy_local, tmp_path):
+    _study(tmp_path)
+    result, calls = deploy_local("--id", "gibbs", "--archive", "old.zip")
+    assert result.exit_code == 2 and "already has data" in result.output
+    assert "run" not in calls
+    result, calls = deploy_local("--id", "new", "--archive", "old.zip")
+    assert result.exit_code == 0 and "run" in calls
+
+
+def test_old_snapshots_with_more_data_than_later_ones_are_kept(tmp_path):
+    """``psynet load`` can open an early snapshot, which is then saved again."""
+    from psynet.local_deployment import create_snapshot, remove_old_snapshots
+
+    for participants in (1, 2, 1):
+        create_snapshot(
+            tmp_path,
+            "gibbs",
+            "periodic",
+            "launch",
+            exporter=lambda path: (_write_archive(path), participants)[1],
+        )
+    assert remove_old_snapshots(tmp_path, "gibbs", keep=1) == [1]
+
+
+def test_stopping_early_does_not_save_another_directorys_study_here(
+    tmp_path, monkeypatch
+):
+    from psynet import command_line, local_deployment
+    from psynet.local_deployment import list_snapshots
+
+    here, there = tmp_path / "here", tmp_path / "there"
+    for path in (here, there):
+        path.mkdir()
+    _study(there)
+    owner = replace(_owner(there.resolve()), deployment_id="gibbs__mode=live__launch=1")
+    monkeypatch.setattr(command_line, "kill_psynet_worker_processes", lambda: True)
+    monkeypatch.setattr(command_line, "read_database_owner", lambda: owner)
     monkeypatch.setattr(
         local_deployment, "export_database_snapshot", lambda path: _write_archive(path)
     )
-    protect_existing_database(tmp_path, "gibbs")
-    assert list_snapshots(tmp_path, "gibbs") == []
-    assert len(list_snapshots(tmp_path, old_id)) == 2
-
-    # The next run under the original ID is not affected.
-    fresh = DatabaseOwner("gibbs", tmp_path.resolve(), "launch 2", "Gibbs")
-    assert _follow_reset(fresh).local_id == "gibbs"
+    with pytest.raises(RuntimeError, match="belongs to local deployment"):
+        command_line._save_stopped_local_deployment(here, "gibbs", None, {})
+    assert list_snapshots(here, "gibbs") == []
+    assert len(list_snapshots(there, "gibbs")) == 2
 
 
 def test_exporting_a_set_aside_run_again_keeps_its_previous_export(
@@ -3134,7 +3236,7 @@ def test_a_reset_and_an_export_of_a_snapshot_do_not_overlap(deploy_local, tmp_pa
     from psynet.local_deployment import list_snapshots, snapshot_export_lock
 
     _study(tmp_path)
-    with snapshot_export_lock(tmp_path, "export"):
+    with snapshot_export_lock(tmp_path):
         result, calls = deploy_local("--id", "gibbs", "--reset")
     assert result.exit_code == 1 and "Try again" in result.output
     assert "empty" not in calls

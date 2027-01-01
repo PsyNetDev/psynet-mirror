@@ -98,6 +98,8 @@ from .experiment_scaffold import (
     scaffold_experiment_directory,
 )
 from .local_deployment import (
+    EXPORT_LOCK_ENV_VAR,
+    check_exports_can_be_set_aside,
     choose_snapshot,
     create_snapshot,
     current_database_url,
@@ -108,9 +110,12 @@ from .local_deployment import (
     list_snapshots,
     local_database_lock,
     missing_asset_files,
+    move_set_aside_exports,
+    newer_data_is_saved,
     other_database_sessions,
     protect_existing_database,
     read_database_owner,
+    resolve_owner,
     set_aside_local_deployment,
     should_skip_shutdown_snapshot,
     snapshot_export_lock,
@@ -2956,11 +2961,21 @@ def deploy__local(
                         "they can still commit"
                     )
                 )
+            move_set_aside_exports(experiment_path)
             protect_existing_database(
                 experiment_path,
                 local_id,
                 adopt_existing=adopt_existing,
             )
+            if archive is not None and (
+                list_snapshots(experiment_path, local_id)
+                or snapshot_problems(experiment_path, local_id)
+            ):
+                raise click.UsageError(
+                    f"Local deployment '{local_id}' already has data, which --archive "
+                    "would mix with the archive's. Use an --id that you haven't used "
+                    "yet. To resume one of this study's own snapshots, use --snapshot."
+                )
 
             selected_snapshot = None
             if archive is None:
@@ -3079,6 +3094,7 @@ def _reset_local_deployment(experiment_path, local_id):
             f"'{local_id}' is an old run that was set aside by a reset, so it can't be "
             "reset. To start with a new database, use another ID."
         )
+    check_exports_can_be_set_aside(experiment_path)
     snapshots = list_snapshots(experiment_path, local_id)
     participants = snapshots[-1].participant_count if snapshots else None
     if not user_confirms(
@@ -3091,13 +3107,19 @@ def _reset_local_deployment(experiment_path, local_id):
     # The study may be running on another database.
     with (
         _refuse_if_local_server_running(),
-        snapshot_export_lock(experiment_path, f"reset '{local_id}'"),
+        snapshot_export_lock(experiment_path),
     ):
         try:
             empty_local_database()
         except DatabaseInUseError as error:
             raise click.ClickException(str(error)) from error
-        old_id = set_aside_local_deployment(experiment_path, local_id)
+        try:
+            old_id = set_aside_local_deployment(experiment_path, local_id)
+        except OSError as error:
+            raise click.ClickException(
+                f"Could not set the earlier data of '{local_id}' aside: {error}. No "
+                "data was lost. Fix the problem, and run this command again."
+            ) from error
     click.echo(
         f"Set the earlier data aside as '{old_id}'. To export it, run: "
         f"psynet export local --id {old_id}"
@@ -3130,7 +3152,7 @@ def _save_stopped_local_deployment(
 ):
     """Snapshot a stopped local deployment and append ``deploy.stopped``."""
     workers_stopped = kill_psynet_worker_processes()
-    owner = read_database_owner()
+    owner = resolve_owner(read_database_owner(), experiment_path)
     if owner is None:
         resumed = (
             f" The snapshot it was resuming is unchanged: {selected_snapshot.path}"
@@ -3143,7 +3165,8 @@ def _save_stopped_local_deployment(
         )
     save_path = experiment_path
     save_id = local_id
-    if owner.local_id != local_id:
+    belongs = database_belongs_to(owner, experiment_path, local_id)
+    if not belongs:
         if not owner.managed:
             raise RuntimeError(
                 "The stopped database does not match the local deployment "
@@ -3154,7 +3177,7 @@ def _save_stopped_local_deployment(
     snapshots = list_snapshots(save_path, save_id)
     latest = snapshots[-1] if snapshots else None
     if (
-        owner.local_id == local_id
+        belongs
         and workers_stopped
         and should_skip_shutdown_snapshot(owner)
         and latest_snapshot_covers_owner(owner, latest)
@@ -3200,10 +3223,11 @@ def _save_stopped_local_deployment(
         id_saved_as=save_id if save_id != local_id else None,
         **extras,
     )
-    if owner.local_id != local_id:
+    if not belongs:
         raise RuntimeError(
             "The stopped database belongs to local deployment "
-            f"'{owner.local_id}', not '{local_id}'. "
+            f"'{owner.local_id}' in {save_path}, not '{local_id}' in "
+            f"{experiment_path}. "
             f"Saved shutdown snapshot {final_snapshot.sequence:06d} "
             "under the owning ID."
         )
@@ -4759,8 +4783,11 @@ def estimate(mode):
     try:
         _estimate(mode)
     except ProgrammingError:
-        log("Initialize the database and try again.")
         db.session.rollback()
+        owner = read_database_owner()
+        if owner is not None and not owner.disposable:
+            raise  # Not a missing database, and emptying this one loses its data.
+        log("Initialize the database and try again.")
         init_db(drop_all=True)
         db.session.commit()
         _estimate(mode)
@@ -5273,30 +5300,38 @@ def export__local(ctx=None, local_id=None, **kwargs):
     """
     Export the experiment locally.
     """
-    with db_connection("local"):  # Explains it if the database isn't running.
-        owner = read_database_owner()
     if local_id is not None:
         try:
             local_id = validate_local_id(local_id)
         except ValueError as error:
             raise click.BadParameter(str(error), param_hint="--id") from error
-        if owner is not None and not owner.readable:
-            # It may be this study, with data that its snapshots don't have yet.
-            raise click.ClickException(
-                "Could not check which experiment is in the local database, because "
-                "another process is using it. Try again in a moment."
-            )
+    try:
+        with snapshot_export_lock(Path.cwd()):
+            _export_local(ctx, local_id, **kwargs)
+    except RuntimeError as error:
+        raise click.ClickException(str(error)) from error
+
+
+def _export_local(ctx, local_id, **kwargs):
+    with db_connection("local"):  # Explains it if the database isn't running.
+        owner = resolve_owner(read_database_owner(), Path.cwd())
+    if local_id is not None and owner is not None and not owner.readable:
+        # It may be this study, with data that its snapshots don't have yet.
+        raise click.ClickException(
+            "Could not check which experiment is in the local database, because "
+            "another process is using it. Try again in a moment."
+        )
+    move_set_aside_exports(Path.cwd())
     # Keep the exports of a run that was set aside away from exports/latest.
-    exported_id = local_id or (owner.local_id if owner is not None else None)
+    owner_id = owner.local_id if owner is not None else None
+    exported_id = local_id or owner_id
     if kwargs["path"] is None and exported_id and is_set_aside(exported_id):
         kwargs["path"] = _set_aside_export_path(exported_id)
     if local_id is not None:
-        if not database_belongs_to(owner, Path.cwd(), local_id):
-            try:
-                with snapshot_export_lock(Path.cwd(), "export a snapshot"):
-                    _export_latest_snapshot(local_id, **kwargs)
-            except RuntimeError as error:
-                raise click.ClickException(str(error)) from error
+        if not database_belongs_to(owner, Path.cwd(), local_id) or newer_data_is_saved(
+            owner
+        ):
+            _export_latest_snapshot(local_id, **kwargs)
             return
     elif owner is not None and not (
         owner.managed and database_belongs_to(owner, Path.cwd(), owner.local_id)
@@ -5306,6 +5341,7 @@ def export__local(ctx=None, local_id=None, **kwargs):
         ctx,
         get_exp_variables=lambda: _read_experiment_variables("local"),
         local=True,
+        local_id=owner_id,
         **kwargs,
     )
 
@@ -5365,7 +5401,7 @@ def _export_latest_snapshot(local_id, path, assets, comment, **_):
         raise click.ClickException(str(error)) from error
     _check_archive_fits_experiment(str(snapshot.path))
     log(
-        f"The local database doesn't hold local deployment '{local_id}', so its "
+        f"The local database doesn't hold the latest data of '{local_id}', so its "
         f"latest snapshot is exported: {snapshot.sequence:06d}, saved at "
         f"{snapshot.created_at}."
     )
@@ -5376,6 +5412,7 @@ def _export_latest_snapshot(local_id, path, assets, comment, **_):
     if comment is not None:
         export_command += ["--comment", comment]
     with _scratch_environment("open the snapshot in") as env:
+        env[EXPORT_LOCK_ENV_VAR] = "1"
         for command in (["load", str(snapshot.path)], export_command):
             command = [sys.executable, "-c", _PSYNET_CLI_CODE, *command]
             if subprocess.run(command, env=env).returncode != 0:
@@ -5459,6 +5496,7 @@ def export_(
     allow_project_mismatch=False,
     comment=None,
     pending_jobs=None,
+    local_id=None,
     **kwargs,
 ):
     """
@@ -5556,9 +5594,20 @@ def export_(
         server=server,
         path=str(Path(path).resolve()),
     )
-    event_local_id = exp_variables.get("local_deployment_id") if local else None
+    event_local_id = local_id
 
-    from .export.client import TransferError, publish_export, staging_path_for
+    from .export.client import (
+        TransferError,
+        check_replaceable,
+        publish_export,
+        staging_path_for,
+    )
+
+    if rotate_history is None:
+        try:
+            check_replaceable(path)
+        except TransferError as error:
+            raise click.ClickException(str(error)) from error
 
     staging = staging_path_for(path)
     shutil.rmtree(staging, ignore_errors=True)
@@ -6226,12 +6275,26 @@ def load(path):
     The command refuses to drop tables while another client using the same
     database role is still connected.
     """
+    from zipfile import BadZipFile
+
+    from .data import archive_table_mismatches
     from .experiment import import_local_experiment
 
     import_local_experiment()
     try:
-        populate_db_from_zip_file(path)
-    except DatabaseInUseError as err:
+        # Read the archive first: loading it starts by emptying the database.
+        archive_table_mismatches(path)
+    except (OSError, ValueError, BadZipFile) as err:
+        raise click.ClickException(
+            f"Cannot read {path}: {err}. The local database has not been changed."
+        ) from err
+    try:
+        with local_database_lock(Path.cwd()):
+            owner = read_database_owner()
+            if owner is not None and owner.managed:
+                protect_existing_database(owner.experiment_path, owner.local_id)
+            populate_db_from_zip_file(path)
+    except (DatabaseInUseError, RuntimeError) as err:
         raise click.ClickException(str(err)) from err
 
 
