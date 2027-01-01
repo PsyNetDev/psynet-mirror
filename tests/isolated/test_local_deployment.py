@@ -3142,6 +3142,7 @@ def test_rescue_after_deleting_the_data_folder_keeps_the_id(rescue, tmp_path):
     old_id = set_aside_local_deployment(tmp_path, "gibbs")
     assert not (tmp_path / "exports/latest").exists()
     assert (tmp_path / "exports" / old_id / "latest").exists()
+    assert (tmp_path / "exports/history/2").exists()  # Not this study's.
 
 
 @pytest.mark.parametrize("step", ["record_launch", "create_snapshot"])
@@ -3156,10 +3157,45 @@ def test_an_interrupted_rescue_loses_nothing(rescue, tmp_path, monkeypatch, step
             rescue(owner)
         owner = local_deployment.read_database_owner()
     if step == "record_launch":
+        # The ID counts as used once a launch is recorded, so the owner comes first.
+        assert owner.local_id == "rescued"
         rescue(owner)  # Repeat the command.
     else:
         _use_owner(monkeypatch, owner)
         assert protect_existing_database(tmp_path / "elsewhere") is not None
+
+
+@pytest.mark.parametrize("in_use", [None, "database", "server"])
+def test_the_rescue_command(tmp_path, monkeypatch, in_use):
+    """It saves nothing while something else may still write to the database."""
+    from contextlib import nullcontext
+
+    from psynet import command_line
+
+    def check(name):
+        error = command_line.DatabaseInUseError("in use") if in_use == name else None
+        return Mock(side_effect=error, return_value=nullcontext())
+
+    rescue_database = Mock()
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "experiment.py").write_text("")
+    monkeypatch.setattr("psynet.services.ensure_local_services", Mock())
+    monkeypatch.setattr(
+        "psynet.data.assert_database_idle_for_replace", check("database")
+    )
+    for name, value in {
+        "local_database_lock": lambda *_: nullcontext(),
+        "_refuse_if_local_server_running": check("server"),
+        "rescue_database": rescue_database,
+    }.items():
+        monkeypatch.setattr(command_line, name, value)
+    result = CliRunner().invoke(command_line.psynet, ["rescue", "--id", "rescued"])
+    if in_use:
+        assert result.exit_code == 1 and "in use" in result.output
+        rescue_database.assert_not_called()
+    else:
+        assert result.exit_code == 0, result.output
+        rescue_database.assert_called_once_with(tmp_path, "rescued")
 
 
 @pytest.mark.parametrize("used_by", ["snapshot", "launch in another database"])

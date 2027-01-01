@@ -2177,10 +2177,10 @@ def _environment_unreadable(process) -> bool:
     """Return whether ``process`` exists but its environment cannot be read."""
     try:
         process.environ()
-    except psutil.AccessDenied:
-        return True
     except (psutil.NoSuchProcess, psutil.ZombieProcess):
         return False
+    except _UNREADABLE_PROCESS_ERRORS:
+        return True
     return False
 
 
@@ -2315,7 +2315,7 @@ def _runs_flask_server(process):
         if process.pid == os.getpid():
             return False
         cmdline = process.cmdline()
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+    except _UNREADABLE_PROCESS_ERRORS:
         return False
     names = [Path(argument).name.lower() for argument in cmdline]
     if any(name.startswith("pytest") for name in names):
@@ -2359,7 +2359,7 @@ def is_snapshot_export_process(process):
         if process.pid == os.getpid():
             return False
         cmdline = process.cmdline()
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+    except _UNREADABLE_PROCESS_ERRORS:
         return False
     names = [Path(argument).name.lower() for argument in cmdline]
     if any(name.startswith("pytest") for name in names):

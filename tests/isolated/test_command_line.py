@@ -6192,6 +6192,17 @@ def test_is_snapshot_export_process(cmdline, expected):
     assert is_snapshot_export_process(process) is expected
 
 
+def test_a_process_that_macos_refuses_to_describe_is_tolerated():
+    """psutil can raise ``SystemError`` there; this mustn't stop a launch or a save."""
+    from psynet import command_line
+
+    refused = Mock(side_effect=SystemError("returned a result with an exception set"))
+    process = Mock(pid=-1, cmdline=refused, environ=refused)
+    assert not command_line.is_snapshot_export_process(process)
+    assert not command_line.is_flask_develop_server_process(process)
+    assert command_line._environment_unreadable(process)
+
+
 def test_unreadable_snapshot_export_is_still_listed(monkeypatch):
     from psynet.command_line import list_psynet_worker_processes
 
