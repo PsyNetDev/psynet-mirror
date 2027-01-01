@@ -8,7 +8,12 @@ from flask import jsonify
 
 import psynet.experiment
 from psynet.db import with_transaction
-from psynet.modular_page import ModularPage, VideoPrompt, VideoRecordControl
+from psynet.modular_page import (
+    AudioRecordControl,
+    ModularPage,
+    VideoPrompt,
+    VideoRecordControl,
+)
 from psynet.page import InfoPage, wait_for_recording
 from psynet.timeline import PageMaker, Timeline, join
 from psynet.trial.record import Recording
@@ -102,3 +107,21 @@ class Exp(psynet.experiment.Experiment):
             _playback("screen", dual) if dual else None,
         ),
     )
+
+    if os.environ.get("PSYNET_TEST_RECORDING_BADGE") == "1":
+        timeline = Timeline(
+            ModularPage(
+                "screen",
+                "Record your screen.",
+                VideoRecordControl(
+                    duration=3, recording_source="screen", auto_advance=False
+                ),
+                time_estimate=3,
+            ),
+            ModularPage(
+                "audio",
+                "Record your voice.",
+                AudioRecordControl(duration=30, controls=True, auto_advance=False),
+                time_estimate=3,
+            ),
+        )
