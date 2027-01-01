@@ -591,3 +591,55 @@ def test_an_interrupted_launch_from_a_snapshot_is_not_the_study(
     assert database_belongs_to(owner, tmp_path, "gibbs") is not interrupted
     db.session.commit()
     assert (protect_existing_database(tmp_path) is None) is interrupted
+
+
+@pytest.mark.parametrize(
+    "experiment_directory",
+    [path_to_test_experiment("timeline")],
+    indirect=True,
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_rescued_data_is_protected_like_any_study(db_session, tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    from dallinger import db
+
+    from psynet.data import mark_database_as_copy
+    from psynet.experiment import get_experiment
+    from psynet.local_deployment import (
+        list_snapshots,
+        protect_existing_database,
+        read_database_owner,
+        rescue_database,
+    )
+
+    experiment = get_experiment()
+    experiment.setup_experiment_config()
+    experiment.var.deployment_id = "x__mode=live__launch=1"
+    db.session.commit()
+    # A variable can be of a class in the experiment's code, which isn't loaded.
+    with db.engine.begin() as connection:
+        connection.execute(
+            "UPDATE experiment SET vars = replace(vars, '{', "
+            """'{"mine": {"py/object": "dallinger_experiment.experiment.Mine"}, ')"""
+            " WHERE vars LIKE '{%%'"
+        )
+    with pytest.raises(RuntimeError, match="psynet rescue"):
+        protect_existing_database(tmp_path)
+
+    rescue_database(tmp_path, "rescued")
+    assert len(list_snapshots(tmp_path, "rescued")) == 1
+    with db.engine.begin() as connection:
+        (variables,) = connection.execute("SELECT vars FROM experiment").first()
+        assert "dallinger_experiment.experiment.Mine" in variables
+
+    elsewhere = tmp_path / "elsewhere"
+    assert protect_existing_database(elsewhere) is None  # Saved already.
+    with db.engine.begin() as connection:
+        connection.execute("UPDATE experiment SET property1 = 'written later'")
+    assert protect_existing_database(elsewhere).sequence == 2
+
+    # Repeating a launch must not turn collected data into a copy.
+    with pytest.raises(RuntimeError, match="already holds an experiment"):
+        mark_database_as_copy()
+    assert not read_database_owner().is_copy

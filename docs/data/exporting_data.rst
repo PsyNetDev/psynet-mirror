@@ -44,7 +44,7 @@ Useful options:
 A new export is assembled in a temporary directory and moved into place only
 once it is complete and validated. The previous ``exports/latest/`` then
 moves to ``exports/history/<timestamp>/``. With ``--path``, a local export
-needs a new or empty folder. An export from a server replaces the previous
+needs a new or empty folder outside ``exports/``. An export from a server replaces the previous
 export at that path, without moving it to history. A failed or
 interrupted export leaves the previous export intact; if both publishing the
 new export and restoring the old one fail, the previous export stays at its

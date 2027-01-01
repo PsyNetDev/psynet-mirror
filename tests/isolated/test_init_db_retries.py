@@ -405,7 +405,10 @@ def test_populate_db_from_zip_file_runs_when_idle(monkeypatch, tmp_path):
         calls.append("init")
 
     monkeypatch.setattr(data_mod, "init_db", fake_init)
-    monkeypatch.setattr(data_mod.db, "engine", MagicMock())
+    engine = MagicMock()
+    connection = engine.begin.return_value.__enter__.return_value
+    connection.execute.return_value.first.return_value = None
+    monkeypatch.setattr(data_mod.db, "engine", engine)
     monkeypatch.setattr("dallinger.data.ingest_zip", lambda path: calls.append(path))
     zip_path = str(tmp_path / "export.zip")
     data_mod.populate_db_from_zip_file(zip_path)

@@ -668,3 +668,20 @@ def test_publish_export_only_replaces_exports(tmp_path):
     (data / "snapshots").rmdir()
     publish_export(str(staging), str(data))
     assert list(data.iterdir()) == []
+
+
+def test_publish_export_without_replace_keeps_a_late_file(tmp_path):
+    """Another program may write to the folder while the export is being built."""
+    from psynet.export.client import TransferError, publish_export
+
+    staging, target = tmp_path / "staging", tmp_path / "shared"
+    staging.mkdir()
+    target.mkdir()
+    (staging / "manifest.json").write_text("{}")
+    (target / "late.csv").write_text("1")
+    with pytest.raises(TransferError):
+        publish_export(str(staging), str(target), replace=False)
+    assert (target / "late.csv").exists()
+    (target / "late.csv").unlink()
+    publish_export(str(staging), str(target), replace=False)
+    assert (target / "manifest.json").exists()

@@ -5306,9 +5306,15 @@ def export__local(ctx=None, local_id=None, **kwargs):
 def _export_local(ctx, local_id, **kwargs):
     from .export.client import TransferError, check_new_folder
 
-    if kwargs["path"] is not None and not _is_set_aside_export(kwargs["path"]):
+    path, internal = kwargs["path"], os.environ.get(EXPORT_LOCK_ENV_VAR)
+    if path is not None and not internal:
+        if Path(path).expanduser().resolve().is_relative_to(Path("exports").resolve()):
+            raise click.UsageError(
+                "PsyNet arranges the exports folder itself, to keep runs apart. Choose "
+                "a --path outside it, or leave out --path."
+            )
         try:
-            check_new_folder(kwargs["path"])
+            check_new_folder(path)
         except TransferError as error:
             raise click.ClickException(str(error)) from error
     with db_connection("local"):  # Explains it if the database isn't running.
@@ -5336,7 +5342,7 @@ def _export_local(ctx, local_id, **kwargs):
         and not (
             owner.managed and database_belongs_to(owner, Path.cwd(), owner.local_id)
         )
-        and not os.environ.get(EXPORT_LOCK_ENV_VAR)  # Exporting a snapshot.
+        and not internal  # Exporting a snapshot.
     ):
         _suggest_exporting_a_deployment()
     export_(
@@ -6303,26 +6309,15 @@ def rescue(local_id):
         with local_database_lock(Path.cwd(), local_id):
             ensure_local_services(assume_yes=False, strict=True)
             with _refuse_if_local_server_running():
-                # A program that goes on writing would add data that isn't saved.
                 assert_database_idle_for_replace()
-                owner = read_database_owner()
-                if (
-                    owner is not None
-                    and not owner.readable
-                    and not user_confirms(
-                        "PsyNet can't tell which experiment the local database holds. "
-                        "Save it anyway?"
-                    )
-                ):
-                    raise click.ClickException("Cancelled. Nothing was saved.")
-                snapshot = rescue_database(Path.cwd(), local_id)
+                rescue_database(Path.cwd(), local_id)
     except (DatabaseInUseError, RuntimeError) as error:
         raise click.ClickException(str(error)) from error
     click.echo(
         "If this directory has the experiment's code, you can continue with it: "
         f"psynet deploy local --id {local_id}\n"
-        "Otherwise, go to a directory that does, and add: "
-        f"--archive {snapshot.path}"
+        "Otherwise, go to a directory that does, and add --archive with the full path "
+        "of that snapshot."
     )
 
 

@@ -369,6 +369,7 @@ def publish_export(
         removed only once the new export is in place.
     replace :
         Whether ``destination`` may be an earlier export, which is then deleted.
+        If not, publishing fails unless it is new or empty.
 
     Notes
     -----
@@ -388,8 +389,8 @@ def publish_export(
     if target.exists():
         if rotate_history is not None:
             rotated = rotate_history(str(target))
-        else:
-            (check_replaceable if replace else check_new_folder)(destination)
+        elif replace:
+            check_replaceable(destination)
             displaced = target.with_name(f".{target.name}.superseded-{os.getpid()}")
             shutil.rmtree(displaced, ignore_errors=True)
             target.rename(displaced)

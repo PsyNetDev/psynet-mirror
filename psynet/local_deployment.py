@@ -17,6 +17,7 @@ and migration.
 from __future__ import annotations
 
 import csv
+import errno
 import fcntl
 import hashlib
 import io
@@ -49,7 +50,6 @@ from psynet.deployment_events import (
     utc_now,
     validate_local_id,
 )
-from psynet.serialize import unserialize
 
 # A stopping deployment releases the lock only once its process exits, so a
 # stop-then-start sequence can briefly overlap. Wait that race out before
@@ -130,7 +130,7 @@ class DatabaseOwner:
     label: Optional[str]
     readable: bool = True
     snapshot_needed_on_shutdown: bool = True
-    # Loaded from a file, or saved by ``psynet rescue``: not a run's own database.
+    # Loaded from a file, not a run's own database.
     is_copy: bool = False
 
     @property
@@ -301,6 +301,10 @@ def export_launch(export: Path) -> Optional[str]:
         return None
 
 
+def _exports(root: Path) -> list[Path]:
+    return [root / "exports/latest", *sorted((root / "exports/history").glob("*"))]
+
+
 def move_set_aside_exports(experiment_path: Path | str) -> None:
     """Move exports of runs that were set aside to those runs' own folders.
 
@@ -310,7 +314,7 @@ def move_set_aside_exports(experiment_path: Path | str) -> None:
     root = Path(experiment_path).resolve()
     launches = _recorded_launches(root)
     exports = root / "exports"
-    for export in [exports / "latest", *sorted((exports / "history").glob("*"))]:
+    for export in _exports(root):
         local_id = launches.get(export_launch(export))
         if local_id is None or not is_set_aside(local_id):
             continue
@@ -567,8 +571,10 @@ def _sync(path: Path) -> None:
                 # fsync leaves the data in the disk's own cache on macOS.
                 fcntl.fcntl(descriptor, fcntl.F_FULLFSYNC)
                 return
-            except OSError:
-                pass  # Some external and network disks don't support it.
+            except OSError as error:
+                if error.errno == errno.EIO:
+                    raise
+                # Some external and network disks don't support it.
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
@@ -1220,7 +1226,9 @@ def read_database_owner(db_url: Optional[str] = None) -> Optional[DatabaseOwner]
             )
             return UNREADABLE_DATABASE_OWNER
         try:
-            variables = unserialize(rows[0][0])
+            # Not ``unserialize``: it fails if a variable is an instance of a class
+            # in the experiment's code, which isn't loaded.
+            variables = json.loads(rows[0][0])
         except Exception as error:
             logger.warning(
                 "Could not read local deployment metadata (%s). "
@@ -1574,24 +1582,28 @@ def _latest_snapshot(experiment_path: Path, local_id: str) -> Optional[Snapshot]
     return snapshots[-1] if snapshots else None
 
 
-def rescue_database(experiment_path: Path | str, local_id: str) -> Snapshot:
-    """Save a database that belongs to no study as the only snapshot of ``local_id``.
+def rescue_database(experiment_path: Path | str, local_id: str) -> None:
+    """Make a database that belongs to no study that of ``local_id``, and save it.
 
-    The caller must hold :func:`local_database_lock`, with no other program
-    using the database. The data stays there, marked as a copy.
+    From then on PsyNet saves it like any other study, including anything added
+    later. The caller must hold :func:`local_database_lock`.
     """
-    from .data import mark_database_as_copy
-
-    directory = snapshots_directory(experiment_path, local_id)
+    root = Path(experiment_path).resolve()
     # Its launches may have data in another database, even without snapshots.
-    if any(directory.glob("[!.]*")):
+    if any(snapshots_directory(root, local_id).glob("[!.]*")):
         raise RuntimeError(
             f"Local deployment '{local_id}' already exists here, and rescuing into it "
             "would mix two sets of data. Use an --id that you haven't used yet."
         )
-    owner = resolve_owner(read_database_owner(), experiment_path)
+    owner = resolve_owner(read_database_owner(), root)
     if owner is None:
         raise RuntimeError("The local database holds no experiment to rescue.")
+    if not owner.readable:
+        raise RuntimeError(
+            "Could not read which experiment is in the local database, so nothing was "
+            "saved or changed. Close other programs that use the database, and try "
+            "again."
+        )
     if owner.is_copy or (owner.disposable and not owner.managed):
         raise RuntimeError(
             "There is nothing to rescue: the local database holds only a copy of data "
@@ -1605,14 +1617,27 @@ def rescue_database(experiment_path: Path | str, local_id: str) -> Snapshot:
             f"it, run psynet deploy local --id {owner.local_id} in that directory. "
             "PsyNet also saves it before any other experiment replaces it."
         )
-    snapshot = create_snapshot(
-        experiment_path, local_id, reason="rescue", deployment_id=owner.deployment_id
-    )
-    if owner.deployment_id is not None:
-        record_launch(experiment_path, local_id, owner.deployment_id)
-    mark_database_as_copy()
-    _report_saved_database(snapshot, local_id)
-    return snapshot
+    # In this order, a rescue that is interrupted can be repeated.
+    _write_database_owner(local_id, root)
+    record_launch(root, local_id, owner.deployment_id)
+    for export in _exports(root):
+        # Earlier launches, if the record of them was deleted with the data folder.
+        launch = export_launch(export) or ""
+        if launch.startswith(f"{local_id}__mode=live__"):
+            record_launch(root, local_id, launch)
+    _protect_existing_database(root)
+
+
+def _write_database_owner(local_id: str, experiment_path: Path) -> None:
+    from dallinger import db
+
+    with db.engine.begin() as connection:
+        variables = json.loads(
+            connection.execute("SELECT vars FROM experiment FOR UPDATE").scalar()
+        )
+        variables["local_deployment_id"] = local_id
+        variables["local_experiment_path"] = str(experiment_path)
+        connection.execute("UPDATE experiment SET vars = %s", (json.dumps(variables),))
 
 
 def _report_saved_database(snapshot: Snapshot, local_id: str) -> None:

@@ -3101,23 +3101,23 @@ def test_an_asset_that_cannot_be_checked_does_not_stop_a_resume(monkeypatch, cap
 
 @pytest.fixture
 def rescue(tmp_path, monkeypatch):
-    """Run ``rescue_database`` for a given owner; return the local IDs with data."""
-    from psynet.local_deployment import list_snapshots, rescue_database
+    """Run ``rescue_database`` for a given owner, which it may replace."""
+    from psynet import local_deployment
 
-    monkeypatch.setattr(
-        "psynet.local_deployment.export_database_snapshot", _export_archive
-    )
-    mark = Mock()
-    monkeypatch.setattr("psynet.data.mark_database_as_copy", mark)
+    monkeypatch.setattr(local_deployment, "export_database_snapshot", _export_archive)
 
     def run(owner, local_id="rescued"):
-        _use_owner(monkeypatch, owner)
-        rescue_database(tmp_path, local_id)
-        mark.assert_called_once()
-        (snapshot,) = list_snapshots(tmp_path, local_id)
-        assert snapshot.reason == "rescue"
+        def take_over(local_id, path):
+            new = replace(owner, local_id=local_id, experiment_path=path)
+            _use_owner(monkeypatch, new)
 
-    run.mark = mark
+        _use_owner(monkeypatch, owner)
+        monkeypatch.setattr(local_deployment, "_write_database_owner", take_over)
+        local_deployment.rescue_database(tmp_path, local_id)
+        owner = local_deployment.read_database_owner()
+        assert local_deployment.database_belongs_to(owner, tmp_path, local_id)
+        assert len(local_deployment.list_snapshots(tmp_path, local_id)) == 1
+
     return run
 
 
@@ -3132,11 +3132,34 @@ def test_rescue_saves_a_study_whose_directory_is_gone(rescue, tmp_path):
 
 
 def test_rescue_after_deleting_the_data_folder_keeps_the_id(rescue, tmp_path):
-    from psynet.local_deployment import database_belongs_to
+    """Exports of the study's earlier launches stay known as this run's."""
+    from psynet.local_deployment import set_aside_local_deployment
 
-    owner = _managed_owner(tmp_path.resolve())
-    rescue(owner, "gibbs")
-    assert database_belongs_to(owner, tmp_path, "gibbs")
+    _study(tmp_path, run=1)
+    shutil.rmtree(tmp_path / "data")
+    launch = "gibbs__mode=live__launch=2"
+    rescue(replace(_managed_owner(tmp_path.resolve()), deployment_id=launch), "gibbs")
+    old_id = set_aside_local_deployment(tmp_path, "gibbs")
+    assert not (tmp_path / "exports/latest").exists()
+    assert (tmp_path / "exports" / old_id / "latest").exists()
+
+
+@pytest.mark.parametrize("step", ["record_launch", "create_snapshot"])
+def test_an_interrupted_rescue_loses_nothing(rescue, tmp_path, monkeypatch, step):
+    from psynet import local_deployment
+    from psynet.local_deployment import DatabaseOwner, protect_existing_database
+
+    owner = DatabaseOwner(None, None, "x__mode=live__launch=1", "Older PsyNet")
+    with monkeypatch.context() as patch:
+        patch.setattr(local_deployment, step, Mock(side_effect=KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            rescue(owner)
+        owner = local_deployment.read_database_owner()
+    if step == "record_launch":
+        rescue(owner)  # Repeat the command.
+    else:
+        _use_owner(monkeypatch, owner)
+        assert protect_existing_database(tmp_path / "elsewhere") is not None
 
 
 @pytest.mark.parametrize("used_by", ["snapshot", "launch in another database"])
@@ -3149,7 +3172,6 @@ def test_rescue_needs_an_unused_id(rescue, tmp_path, used_by):
         record_launch(tmp_path, "gibbs", "launch-1")
     with pytest.raises(RuntimeError, match="haven't used yet"):
         rescue(DatabaseOwner(None, None, "x__mode=live__launch=1", "Other"), "gibbs")
-    rescue.mark.assert_not_called()
 
 
 @pytest.mark.parametrize("moved", [True, False])
@@ -3163,47 +3185,20 @@ def test_rescue_refuses_a_study_that_still_has_its_directory(rescue, tmp_path, m
     assert not (tmp_path / "data/snapshots/rescued").exists()
 
 
-@pytest.mark.parametrize("database", ["debug", "copy", "empty"])
+@pytest.mark.parametrize("database", ["debug", "copy", "empty", "unreadable"])
 def test_rescue_refuses_data_that_needs_no_rescuing(rescue, tmp_path, database):
-    from psynet.local_deployment import DatabaseOwner
+    from psynet.local_deployment import UNREADABLE_DATABASE_OWNER, DatabaseOwner
 
     owner = {
         "debug": DatabaseOwner(None, None, "x__mode=debug__launch=1", "Demo"),
         "copy": replace(_managed_owner(tmp_path / "deleted"), is_copy=True),
         "empty": None,
+        "unreadable": UNREADABLE_DATABASE_OWNER,
     }[database]
-    with pytest.raises(RuntimeError, match="nothing to rescue|no experiment"):
+    message = "nothing to rescue|no experiment|Could not read"
+    with pytest.raises(RuntimeError, match=message):
         rescue(owner)
     assert not (tmp_path / "data/snapshots/rescued").exists()
-
-
-@pytest.mark.parametrize("answer", ["y\n", "n\n"])
-def test_rescue_asks_before_saving_an_unreadable_database(
-    rescue, tmp_path, monkeypatch, answer
-):
-    from contextlib import nullcontext
-
-    from psynet import command_line
-    from psynet.local_deployment import UNREADABLE_DATABASE_OWNER, list_snapshots
-
-    _use_owner(monkeypatch, UNREADABLE_DATABASE_OWNER)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("psynet.services.ensure_local_services", Mock())
-    monkeypatch.setattr("psynet.data.assert_database_idle_for_replace", Mock())
-    for name, value in {
-        "local_database_lock": lambda *_: nullcontext(),
-        "_refuse_if_local_server_running": nullcontext,
-        "read_database_owner": lambda: UNREADABLE_DATABASE_OWNER,
-    }.items():
-        monkeypatch.setattr(command_line, name, value)
-    (tmp_path / "experiment.py").write_text("")
-    result = CliRunner().invoke(
-        command_line.psynet, ["rescue", "--id", "rescued"], input=answer
-    )
-    saved = answer == "y\n"
-    assert "can't tell which experiment" in result.output
-    assert (result.exit_code == 0) is saved, result.output
-    assert len(list_snapshots(tmp_path, "rescued")) == int(saved)
 
 
 @pytest.mark.parametrize("local_id", ["gibbs", "gibbs-old-2026-12-31-1432"])
@@ -3217,6 +3212,35 @@ def test_a_local_export_never_replaces_anything(export_local, tmp_path, local_id
     assert result.exit_code == 1 and "never replaces" in result.output
     calls.database.assert_not_called()
     calls.child.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "path", ["exports/latest", "exports/gibbs-old-2026-12-31-1432/latest", "exports"]
+)
+@pytest.mark.parametrize("absolute", [True, False])
+def test_a_local_export_path_is_not_in_the_exports_folder(
+    export_local, tmp_path, path, absolute
+):
+    """PsyNet keeps the runs apart there; the folder may be another run's."""
+    path = str(tmp_path / path) if absolute else path
+    result, calls = export_local(_owner(tmp_path.resolve()), "--path", path)
+    assert result.exit_code == 2 and "leave out --path" in result.output
+    calls.database.assert_not_called()
+
+
+def test_a_disk_error_is_not_hidden(tmp_path, monkeypatch):
+    import errno
+
+    from psynet import local_deployment
+
+    failing = Mock(side_effect=OSError(errno.EIO, "disk"))
+    monkeypatch.setattr(local_deployment.sys, "platform", "darwin")
+    monkeypatch.setattr(local_deployment.fcntl, "F_FULLFSYNC", 51, raising=False)
+    monkeypatch.setattr(local_deployment.fcntl, "fcntl", failing)
+    with pytest.raises(OSError, match="disk"):
+        local_deployment._sync(tmp_path)
+    failing.side_effect = OSError(errno.ENOTSUP, "unsupported")
+    local_deployment._sync(tmp_path)
 
 
 def test_a_snapshot_is_on_the_disk_before_it_counts(tmp_path, monkeypatch):

@@ -1284,7 +1284,7 @@ def populate_db_from_zip_file(zip_path):
 
 
 def mark_database_as_copy():
-    """Record that the data in the local database is saved elsewhere.
+    """Record that what is about to be loaded into the local database is a copy.
 
     PsyNet then never saves it as a study's snapshot, and replaces it without
     asking. A launch removes the mark when it takes the database on.
@@ -1292,6 +1292,10 @@ def mark_database_as_copy():
     from .local_deployment import COPY_COMMENT
 
     with db.engine.begin() as connection:
+        if connection.execute("SELECT 1 FROM experiment").first():
+            raise RuntimeError(
+                "The database already holds an experiment, so nothing was loaded."
+            )
         connection.execute(f"COMMENT ON TABLE experiment IS '{COPY_COMMENT}'")
 
 
