@@ -254,7 +254,8 @@ How snapshots work
 ------------------
 
 Each snapshot is a copy of the whole database, in ``data/snapshots/<id>/``.
-PsyNet saves one:
+If you make your own copy of that folder, keep it outside ``data/snapshots/``.
+PsyNet saves a snapshot:
 
 - when a participant finishes;
 - every ten minutes, if the data has changed;

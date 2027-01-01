@@ -243,28 +243,42 @@ def record_launch(
     directory = snapshots_directory(experiment_path, local_id)
     directory.mkdir(parents=True, exist_ok=True)
     ignore_in_git(directory.parent, "*")
+    original_id = SET_ASIDE_ID_PATTERN.sub("", local_id)
     with file_lock(directory / ".snapshot.lock"):
         path = directory / LAUNCHES_FILE
-        launches = json.loads(path.read_text("utf-8")) if path.exists() else []
+        launches = _read_launches(path) if path.exists() else []
         if deployment_id not in launches:
-            _write_json_atomically(path, [*launches, deployment_id])
+            _write_json_atomically(
+                path, {"id": original_id, "launches": [*launches, deployment_id]}
+            )
+
+
+def _read_launches(path: Path) -> list[str]:
+    """Return the launches recorded in a snapshot folder, unless it is a copy.
+
+    The user may keep a copy of a folder beside it. That has another name than
+    the ID in the file, apart from what a reset adds.
+    """
+    try:
+        record = json.loads(path.read_text("utf-8"))
+        if record["id"] != SET_ASIDE_ID_PATTERN.sub("", path.parent.name):
+            return []
+        return list(record["launches"])
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        raise RuntimeError(
+            f"Cannot tell which data belongs to local deployment "
+            f"'{path.parent.name}', because {path} can't be read: {error}"
+        ) from error
 
 
 def _recorded_launches(experiment_path: Path | str) -> dict[str, str]:
     """Return the local ID that each launch in this directory has now."""
+    directory = Path(experiment_path) / "data" / "snapshots"
+    paths = directory.glob(f"*/{LAUNCHES_FILE}")
     launches = {}
-    for path in (Path(experiment_path) / "data" / "snapshots").glob(
-        f"*/{LAUNCHES_FILE}"
-    ):
-        try:
-            launches.update(
-                dict.fromkeys(json.loads(path.read_text("utf-8")), path.parent.name)
-            )
-        except (OSError, ValueError, TypeError) as error:
-            raise RuntimeError(
-                f"Cannot tell which data belongs to local deployment "
-                f"'{path.parent.name}', because {path} can't be read: {error}"
-            ) from error
+    # A reset is final, so runs that were set aside come last.
+    for path in sorted(paths, key=lambda path: is_set_aside(path.parent.name)):
+        launches.update(dict.fromkeys(_read_launches(path), path.parent.name))
     return launches
 
 
@@ -331,6 +345,12 @@ def set_aside_local_deployment(experiment_path: Path | str, local_id: str) -> st
     move_set_aside_exports(root)
     record_deployment_event(root, "deploy.reset", local_id, set_aside_as=old_id)
     return old_id
+
+
+def holds_export_of_another_run(path: Path, local_id: Optional[str]) -> bool:
+    """Return whether ``path`` is the export of a run that a reset set aside."""
+    current_id = _recorded_launches(Path.cwd()).get(export_launch(path))
+    return current_id not in (None, local_id) and is_set_aside(current_id)
 
 
 def resolve_owner(
@@ -544,7 +564,7 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _write_json_atomically(path: Path, content: Union[dict, list]) -> None:
+def _write_json_atomically(path: Path, content: dict) -> None:
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.partial")
     try:
         temporary.write_text(

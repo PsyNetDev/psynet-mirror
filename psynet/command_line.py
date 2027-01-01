@@ -106,6 +106,7 @@ from .local_deployment import (
     database_belongs_to,
     database_identity,
     export_launch,
+    holds_export_of_another_run,
     is_set_aside,
     latest_snapshot_covers_owner,
     list_snapshots,
@@ -2989,9 +2990,10 @@ def deploy__local(
                 except ValueError as error:
                     raise click.ClickException(str(error)) from error
                 existing = list_snapshots(experiment_path, local_id)
-                # Data that has only just been adopted belongs under this ID.
+                # To rescue data under this ID, without looking at it yet.
                 adopted = (
                     adopt_existing
+                    and snapshot == "none"
                     and existing
                     and existing[-1].reason == "adopt-existing"
                 )
@@ -5341,17 +5343,18 @@ def _export_local(ctx, local_id, **kwargs):
     exported_id = local_id or owner_id
     if kwargs["path"] is None and exported_id and is_set_aside(exported_id):
         kwargs["path"] = _set_aside_export_path(exported_id)
-    elif (
-        # It would replace the new run's export.
-        exported_id
-        and is_set_aside(exported_id)
-        and Path(kwargs["path"]).expanduser().resolve()
-        == Path("exports/latest").resolve()
-    ):
-        raise click.UsageError(
-            f"'{exported_id}' is an old run, so it can't be exported to "
-            "exports/latest. Leave out --path to use the old run's own folder."
-        )
+    elif kwargs["path"] is not None:
+        path = Path(kwargs["path"]).expanduser().resolve()
+        # Neither run's export may replace the other's.
+        if holds_export_of_another_run(path, exported_id) or (
+            exported_id
+            and is_set_aside(exported_id)
+            and path == Path("exports/latest").resolve()
+        ):
+            raise click.UsageError(
+                f"Cannot export '{exported_id}' to {path}: that folder is for another "
+                "run of this study. Choose another folder, or leave out --path."
+            )
     if local_id is not None:
         if not database_belongs_to(owner, Path.cwd(), local_id) or newer_data_is_saved(
             owner

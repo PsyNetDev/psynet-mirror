@@ -2377,7 +2377,9 @@ def test_end_logic_snapshots_after_the_debrief():
     assert "snapshot_after_participant_finish" in source
 
 
-def test_stamp_deployment_identity_overwrites_restored_archive_identity(monkeypatch):
+def test_stamp_deployment_identity_overwrites_restored_archive_identity(
+    tmp_path, monkeypatch
+):
     from types import SimpleNamespace
 
     from psynet.experiment import Experiment
@@ -2387,7 +2389,7 @@ def test_stamp_deployment_identity_overwrites_restored_archive_identity(monkeypa
         lambda: {
             "deployment_id": "launch-new",
             "local_id": "gibbs",
-            "local_experiment_path": "/tmp/exp",
+            "local_experiment_path": str(tmp_path),
             "git_commit_sha": "abc",
             "git_dirty": False,
         },
@@ -2406,10 +2408,11 @@ def test_stamp_deployment_identity_overwrites_restored_archive_identity(monkeypa
     assert dummy._stamp_deployment_identity() == "gibbs"
     assert dummy.var.deployment_id == "launch-new"
     assert dummy.var.local_deployment_id == "gibbs"
-    assert dummy.var.local_experiment_path == "/tmp/exp"
+    assert dummy.var.local_experiment_path == str(tmp_path)
     assert dummy.var.label == "Demo"
     assert dummy.var.git_commit_sha == "abc"
     assert dummy.var.git_dirty is False
+    assert (tmp_path / "data/snapshots/gibbs/launches.json").exists()
 
 
 def test_starting_a_participant_marks_shutdown_snapshot_needed():
@@ -3004,7 +3007,7 @@ def test_deploy_local_choosing_a_new_database_also_resets(
 
 @pytest.mark.parametrize("adopted", [True, False])
 def test_deploy_local_only_keeps_data_that_it_has_just_adopted(
-    deploy_local, tmp_path, adopted
+    deploy_local, tmp_path, monkeypatch, adopted
 ):
     from psynet.local_deployment import list_snapshots
 
@@ -3015,6 +3018,12 @@ def test_deploy_local_only_keeps_data_that_it_has_just_adopted(
     assert result.exit_code == 0, result.output
     assert ("empty" in calls) is not adopted
     assert len(list_snapshots(tmp_path, "gibbs")) == int(adopted)
+
+    # Choosing 0 from the list is a reset.
+    monkeypatch.setattr("psynet.command_line.choose_snapshot", lambda *_, **__: None)
+    if adopted:
+        result, calls = deploy_local("--id", "gibbs", "--adopt-existing")
+        assert "empty" in calls and list_snapshots(tmp_path, "gibbs") == []
 
 
 def test_an_old_run_cannot_be_reset(deploy_local, tmp_path):
@@ -3203,10 +3212,47 @@ def test_starting_again_sets_a_run_without_snapshots_aside(deploy_local, tmp_pat
     assert not (tmp_path / "data/snapshots/gibbs").exists()
 
 
+def test_a_new_run_is_not_exported_over_the_old_one(export_local, tmp_path):
+    old_id = "gibbs-old-2026-12-31-1432"
+    record_launch(tmp_path, old_id, "old launch")
+    backup = tmp_path / "backup"
+    backup.mkdir()
+    (backup / "manifest.json").write_text('{"deployment_id": "old launch"}')
+    owner = _owner(tmp_path.resolve())
+    result, calls = export_local(owner, "--id", "gibbs", "--path", str(backup))
+    assert result.exit_code == 2 and "another run" in result.output
+    calls.database.assert_not_called()
+    result, _ = export_local(owner, "--id", old_id, "--path", str(backup))
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("name", ["a", "z", "gibbs.bak", "gibbs copy"])
+def test_a_copy_of_a_snapshot_folder_does_not_take_over(tmp_path, name):
+    from psynet.local_deployment import (
+        create_snapshot,
+        database_belongs_to,
+        set_aside_local_deployment,
+    )
+
+    _study(tmp_path)
+    snapshots = tmp_path / "data/snapshots"
+    shutil.copytree(snapshots / "gibbs", snapshots / name)
+    launch = "gibbs__mode=live__launch=1"
+    owner = replace(_owner(tmp_path.resolve()), deployment_id=launch)
+    assert database_belongs_to(owner, tmp_path, "gibbs")
+    saved = create_snapshot(
+        tmp_path, "gibbs", "periodic", launch, exporter=lambda p: _write_archive(p)
+    )
+    assert saved.path.parent.name == "gibbs"
+    old_id = set_aside_local_deployment(tmp_path, "gibbs")
+    assert (tmp_path / "exports" / old_id / "latest").exists()
+    assert database_belongs_to(owner, tmp_path, old_id)
+
+
 def test_an_old_run_is_not_exported_over_the_new_one(export_local, tmp_path):
     old_id = "gibbs-old-2026-12-31-1432"
     result, calls = export_local(None, "--id", old_id, "--path", "exports/latest")
-    assert result.exit_code == 2 and "Leave out --path" in result.output
+    assert result.exit_code == 2 and "leave out --path" in result.output
     calls.child.assert_not_called()
 
 
