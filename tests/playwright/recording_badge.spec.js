@@ -36,7 +36,16 @@ test("recording badge follows screen-only and audio answers @inplace-only @media
   await withExperiment(page, context, path.resolve("tests/playwright/experiments/asynchronous_recording"), async p => {
     const badge = p.locator("#background-recording-status");
     await watchRecordingBadge(p);
+    let load;
+    await context.route("**/static/scripts/recording-capture.js", route => { load = () => route.continue(); }, {times:1});
     await completeInitialGateway(p);
+    // Leaving a page mustn't wait while the badge's script is still loading.
+    await expect.poll(() => Boolean(load)).toBe(true);
+    expect(await p.evaluate(() => Promise.race([
+      psynet.releaseUnusedRecordingStreams().then(() => "left"),
+      new Promise(resolve => setTimeout(resolve, 1000, "waited")),
+    ]))).toBe("left");
+    await load();
     await acceptAnswerScreenPermission(p);
     await expectRecordingBadgeSeen(p);
     await expect(badge).toHaveCount(0, {timeout:10000});

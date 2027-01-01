@@ -5183,10 +5183,10 @@
     };
 
     // Document ownership preserves uploads across in-place page cleanup.
-    let recordingCapture;
+    let recordingCapture, recordingDevices;
     psynet.getRecordingCapture = function () {
       recordingCapture ||= recordingModule("/static/scripts/recording-capture.js").then(module => ({
-        devices: new module.RecordingDevices(),
+        devices: recordingDevices = new module.RecordingDevices(),
         RecordingClip: module.RecordingClip,
         showRecordingStatus: module.showRecordingStatus,
       })).catch(error => { recordingCapture = null; throw error; });
@@ -5195,13 +5195,13 @@
     // Streams belong to the document so that consecutive recording pages reuse
     // them without asking again. Release any the new page does not capture, so
     // the camera light and screen-sharing banner turn off between recordings.
+    // While the script loads there are none, and the next page mustn't wait.
     psynet.releaseUnusedRecordingStreams = async function () {
-      if (!recordingCapture) return;
+      if (!recordingDevices) return;
       const captured = new Set(psynet.pageState.recordingCaptureSources || []);
       try {
-        const {devices} = await recordingCapture;
-        for (const source of [...devices.streams.keys()]) {
-          if (!captured.has(source)) devices.release(source);
+        for (const source of [...recordingDevices.streams.keys()]) {
+          if (!captured.has(source)) recordingDevices.release(source);
         }
       } catch (error) {
         psynet.log.warn(`Could not release recording streams: ${error.message}`);
