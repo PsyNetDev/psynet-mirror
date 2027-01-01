@@ -417,7 +417,7 @@ async function renderHoldPage(
         <div id="timeline-countdown-region"></div>
         <div id="main-body" class="container psynet-surface">
           ${"<p>Some text to read.</p>".repeat(12)}
-          <input id="answer">
+          <input id="answer" class="form-control">
         </div>
         <div id="timeline-hold-region"></div>
       </div>`,
@@ -473,37 +473,55 @@ test(
   }
 );
 
-test(
-  "waiting strip with a progress line leaves the input being typed in in view",
-  { tag: "@both" },
-  async ({ page }) => {
-    await renderHoldPage(page, {
-      viewport: { width: 360, height: 640 },
-      extraCss: ":root { font-size: 200%; }"
-    });
-    await page.evaluate(() => {
-      psynet.showTimelineHoldIndicator(
-        '<span class="psynet-timeline-hold-title">En attente des autres participants…</span>' +
-          '<span class="psynet-timeline-hold-progress">3 sur 4 ne sont pas encore prêts</span>'
+for (const [label, width, height, title, progress] of [
+  [
+    "French, upright",
+    360,
+    640,
+    "En attente des autres participants…",
+    "3 sur 4 ne sont pas encore prêts"
+  ],
+  ["Uzbek, upright", 390, 844, "Boshqa ishtirokchilarni kutyapmiz…", "3 ta ishtirokchi 4 tadan hali tayyor emas"],
+  ["English, sideways", 568, 320, "Waiting for other participants…", "3 of 4 not ready yet"]
+]) {
+  test(
+    `waiting strip with a progress line leaves all of the input being typed in in view: ${label}`,
+    { tag: "@both" },
+    async ({ page }) => {
+      await renderHoldPage(page, {
+        viewport: { width, height },
+        extraCss: ":root { font-size: 200%; }"
+      });
+      await page.evaluate(
+        ([title, progress]) => {
+          psynet.showTimelineHoldIndicator(
+            `<span class="psynet-timeline-hold-title">${title}</span>` +
+              `<span class="psynet-timeline-hold-progress">${progress}</span>`
+          );
+          // A waiting screen that stays usable, such as a chat.
+          document.getElementById("main-body").inert = false;
+          document.getElementById("answer").scrollIntoView({ block: "nearest" });
+        },
+        [title, progress]
       );
-      // A waiting screen that stays usable, such as a chat.
-      document.getElementById("main-body").inert = false;
-      document.getElementById("answer").scrollIntoView({ block: "nearest" });
-    });
-    await page.keyboard.press("Tab");
-    await page.keyboard.type("Hi");
-    const result = await page.evaluate(() => {
-      const answer = document.getElementById("answer");
-      const strip = document.getElementById("timeline-hold-region");
-      return {
-        typed: answer.value,
-        gap: strip.getBoundingClientRect().top - answer.getBoundingClientRect().bottom
-      };
-    });
-    expect(result.typed).toBe("Hi");
-    expect(result.gap).toBeGreaterThanOrEqual(-1);
-  }
-);
+      await page.keyboard.press("Tab");
+      await page.keyboard.type("Hi");
+      const result = await page.evaluate(() => {
+        const answer = document.getElementById("answer");
+        const box = answer.getBoundingClientRect();
+        const strip = document.getElementById("timeline-hold-region");
+        return {
+          typed: answer.value,
+          top: box.top,
+          gap: strip.getBoundingClientRect().top - box.bottom
+        };
+      });
+      expect(result.typed).toBe("Hi");
+      expect(result.top).toBeGreaterThanOrEqual(-1);
+      expect(result.gap).toBeGreaterThanOrEqual(-1);
+    }
+  );
+}
 
 test(
   "a wait page isn't dimmed while another replaces it",
@@ -543,7 +561,8 @@ test(
       await new Promise((resolve) => setTimeout(resolve, 200));
       return window.scrollY - before;
     });
-    expect(moved).toBe(0);
+    // Firefox can round the position by a pixel.
+    expect(Math.abs(moved)).toBeLessThanOrEqual(1);
   }
 );
 

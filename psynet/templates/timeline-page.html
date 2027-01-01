@@ -65,9 +65,10 @@
             z-index: 1040;
         }
 
-        /* Keep a focused control above the strip. */
+        /* Keep a focused control above the strip, whose bubble is at most 40vh
+           tall. */
         html:has(#psynet-timeline-hold-indicator) {
-            scroll-padding-bottom: 10em;
+            scroll-padding-bottom: calc(40vh + 2em);
         }
 
         #psynet-timeline-hold-indicator,
