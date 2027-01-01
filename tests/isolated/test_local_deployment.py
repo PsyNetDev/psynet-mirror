@@ -15,6 +15,12 @@ import pytest
 from click.testing import CliRunner
 
 
+def record_launch(*args):
+    from psynet.local_deployment import record_launch
+
+    record_launch(*args)
+
+
 def _write_archive(path: Path):
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("data/experiment.csv", "id,vars\n1,{}\n")
@@ -1116,6 +1122,7 @@ def test_deploy_local_restores_selected_snapshot_and_saves_shutdown(
     )
 
     raised = None
+    record_launch(tmp_path, "gibbs", "new-launch")
     with working_directory(tmp_path):
         try:
             result = CliRunner().invoke(
@@ -1155,9 +1162,10 @@ def test_second_interrupt_during_shutdown_snapshot_is_not_a_clean_exit(
     from psynet.local_deployment import DatabaseOwner, Snapshot
     from psynet.utils import working_directory
 
+    record_launch(tmp_path, "gibbs", "new-launch")
+
     (tmp_path / "experiment.py").write_text("")
     archive = tmp_path / "data" / "snapshots" / "gibbs" / "000001.zip"
-    archive.parent.mkdir(parents=True)
     _write_archive(archive)
     selected = Snapshot(
         sequence=1,
@@ -1225,7 +1233,6 @@ def test_second_interrupt_during_shutdown_snapshot_is_not_a_clean_exit(
 
 
 def test_protect_existing_database_recovers_interrupted_owner(tmp_path, monkeypatch):
-    from psynet.deployment_events import record_deployment_event
     from psynet.local_deployment import (
         DatabaseOwner,
         Snapshot,
@@ -1234,7 +1241,7 @@ def test_protect_existing_database_recovers_interrupted_owner(tmp_path, monkeypa
 
     owner_path = tmp_path / "owner"
     owner_path.mkdir()
-    record_deployment_event(owner_path, "deploy.requested", "first")
+    record_launch(owner_path, "first", "launch-1")
     recovered = Mock(spec=Snapshot, sequence=1, path=tmp_path / "000001.zip")
     create_snapshot = Mock(return_value=recovered)
     monkeypatch.setattr(
@@ -1526,6 +1533,7 @@ def test_protect_existing_database_skips_clean_participant_finish(
 
     owner_path = tmp_path / "owner"
     owner_path.mkdir()
+    record_launch(owner_path, "first", "launch-1")
     save_snapshot(
         owner_path,
         "first",
@@ -1571,6 +1579,7 @@ def test_protect_existing_database_recovers_after_finish_if_someone_started(
 
     owner_path = tmp_path / "owner"
     owner_path.mkdir()
+    record_launch(owner_path, "first", "launch-1")
     save_snapshot(
         owner_path,
         "first",
@@ -1615,6 +1624,7 @@ def test_protect_existing_database_skips_clean_shutdown(tmp_path, monkeypatch):
 
     owner_path = tmp_path / "owner"
     owner_path.mkdir()
+    record_launch(owner_path, "first", "launch-1")
     save_snapshot(
         owner_path,
         "first",
@@ -1654,6 +1664,7 @@ def test_protect_existing_database_recovers_when_a_later_snapshot_is_torn(
 
     owner_path = tmp_path / "owner"
     owner_path.mkdir()
+    record_launch(owner_path, "first", "launch-1")
     save_snapshot(
         owner_path,
         "first",
@@ -1848,6 +1859,7 @@ def test_deploy_local_skips_redundant_shutdown_snapshot(tmp_path, monkeypatch):
         lambda *args, **kwargs: events.append((args, kwargs)),
     )
 
+    record_launch(tmp_path, "gibbs", "launch-1")
     with working_directory(tmp_path):
         result = CliRunner().invoke(
             psynet,
@@ -1938,6 +1950,7 @@ def test_deploy_local_writes_shutdown_snapshot_if_workers_survive(
         lambda *args, **kwargs: None,
     )
 
+    record_launch(tmp_path, "gibbs", "launch-1")
     with working_directory(tmp_path):
         result = CliRunner().invoke(
             psynet,
@@ -1985,6 +1998,7 @@ def test_deploy_local_saves_shutdown_under_owner_id_on_mismatch(tmp_path, monkey
     (tmp_path / "experiment.py").write_text("")
     owner_path = tmp_path / "owner"
     owner_path.mkdir()
+    record_launch(owner_path, "other", "launch-1")
     archive = tmp_path / "data/snapshots/other/000001.zip"
     archive.parent.mkdir(parents=True)
     _write_archive(archive)
@@ -2534,7 +2548,7 @@ def test_renaming_the_directory_of_a_running_deployment_loses_nothing(
     old.mkdir()
     # This launch has started, but only an earlier one has saved a snapshot.
     _save_snapshot(old, "shutdown", "launch-0")
-    record_deployment_event(old, "deploy.ready", "gibbs", deployment_id="launch-1")
+    record_launch(old, "gibbs", "launch-1")
     old.rename(new)
 
     with pytest.raises(RuntimeError, match="still in the local database"):
@@ -2555,13 +2569,12 @@ def test_renaming_the_directory_of_a_running_deployment_loses_nothing(
 
 
 def test_protect_existing_database_follows_a_renamed_directory(tmp_path, monkeypatch):
-    """The event log moves with the directory and shows where the data belongs."""
-    from psynet.deployment_events import record_deployment_event
+    """The record of launches moves with the directory and shows where the data belongs."""
     from psynet.local_deployment import protect_existing_database
 
     old, new = tmp_path / "old", tmp_path / "new"
     old.mkdir()
-    record_deployment_event(old, "deploy.ready", "gibbs", deployment_id="launch-1")
+    record_launch(old, "gibbs", "launch-1")
     _save_snapshot(old)
     old.rename(new)
     _use_owner(monkeypatch, _managed_owner(old))
@@ -2588,7 +2601,7 @@ def test_protect_existing_database_follows_a_directory_that_was_replaced(
 
     old, new = tmp_path / "study", tmp_path / "study-wave1"
     old.mkdir()
-    record_deployment_event(old, "deploy.ready", "gibbs", deployment_id="launch-1")
+    record_launch(old, "gibbs", "launch-1")
     old.rename(new)
     old.mkdir()
     # Written by the launch that was still running when its directory was renamed.
@@ -2625,8 +2638,7 @@ def test_protect_existing_database_does_not_save_into_a_new_directory(
         protect_existing_database(study, "gibbs")
     assert list_snapshots(study, "gibbs") == []
 
-    # A launch that crashed before it was ready is still recognized.
-    record_deployment_event(study, "deploy.requested", "gibbs")
+    record_launch(study, "gibbs", "launch-1")
     protect_existing_database(study, "gibbs")
     assert len(list_snapshots(study, "gibbs")) == 1
 
@@ -2636,13 +2648,12 @@ def test_protect_existing_database_does_not_adopt_a_managed_deployment(
     tmp_path, monkeypatch, renamed
 ):
     """Ignoring the flag would start an empty study without saying so."""
-    from psynet.deployment_events import record_deployment_event
     from psynet.local_deployment import list_snapshots, protect_existing_database
 
     old, study, other = tmp_path / "old", tmp_path / "study", tmp_path / "other"
     study.mkdir()
     other.mkdir()
-    record_deployment_event(study, "deploy.ready", "gibbs", deployment_id="launch-1")
+    record_launch(study, "gibbs", "launch-1")
     _use_owner(monkeypatch, _managed_owner(old if renamed else study))
 
     with pytest.raises(RuntimeError, match="--id gibbs in that directory") as error:
@@ -2775,7 +2786,7 @@ def export_local(tmp_path, monkeypatch):
 
     from psynet import command_line
 
-    (tmp_path / "data/snapshots/gibbs").mkdir(parents=True)
+    record_launch(tmp_path, "gibbs", "x__mode=live__launch=1")
     monkeypatch.chdir(tmp_path)
     snapshot = Mock(path=tmp_path / "1.zip", sequence=1, created_at="today")
     calls = Mock()
@@ -2824,7 +2835,10 @@ def test_export_local_does_not_overlap_with_a_reset(export_local, tmp_path, held
 def _owner(path, local_id="gibbs", mode="live"):
     from psynet.local_deployment import DatabaseOwner
 
-    return DatabaseOwner(local_id, path, f"x__mode={mode}__launch=1", "Gibbs demo")
+    launch = "1" if local_id in (None, "gibbs") else local_id
+    return DatabaseOwner(
+        local_id, path, f"x__mode={mode}__launch={launch}", "Gibbs demo"
+    )
 
 
 def test_export_local_with_id_uses_the_database_if_it_holds_the_study(
@@ -2844,7 +2858,9 @@ def test_export_local_with_id_falls_back_to_the_latest_snapshot(
         "nothing": None,
         "debug": _owner(None, None, "debug"),
         "other id": _owner(tmp_path.resolve(), "other"),
-        "other directory": _owner(tmp_path.resolve() / "elsewhere"),
+        "other directory": replace(
+            _owner(tmp_path.resolve() / "elsewhere"), deployment_id="elsewhere"
+        ),
     }[held]
     result, calls = export_local(
         owner, "--id", "gibbs", "--path", "out", "--assets", "none", "--comment", "hi"
@@ -2883,13 +2899,12 @@ def test_export_local_without_id_mentions_studies_that_it_does_not_export(
     assert ("psynet export local --id gibbs" in result.output) is not live
 
 
-def _study(root, local_id="gibbs", reason="shutdown", run=1):
+def _study(root, local_id="gibbs", reason="shutdown", run=1, exports=True):
     """Make a study with one snapshot, two of its exports and another study's export."""
-    from psynet.deployment_events import record_deployment_event
     from psynet.local_deployment import create_snapshot
 
     launch = f"{local_id}__mode=live__launch={run}"
-    record_deployment_event(root, "deploy.ready", local_id, deployment_id=launch)
+    record_launch(root, local_id, launch)
     create_snapshot(
         root, local_id, reason, launch, exporter=lambda path: _write_archive(path)
     )
@@ -2897,7 +2912,7 @@ def _study(root, local_id="gibbs", reason="shutdown", run=1):
         ("latest", launch),
         ("history/1", launch),
         ("history/2", "debug"),
-    ]:
+    ] * exports:
         export = root / "exports" / name
         export.mkdir(parents=True)
         (export / "manifest.json").write_text(
@@ -3036,7 +3051,7 @@ def test_deploy_local_reset_changes_nothing_when_refused(
 
 def test_exports_of_a_set_aside_run_stay_out_of_latest(export_local, tmp_path):
     old_id = "gibbs-old-2026-12-31-1432"
-    (tmp_path / "data/snapshots" / old_id).mkdir()
+    record_launch(tmp_path, old_id, f"x__mode=live__launch={old_id}")
     result, calls = export_local(None, "--id", old_id)
     assert result.exit_code == 0, result.output
     command = calls.child.call_args_list[1].args[0]
@@ -3142,9 +3157,8 @@ def test_a_database_that_missed_a_reset_belongs_to_the_old_run(tmp_path, monkeyp
     assert not database_belongs_to(owner, tmp_path, "gibbs")
     newer = replace(owner, deployment_id="gibbs__mode=live__launch=2")
     assert resolve_owner(newer, tmp_path).local_id == second
-    assert resolve_owner(replace(owner, deployment_id="3"), tmp_path).local_id == (
-        "gibbs"
-    )
+    unknown = replace(owner, deployment_id="3")
+    assert not database_belongs_to(unknown, tmp_path, "gibbs")
 
     # The directory may have been moved, too.
     moved = replace(owner, experiment_path=tmp_path / "before")
@@ -3162,6 +3176,13 @@ def test_a_database_that_missed_a_reset_belongs_to_the_old_run(tmp_path, monkeyp
     assert len(list_snapshots(tmp_path, first)) == 3
     assert list_snapshots(tmp_path, "gibbs") == []
 
+    # If the old run's folder is gone, its data must not end up in the new run's.
+    _study(tmp_path, run=3, exports=False)
+    shutil.rmtree(tmp_path / "data/snapshots" / first)
+    with pytest.raises(RuntimeError, match="was moved or deleted"):
+        protect_existing_database(tmp_path, "gibbs")
+    assert len(list_snapshots(tmp_path, "gibbs")) == 1
+
 
 def test_a_reset_needs_to_know_whose_the_latest_export_is(deploy_local, tmp_path):
     from psynet.local_deployment import list_snapshots
@@ -3172,6 +3193,21 @@ def test_a_reset_needs_to_know_whose_the_latest_export_is(deploy_local, tmp_path
     assert result.exit_code == 1 and "manifest.json" in result.output
     assert "empty" not in calls
     assert len(list_snapshots(tmp_path, "gibbs")) == 1
+
+
+def test_starting_again_sets_a_run_without_snapshots_aside(deploy_local, tmp_path):
+    """Its data can be in another database, if it crashed before its first snapshot."""
+    record_launch(tmp_path, "gibbs", "launch-1")
+    result, _ = deploy_local("--id", "gibbs", "--snapshot", "none")
+    assert result.exit_code == 0 and "gibbs-old-" in result.output
+    assert not (tmp_path / "data/snapshots/gibbs").exists()
+
+
+def test_an_old_run_is_not_exported_over_the_new_one(export_local, tmp_path):
+    old_id = "gibbs-old-2026-12-31-1432"
+    result, calls = export_local(None, "--id", old_id, "--path", "exports/latest")
+    assert result.exit_code == 2 and "Leave out --path" in result.output
+    calls.child.assert_not_called()
 
 
 def test_an_archive_is_not_added_to_a_study_that_has_data(deploy_local, tmp_path):

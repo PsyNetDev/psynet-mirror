@@ -324,7 +324,14 @@ def staging_path_for(destination: str) -> Path:
 def check_replaceable(destination: str) -> None:
     """Refuse to replace anything but an earlier export or an empty folder."""
     target = Path(os.path.expanduser(destination)).absolute()
-    if not target.exists() or (target / "manifest.json").is_file():
+    # A folder that was once used for an export may hold studies' data since.
+    holds_studies = any(
+        (target / name).exists()
+        for name in ("snapshots", "deployment-events.jsonl", "data", "latest")
+    )
+    if not target.exists() or (
+        (target / "manifest.json").is_file() and not holds_studies
+    ):
         return
     if not target.is_dir() or any(target.iterdir()):
         raise TransferError(

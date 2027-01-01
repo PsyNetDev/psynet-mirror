@@ -1202,9 +1202,9 @@ def archive_table_mismatches(path):
     mismatches = []
 
     def compare(name, file):
-        text = io.TextIOWrapper(file, encoding="utf8", newline="")
-        found = set(next(csv.reader(text), []))
-        has_rows = bool(text.readline())
+        with io.TextIOWrapper(file, encoding="utf8", newline="") as text:
+            found = set(next(csv.reader(text), []))
+            has_rows = bool(text.readline())
         table = stored_table_name(name, tables)
         if table is None:
             if has_rows:
@@ -1230,11 +1230,12 @@ def archive_table_mismatches(path):
     def started_with(file):
         from .serialize import unserialize
 
-        rows = csv.DictReader(io.TextIOWrapper(file, encoding="utf8", newline=""))
-        try:
-            return unserialize(next(rows)["vars"]).get("psynet_version")
-        except Exception:
-            return None  # Only used to word the error.
+        with io.TextIOWrapper(file, encoding="utf8", newline="") as text:
+            try:
+                variables = unserialize(next(csv.DictReader(text))["vars"])
+                return variables.get("psynet_version")
+            except Exception:
+                return None  # Only used to word the error.
 
     version = None
     if is_zip_path(path):
@@ -1276,7 +1277,12 @@ def populate_db_from_zip_file(zip_path):
     """
     from dallinger import data as dallinger_data
 
+    from .local_deployment import LOADED_COMMENT
+
     empty_local_database()
+    # Mark it as a copy first, so that an interrupted load isn't saved either.
+    with db.engine.begin() as connection:
+        connection.execute(f"COMMENT ON TABLE experiment IS '{LOADED_COMMENT}'")
     dallinger_data.ingest_zip(zip_path)
 
 

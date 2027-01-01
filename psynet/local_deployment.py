@@ -44,7 +44,6 @@ from psynet.deployment_events import (
     ReplacedLockFile,
     file_lock,
     ignore_in_git,
-    load_deployment_events,
     record_deployment_event,
     utc_now,
     validate_local_id,
@@ -69,8 +68,12 @@ SNAPSHOT_STATEMENT_TIMEOUT_SECONDS = 120
 
 SET_ASIDE_ID_PATTERN = re.compile(r"-old-\d{4}-\d{2}-\d{2}-\d{4}(-\d+)?$")
 
-# In the snapshot folder of a run that a reset has set aside.
-RESET_RECORD = "reset.json"
+# In each snapshot folder: the launches whose data belongs there.
+LAUNCHES_FILE = "launches.json"
+
+# ``psynet load`` puts this comment on the experiment table before it loads
+# anything. It goes when the table does, which is when a launch starts.
+LOADED_COMMENT = "Copy made by psynet load"
 
 # Set for a process that exports while its parent holds the export lock.
 EXPORT_LOCK_ENV_VAR = "PSYNET_EXPORT_LOCK_HELD"
@@ -228,35 +231,47 @@ def snapshot_export_lock(experiment_path: Path | str):
         yield
 
 
-def _launches_set_aside(experiment_path: Path | str) -> dict[tuple[str, str], str]:
-    """Return the ID that each launch set aside by a reset has now.
+def record_launch(
+    experiment_path: Path | str, local_id: str, deployment_id: str
+) -> None:
+    """Record that a launch's data belongs to ``local_id``.
 
-    The keys are the original local ID and the launch's deployment ID. A reset
-    writes the launches to a file in the snapshot folder before it renames the
-    folder, so both change in one step, whatever interrupts it.
+    Each launch does this before its identity is in the database. The record is
+    in the snapshot folder, so a reset or a move of the directory can't separate
+    the two. Data from a launch with no record is never saved without asking.
     """
+    directory = snapshots_directory(experiment_path, local_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    ignore_in_git(directory.parent, "*")
+    with file_lock(directory / ".snapshot.lock"):
+        path = directory / LAUNCHES_FILE
+        launches = json.loads(path.read_text("utf-8")) if path.exists() else []
+        if deployment_id not in launches:
+            _write_json_atomically(path, [*launches, deployment_id])
+
+
+def _recorded_launches(experiment_path: Path | str) -> dict[str, str]:
+    """Return the local ID that each launch in this directory has now."""
     launches = {}
-    for directory in (Path(experiment_path) / "data" / "snapshots").glob("*-old-*"):
-        if not is_set_aside(directory.name):
-            continue
+    for path in (Path(experiment_path) / "data" / "snapshots").glob(
+        f"*/{LAUNCHES_FILE}"
+    ):
         try:
-            record = json.loads((directory / RESET_RECORD).read_text("utf-8"))
-            set_aside = record["launches"]
-        except (OSError, ValueError, KeyError, TypeError):
-            set_aside = [
-                snapshot.deployment_id
-                for snapshot in list_snapshots(experiment_path, directory.name)
-            ]
-        original_id = SET_ASIDE_ID_PATTERN.sub("", directory.name)
-        for launch in set_aside:
-            launches[original_id, launch] = directory.name
+            launches.update(
+                dict.fromkeys(json.loads(path.read_text("utf-8")), path.parent.name)
+            )
+        except (OSError, ValueError, TypeError) as error:
+            raise RuntimeError(
+                f"Cannot tell which data belongs to local deployment "
+                f"'{path.parent.name}', because {path} can't be read: {error}"
+            ) from error
     return launches
 
 
 def check_exports_can_be_set_aside(experiment_path: Path | str) -> None:
     """Refuse a reset if nobody can tell which run the latest export is from."""
     latest = Path(experiment_path).resolve() / "exports" / "latest"
-    if latest.exists() and _export_launch(latest) is None:
+    if latest.exists() and export_launch(latest) is None:
         raise RuntimeError(
             f"Cannot tell which run the export in {latest} is from, because its "
             "manifest.json is missing or damaged. Move that folder somewhere else, "
@@ -264,7 +279,7 @@ def check_exports_can_be_set_aside(experiment_path: Path | str) -> None:
         )
 
 
-def _export_launch(export: Path) -> Optional[str]:
+def export_launch(export: Path) -> Optional[str]:
     """Return the deployment ID in the manifest of ``export``, if it has one."""
     try:
         manifest = json.loads((export / "manifest.json").read_text("utf-8"))
@@ -280,17 +295,15 @@ def move_set_aside_exports(experiment_path: Path | str) -> None:
     interrupted after it renamed the snapshot folder.
     """
     root = Path(experiment_path).resolve()
-    launches = {launch: old for (_, launch), old in _launches_set_aside(root).items()}
-    if not launches:
-        return
+    launches = _recorded_launches(root)
     exports = root / "exports"
     for export in [exports / "latest", *sorted((exports / "history").glob("*"))]:
-        old_id = launches.get(_export_launch(export))
-        if old_id is None:
+        local_id = launches.get(export_launch(export))
+        if local_id is None or not is_set_aside(local_id):
             continue
-        target = exports / old_id / export.name
+        target = exports / local_id / export.name
         if target.exists():
-            target = exports / old_id / "history" / f"{export.name}-{uuid4().hex[:8]}"
+            target = exports / local_id / "history" / f"{export.name}-{uuid4().hex[:8]}"
         target.parent.mkdir(parents=True, exist_ok=True)
         os.rename(export, target)
 
@@ -314,17 +327,6 @@ def set_aside_local_deployment(experiment_path: Path | str, local_id: str) -> st
         attempt += 1
         old_id = f"{stem}-{attempt}"
     with file_lock(directory / ".snapshot.lock"):
-        # An export records the ID in the database, which may be out of date.
-        launches = {
-            event.get("deployment_id")
-            for event in load_deployment_events(root)
-            if event.get("id") == local_id
-            and not event.get("event", "").startswith("export.")
-        }
-        launches |= {snap.deployment_id for snap in list_snapshots(root, local_id)}
-        launches -= {launch for id_, launch in _launches_set_aside(root)}
-        launches.discard(None)
-        _write_json_atomically(directory / RESET_RECORD, {"launches": sorted(launches)})
         os.rename(directory, snapshots_directory(root, old_id))
     move_set_aside_exports(root)
     record_deployment_event(root, "deploy.reset", local_id, set_aside_as=old_id)
@@ -343,13 +345,11 @@ def resolve_owner(
     """
     if owner is None or not owner.managed:
         return owner
-    path = Path(experiment_path).resolve()
-    if owner.experiment_path != path and _launch_is_recorded(path, owner):
-        owner = replace(owner, experiment_path=path)
-    old_id = _launches_set_aside(owner.experiment_path).get(
-        (owner.local_id, owner.deployment_id)
-    )
-    return owner if old_id is None else replace(owner, local_id=old_id)
+    for path in (Path(experiment_path).resolve(), owner.experiment_path):
+        local_id = _recorded_launches(path).get(owner.deployment_id)
+        if local_id is not None:
+            return replace(owner, experiment_path=path, local_id=local_id)
+    return owner
 
 
 def missing_asset_files(snapshot: Snapshot) -> tuple[list[str], int]:
@@ -544,7 +544,7 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _write_json_atomically(path: Path, content: dict) -> None:
+def _write_json_atomically(path: Path, content: Union[dict, list]) -> None:
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.partial")
     try:
         temporary.write_text(
@@ -581,7 +581,9 @@ def create_snapshot(
             "new location to save it."
         )
     # A server that outlived a reset must not save under the new run's ID.
-    local_id = _launches_set_aside(root).get((local_id, deployment_id), local_id)
+    current_id = _recorded_launches(root).get(deployment_id, local_id)
+    if is_set_aside(current_id):
+        local_id = current_id
     directory = snapshots_directory(root, local_id)
     directory.mkdir(parents=True, exist_ok=True)
     # Experiments made before this feature have a .gitignore without it.
@@ -589,7 +591,7 @@ def create_snapshot(
     exporter = exporter or export_database_snapshot
 
     with file_lock(directory / ".snapshot.lock"):
-        if (local_id, deployment_id) in _launches_set_aside(root):
+        if _recorded_launches(root).get(deployment_id, local_id) != local_id:
             raise RuntimeError(
                 f"Cannot save a snapshot: '{local_id}' has just been reset."
             )
@@ -1154,7 +1156,9 @@ def read_database_owner(db_url: Optional[str] = None) -> Optional[DatabaseOwner]
     try:
         cursor = connection.cursor()
         try:
-            cursor.execute("SELECT vars FROM experiment")
+            cursor.execute(
+                "SELECT vars, obj_description('experiment'::regclass) FROM experiment"
+            )
         except psycopg2.errors.UndefinedTable:
             connection.rollback()
             return None
@@ -1201,7 +1205,7 @@ def read_database_owner(db_url: Optional[str] = None) -> Optional[DatabaseOwner]
             deployment_id=variables.get("deployment_id"),
             label=variables.get("label"),
             snapshot_needed_on_shutdown=True if needed is None else bool(needed),
-            loaded=bool(variables.get("loaded_from")),
+            loaded=rows[0][1] == LOADED_COMMENT,
         )
     finally:
         connection.close()
@@ -1560,6 +1564,8 @@ def _adopt_database(
         reason="adopt-existing",
         deployment_id=owner.deployment_id,
     )
+    if owner.deployment_id is not None:
+        record_launch(experiment_path, local_id, owner.deployment_id)
     _report_saved_database(snapshot, local_id)
     return snapshot
 
@@ -1575,30 +1581,15 @@ def _report_saved_database(snapshot: Snapshot, local_id: str) -> None:
     )
 
 
-def _launch_is_recorded(experiment_path: Path, owner: DatabaseOwner) -> bool:
-    """Return whether ``owner``'s launch started in ``experiment_path``.
-
-    Later events don't show that: if the directory is renamed during the run,
-    they can be written to a new directory at the old location.
-    """
-    return any(
-        event.get("event") == "deploy.ready"
-        and event.get("id") == owner.local_id
-        and event.get("deployment_id") == owner.deployment_id
-        for event in load_deployment_events(experiment_path)
-    )
-
-
 def database_belongs_to(
     owner: Optional[DatabaseOwner], experiment_path: Path | str, local_id: str
 ) -> bool:
     """Return whether the database is that of ``local_id``, run from this directory."""
-    path = Path(experiment_path).resolve()
-    owner = resolve_owner(owner, path)
     return (
         owner is not None
+        and owner.managed
         and not owner.loaded
-        and (owner.experiment_path, owner.local_id) == (path, local_id)
+        and _recorded_launches(experiment_path).get(owner.deployment_id) == local_id
     )
 
 
@@ -1622,21 +1613,11 @@ def newer_data_is_saved(owner: DatabaseOwner) -> bool:
 
 
 def _owner_directory_is_missing(owner: DatabaseOwner) -> bool:
-    """Return whether ``owner``'s directory is gone, or is now a different one.
+    """Return whether ``owner``'s directory has no record of its launch.
 
-    Every launch first records that it was requested, so a directory with no
-    trace of ``owner``'s launches is a new one at the location of the original.
-    Other events don't count: an export there also records ``owner``'s ID.
+    The directory, or the run's folder in it, was then moved or deleted.
     """
-    path = owner.experiment_path
-    return not path.exists() or not (
-        any(
-            event.get("event") in {"deploy.requested", "deploy.ready"}
-            and event.get("id") == owner.local_id
-            for event in load_deployment_events(path)
-        )
-        or list_snapshots(path, owner.local_id)
-    )
+    return owner.deployment_id not in _recorded_launches(owner.experiment_path)
 
 
 def _protect_existing_database(
@@ -1652,15 +1633,11 @@ def _protect_existing_database(
         return None
 
     requested_path = Path(requested_experiment_path).resolve()
-    if (
-        owner.managed
-        and not _launch_is_recorded(owner.experiment_path, owner)
-        and _launch_is_recorded(requested_path, owner)
-    ):
-        # The event log moved with the directory, so this is its new location.
-        # Snapshots don't show that: this launch may not have saved one yet.
-        owner = replace(owner, experiment_path=requested_path)
-    owner = resolve_owner(owner, owner.experiment_path) if owner.managed else owner
+    if owner.managed and _owner_directory_is_missing(owner):
+        # It may have been moved to this one.
+        owner = resolve_owner(owner, requested_path)
+    else:
+        owner = resolve_owner(owner, owner.experiment_path)
     directory_missing = owner.managed and _owner_directory_is_missing(owner)
 
     if (

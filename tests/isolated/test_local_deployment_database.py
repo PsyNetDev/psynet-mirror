@@ -412,7 +412,7 @@ def test_commands_keep_a_study_in_the_local_database(db_session, tmp_path, monke
     from sqlalchemy.exc import ProgrammingError
 
     from psynet import command_line, deployment_info
-    from psynet.deployment_events import record_deployment_event
+    from psynet.data import ingest_zip, init_db
     from psynet.experiment import ExperimentConfig, get_experiment
     from psynet.local_deployment import (
         create_snapshot,
@@ -420,6 +420,7 @@ def test_commands_keep_a_study_in_the_local_database(db_session, tmp_path, monke
         list_snapshots,
         protect_existing_database,
         read_database_owner,
+        record_launch,
     )
 
     def label():
@@ -444,7 +445,7 @@ def test_commands_keep_a_study_in_the_local_database(db_session, tmp_path, monke
     experiment.var.deployment_id = launch
     experiment.var.label = "first"
     db.session.commit()
-    record_deployment_event(tmp_path, "deploy.ready", "gibbs", deployment_id=launch)
+    record_launch(tmp_path, "gibbs", launch)
     first = create_snapshot(tmp_path, "gibbs", "periodic", launch)
     experiment.var.label = "second"
     db.session.commit()
@@ -473,11 +474,11 @@ def test_commands_keep_a_study_in_the_local_database(db_session, tmp_path, monke
     assert protect_existing_database(tmp_path, "gibbs") is None
     assert len(list_snapshots(tmp_path, "gibbs")) == 2
 
-    # The next launch makes the database a study's own again.
-    deployment_info.write(deployment_id="x__mode=live__launch=2")
-    get_experiment()._stamp_deployment_identity()
+    # The mark goes when the next launch resets the database.
     db.session.commit()
-    assert not read_database_owner().loaded
+    init_db(drop_all=True)
+    ingest_zip(first.path)
+    assert database_belongs_to(read_database_owner(), tmp_path, "gibbs")
 
 
 @pytest.mark.parametrize(
@@ -494,12 +495,12 @@ def test_data_that_was_continued_elsewhere_is_not_saved_again(
     from dallinger import db
 
     from psynet import command_line
-    from psynet.deployment_events import record_deployment_event
     from psynet.experiment import ExperimentStatus, get_experiment
     from psynet.local_deployment import (
         create_snapshot,
         list_snapshots,
         protect_existing_database,
+        record_launch,
     )
 
     launch = "x__mode=live__launch=1"
@@ -509,7 +510,7 @@ def test_data_that_was_continued_elsewhere_is_not_saved_again(
     experiment.var.local_experiment_path = str(tmp_path)
     experiment.var.deployment_id = launch
     db.session.commit()
-    record_deployment_event(tmp_path, "deploy.ready", "gibbs", deployment_id=launch)
+    record_launch(tmp_path, "gibbs", launch)
     create_snapshot(tmp_path, "gibbs", "shutdown", launch)
     db.session.add(ExperimentStatus())  # Monitoring isn't the study's data.
     db.session.commit()

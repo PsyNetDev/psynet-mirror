@@ -1795,6 +1795,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     def _stamp_deployment_identity(self):
         """Copy ``deployment_info`` into experiment vars; return local deployment ID."""
         info = deployment_info.read_all()
+        if info.get("local_id") is not None:
+            from .local_deployment import record_launch
+
+            record_launch(
+                info["local_experiment_path"], info["local_id"], info["deployment_id"]
+            )
         self.var.deployment_id = info["deployment_id"]
         self.var.label = self.label
         # Set these even if this run has none, as in ``psynet debug local``. The
@@ -1803,7 +1809,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         local_deployment_id = info.get("local_id")
         self.var.local_deployment_id = local_deployment_id
         self.var.local_experiment_path = info.get("local_experiment_path")
-        self.var.loaded_from = None  # Set by ``psynet load``.
         self.var.git_commit_sha = info.get("git_commit_sha")
         self.var.git_dirty = info.get("git_dirty")
         self.var.git_dirty_paths = info.get("git_dirty_paths")

@@ -105,6 +105,7 @@ from .local_deployment import (
     current_database_url,
     database_belongs_to,
     database_identity,
+    export_launch,
     is_set_aside,
     latest_snapshot_covers_owner,
     list_snapshots,
@@ -2967,9 +2968,9 @@ def deploy__local(
                 local_id,
                 adopt_existing=adopt_existing,
             )
-            if archive is not None and (
-                list_snapshots(experiment_path, local_id)
-                or snapshot_problems(experiment_path, local_id)
+            if (
+                archive is not None
+                and snapshots_directory(experiment_path, local_id).is_dir()
             ):
                 raise click.UsageError(
                     f"Local deployment '{local_id}' already has data, which --archive "
@@ -2999,7 +3000,7 @@ def deploy__local(
                 if reset or (
                     selected_snapshot is None
                     and not adopted
-                    and (existing or snapshot_problems(experiment_path, local_id))
+                    and snapshots_directory(experiment_path, local_id).is_dir()
                 ):
                     _reset_local_deployment(experiment_path, local_id)
                 if selected_snapshot is not None:
@@ -3180,6 +3181,13 @@ def _save_stopped_local_deployment(
             )
         save_path = owner.experiment_path
         save_id = owner.local_id
+        if not database_belongs_to(owner, save_path, save_id):
+            raise RuntimeError(
+                f"The folder of local deployment '{save_id}' in {save_path} was moved "
+                "or deleted, so its data was not saved there. The data is still in "
+                "the local database. Run psynet deploy local again to see how to "
+                "save it."
+            )
     snapshots = list_snapshots(save_path, save_id)
     latest = snapshots[-1] if snapshots else None
     if (
@@ -5333,6 +5341,17 @@ def _export_local(ctx, local_id, **kwargs):
     exported_id = local_id or owner_id
     if kwargs["path"] is None and exported_id and is_set_aside(exported_id):
         kwargs["path"] = _set_aside_export_path(exported_id)
+    elif (
+        # It would replace the new run's export.
+        exported_id
+        and is_set_aside(exported_id)
+        and Path(kwargs["path"]).expanduser().resolve()
+        == Path("exports/latest").resolve()
+    ):
+        raise click.UsageError(
+            f"'{exported_id}' is an old run, so it can't be exported to "
+            "exports/latest. Leave out --path to use the old run's own folder."
+        )
     if local_id is not None:
         if not database_belongs_to(owner, Path.cwd(), local_id) or newer_data_is_saved(
             owner
@@ -5352,6 +5371,7 @@ def _export_local(ctx, local_id, **kwargs):
         get_exp_variables=lambda: _read_experiment_variables("local"),
         local=True,
         local_id=owner_id,
+        expected_launch=owner.deployment_id if owner is not None else None,
         **kwargs,
     )
 
@@ -5507,6 +5527,7 @@ def export_(
     comment=None,
     pending_jobs=None,
     local_id=None,
+    expected_launch=None,
     **kwargs,
 ):
     """
@@ -5624,6 +5645,11 @@ def export_(
     try:
         if local:
             pending_jobs = _build_local_export(str(staging), assets)
+            if expected_launch not in (None, export_launch(staging)):
+                raise RuntimeError(
+                    "Another command replaced the local database during the export, "
+                    "so nothing was exported. Try again."
+                )
         else:
             _fetch_remote_export(
                 experiment_class,
@@ -6275,15 +6301,6 @@ def rpdb(ip, port):
 ###########
 # load #
 ###########
-def _mark_database_as_loaded(path):
-    """Record that the database is a copy, so that it isn't saved as the study's own."""
-    from .experiment import ExperimentConfig
-
-    for experiment in ExperimentConfig.query.all():
-        experiment.var.loaded_from = os.path.abspath(os.path.expanduser(path))
-    db.session.commit()
-
-
 @psynet.command()
 @click.argument("path")
 @require_exp_directory
@@ -6312,8 +6329,17 @@ def load(path):
             owner = read_database_owner()
             if owner is not None and owner.managed:
                 protect_existing_database(owner.experiment_path, owner.local_id)
+            elif (
+                owner is not None
+                and not owner.disposable
+                and not user_confirms(
+                    "The local database holds data that PsyNet has not saved"
+                    f"{f' ({owner.label})' if owner.label else ''}. Loading {path} "
+                    "deletes it. Continue?"
+                )
+            ):
+                raise click.ClickException("Cancelled. Nothing was loaded.")
             populate_db_from_zip_file(path)
-            _mark_database_as_loaded(path)
     except (DatabaseInUseError, RuntimeError) as err:
         raise click.ClickException(str(err)) from err
 

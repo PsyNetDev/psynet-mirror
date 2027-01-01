@@ -390,6 +390,8 @@ def test_assert_database_idle_drains_then_succeeds(monkeypatch):
 
 
 def test_populate_db_from_zip_file_runs_when_idle(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
     from psynet import data as data_mod
 
     calls = []
@@ -403,6 +405,7 @@ def test_populate_db_from_zip_file_runs_when_idle(monkeypatch, tmp_path):
         calls.append("init")
 
     monkeypatch.setattr(data_mod, "init_db", fake_init)
+    monkeypatch.setattr(data_mod.db, "engine", MagicMock())
     monkeypatch.setattr("dallinger.data.ingest_zip", lambda path: calls.append(path))
     zip_path = str(tmp_path / "export.zip")
     data_mod.populate_db_from_zip_file(zip_path)

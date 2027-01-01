@@ -42,7 +42,15 @@ def _event_detail_text(event: dict) -> str:
     ):
         if value:
             lines.append(f"{label}: {value}")
-    for key in ("deployment_id", "path", "reason", "snapshot", "sequence", "sequences"):
+    for key in (
+        "deployment_id",
+        "path",
+        "reason",
+        "snapshot",
+        "sequence",
+        "sequences",
+        "set_aside_as",
+    ):
         value = event.get(key)
         if value is not None and value != "":
             lines.append(f"{key}: {value}")

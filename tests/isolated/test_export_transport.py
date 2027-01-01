@@ -661,5 +661,10 @@ def test_publish_export_only_replaces_exports(tmp_path):
         publish_export(str(staging), str(data))
     assert (data / "answers.csv").exists()
     (data / "manifest.json").write_text("{}")
+    # An export folder that has been used as an experiment's data folder since.
+    (data / "snapshots").mkdir()
+    with pytest.raises(TransferError, match="isn't an earlier export"):
+        publish_export(str(staging), str(data))
+    (data / "snapshots").rmdir()
     publish_export(str(staging), str(data))
     assert list(data.iterdir()) == []
