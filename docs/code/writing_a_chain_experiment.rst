@@ -120,9 +120,11 @@ Choosing the next chain
   waiting on asynchronous processing or on other participants' unfinished
   trials. With ``True`` the participant waits; with ``False`` they finish
   the block early and move to the next one, or leave the trial maker after
-  the last block. Someone who waits longer than the trial maker's
+  the last block. Someone who waits for a trial longer than the trial maker's
   ``max_time_waiting_for_trial`` (default 60 seconds) is failed, and the end
-  page tells them that no place came free and that they did nothing wrong.
+  page tells them that no place came free and that they did nothing wrong. The
+  same limit applies while their own chains are first being prepared, but the
+  end page gives no reason then.
 - Participant groups work as in :doc:`/code/writing_a_trial_maker`: set ``participant_group`` on
   the start nodes and pass ``choose_participant_group``.
 - To choose the chain yourself, override

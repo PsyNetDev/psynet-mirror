@@ -461,7 +461,9 @@ def test_the_end_page_explains_that_no_trial_came_free(
             participant.var.set(key, serialise(datetime.now() - timedelta(seconds=61)))
             exp.timeline.advance_page(exp, participant)
             page = exp.timeline.get_current_elt(exp, participant)
-            assert ("No place in this study came free" in page.plain_text) is explained
+            for line in ["No place in this study came free", "anything you did"]:
+                assert (line in page.plain_text) is explained
+            assert (participant.trial_status == "timed_out") is explained
             assert participant.failed
             # Who fails, and why, doesn't change.
             assert set(participant.failure_tags) == {

@@ -3671,6 +3671,8 @@ class TrialMaker(Module):
             trial.group_round = group_round
             trial.sync_group_round = group_round.number
 
+    #: The longest a participant waits for a trial to come free, in seconds,
+    #: before they are failed and told that none did.
     max_time_waiting_for_trial = 60
 
     def check_time_estimates(self):

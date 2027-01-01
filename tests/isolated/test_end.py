@@ -173,6 +173,9 @@ def test_unsuccessful_end_explains_why_the_participant_stopped():
     assert "away from the game" in UnsuccessfulEndLogic().failure_reason(left_game)
     not_a_game = SimpleNamespace(failure_tags=["no_show"])
     assert UnsuccessfulEndLogic().failure_reason(not_a_game) is None
+    # This one doesn't depend on a tag.
+    no_trial = SimpleNamespace(failure_tags=[], trial_status="timed_out")
+    assert "came free" in UnsuccessfulEndLogic().failure_reason(no_trial)
     assert UnsuccessfulEndLogic().failure_reason(other) is None
     assert (
         UnsuccessfulEndLogic(failure_message="The study is full.").failure_reason(other)
