@@ -1803,6 +1803,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         local_deployment_id = info.get("local_id")
         self.var.local_deployment_id = local_deployment_id
         self.var.local_experiment_path = info.get("local_experiment_path")
+        self.var.loaded_from = None  # Set by ``psynet load``.
         self.var.git_commit_sha = info.get("git_commit_sha")
         self.var.git_dirty = info.get("git_dirty")
         self.var.git_dirty_paths = info.get("git_dirty_paths")

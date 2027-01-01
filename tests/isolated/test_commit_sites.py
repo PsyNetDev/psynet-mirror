@@ -28,6 +28,7 @@ COMMIT_SITES = {
     "command_line.py::_debug_docker": _OWNS_CLI,
     "command_line.py::_debug_auto_reload": _OWNS_CLI,
     "command_line.py::estimate": _OWNS_CLI,
+    "command_line.py::_mark_database_as_loaded": _OWNS_CLI,
     "data.py::_retry_on_transient_lock": _OWNS_CLI,
     "data.py::_drop_foreign_key_constraints._run": _OWNS_CLI,
     "data.py::empty_local_database": _OWNS_CLI,

@@ -416,8 +416,9 @@ def test_commands_keep_a_study_in_the_local_database(db_session, tmp_path, monke
     from psynet.experiment import ExperimentConfig, get_experiment
     from psynet.local_deployment import (
         create_snapshot,
+        database_belongs_to,
         list_snapshots,
-        newer_data_is_saved,
+        protect_existing_database,
         read_database_owner,
     )
 
@@ -464,5 +465,63 @@ def test_commands_keep_a_study_in_the_local_database(db_session, tmp_path, monke
     assert label() == "first"
     db.session.commit()
     assert len(list_snapshots(tmp_path, "gibbs")) == 2
-    # Nothing would be gained by saving the first snapshot again.
-    assert newer_data_is_saved(read_database_owner())
+    # It is a copy. Saving it would make old data the latest snapshot.
+    owner = read_database_owner()
+    assert owner.loaded and not database_belongs_to(owner, tmp_path, "gibbs")
+    monkeypatch.setattr(command_line, "kill_psynet_worker_processes", lambda: True)
+    command_line._save_stopped_local_deployment(tmp_path, "gibbs", None, {})
+    assert protect_existing_database(tmp_path, "gibbs") is None
+    assert len(list_snapshots(tmp_path, "gibbs")) == 2
+
+    # The next launch makes the database a study's own again.
+    deployment_info.write(deployment_id="x__mode=live__launch=2")
+    get_experiment()._stamp_deployment_identity()
+    db.session.commit()
+    assert not read_database_owner().loaded
+
+
+@pytest.mark.parametrize(
+    "experiment_directory",
+    [path_to_test_experiment("timeline")],
+    indirect=True,
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_data_that_was_continued_elsewhere_is_not_saved_again(
+    db_session, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    from dallinger import db
+
+    from psynet import command_line
+    from psynet.deployment_events import record_deployment_event
+    from psynet.experiment import ExperimentStatus, get_experiment
+    from psynet.local_deployment import (
+        create_snapshot,
+        list_snapshots,
+        protect_existing_database,
+    )
+
+    launch = "x__mode=live__launch=1"
+    experiment = get_experiment()
+    experiment.setup_experiment_config()
+    experiment.var.local_deployment_id = "gibbs"
+    experiment.var.local_experiment_path = str(tmp_path)
+    experiment.var.deployment_id = launch
+    db.session.commit()
+    record_deployment_event(tmp_path, "deploy.ready", "gibbs", deployment_id=launch)
+    create_snapshot(tmp_path, "gibbs", "shutdown", launch)
+    db.session.add(ExperimentStatus())  # Monitoring isn't the study's data.
+    db.session.commit()
+    create_snapshot(
+        tmp_path,
+        "gibbs",
+        "shutdown",
+        "launch 2",
+        exporter=lambda path: zipfile.ZipFile(path, "w").writestr("data/a.csv", "1"),
+    )
+
+    monkeypatch.setattr(command_line, "kill_psynet_worker_processes", lambda: True)
+    protect_existing_database(tmp_path, "gibbs")
+    command_line._save_stopped_local_deployment(tmp_path, "gibbs", None, {})
+    assert len(list_snapshots(tmp_path, "gibbs")) == 2

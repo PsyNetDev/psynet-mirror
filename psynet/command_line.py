@@ -3166,6 +3166,12 @@ def _save_stopped_local_deployment(
     save_path = experiment_path
     save_id = local_id
     belongs = database_belongs_to(owner, experiment_path, local_id)
+    if owner.loaded or (belongs and newer_data_is_saved(owner)):
+        # Stopped before this launch replaced a database with nothing to save.
+        record_deployment_event(
+            experiment_path, "deploy.stopped", local_id, saved=False, **extras
+        )
+        return
     if not belongs:
         if not owner.managed:
             raise RuntimeError(
@@ -5333,8 +5339,12 @@ def _export_local(ctx, local_id, **kwargs):
         ):
             _export_latest_snapshot(local_id, **kwargs)
             return
-    elif owner is not None and not (
-        owner.managed and database_belongs_to(owner, Path.cwd(), owner.local_id)
+    elif (
+        owner is not None
+        and not (
+            owner.managed and database_belongs_to(owner, Path.cwd(), owner.local_id)
+        )
+        and not os.environ.get(EXPORT_LOCK_ENV_VAR)  # Exporting a snapshot.
     ):
         _suggest_exporting_a_deployment()
     export_(
@@ -6265,6 +6275,15 @@ def rpdb(ip, port):
 ###########
 # load #
 ###########
+def _mark_database_as_loaded(path):
+    """Record that the database is a copy, so that it isn't saved as the study's own."""
+    from .experiment import ExperimentConfig
+
+    for experiment in ExperimentConfig.query.all():
+        experiment.var.loaded_from = os.path.abspath(os.path.expanduser(path))
+    db.session.commit()
+
+
 @psynet.command()
 @click.argument("path")
 @require_exp_directory
@@ -6294,6 +6313,7 @@ def load(path):
             if owner is not None and owner.managed:
                 protect_existing_database(owner.experiment_path, owner.local_id)
             populate_db_from_zip_file(path)
+            _mark_database_as_loaded(path)
     except (DatabaseInUseError, RuntimeError) as err:
         raise click.ClickException(str(err)) from err
 

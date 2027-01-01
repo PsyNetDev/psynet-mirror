@@ -126,6 +126,8 @@ class DatabaseOwner:
     label: Optional[str]
     readable: bool = True
     snapshot_needed_on_shutdown: bool = True
+    # A copy that ``psynet load`` made from a file, not the run's own database.
+    loaded: bool = False
 
     @property
     def managed(self) -> bool:
@@ -150,14 +152,14 @@ class DatabaseOwner:
     def disposable(self) -> bool:
         """Return whether this database may be discarded without asking.
 
-        Only ``psynet debug local`` databases, and a database that was prepared
-        but never launched, may be discarded. Live and sandbox runs are kept,
+        Only ``psynet debug local`` databases, copies made by ``psynet load``,
+        and a database that was prepared but never launched, may be discarded. Live and sandbox runs are kept,
         and so is any other recorded mode (for example ``bot``) or a database
         whose identity or mode could not be read.
         """
         if not self.readable:
             return False
-        if self.mode == "debug":
+        if self.mode == "debug" or self.loaded:
             return True
         return self.deployment_id is None and self.mode is None
 
@@ -840,12 +842,15 @@ def _content_token(cursor, tables: list[str]) -> str:
     """Fingerprint every public table inside the caller's transaction.
 
     ``count(*)`` plus ``sum(hashtext(xmin))`` changes when a row is inserted,
-    updated, or deleted, including tables other than ``response``.
+    updated, or deleted, including tables other than ``response``. The server
+    monitors itself in ``experiment_status``, which changes every minute.
     """
     from psycopg2 import sql
 
     lines = []
     for table in tables:
+        if table == "experiment_status":
+            continue
         cursor.execute(
             sql.SQL(
                 "SELECT count(*)::bigint, "
@@ -1188,7 +1193,7 @@ def read_database_owner(db_url: Optional[str] = None) -> Optional[DatabaseOwner]
             return UNREADABLE_DATABASE_OWNER
         experiment_path = variables.get("local_experiment_path")
         needed = variables.get("local_snapshot_needed_on_shutdown")
-        owner = DatabaseOwner(
+        return DatabaseOwner(
             local_id=variables.get("local_deployment_id"),
             experiment_path=Path(experiment_path).resolve()
             if experiment_path
@@ -1196,8 +1201,8 @@ def read_database_owner(db_url: Optional[str] = None) -> Optional[DatabaseOwner]
             deployment_id=variables.get("deployment_id"),
             label=variables.get("label"),
             snapshot_needed_on_shutdown=True if needed is None else bool(needed),
+            loaded=bool(variables.get("loaded_from")),
         )
-        return owner
     finally:
         connection.close()
 
@@ -1587,48 +1592,33 @@ def _launch_is_recorded(experiment_path: Path, owner: DatabaseOwner) -> bool:
 def database_belongs_to(
     owner: Optional[DatabaseOwner], experiment_path: Path | str, local_id: str
 ) -> bool:
-    """Return whether the database holds ``local_id``, run from this directory."""
+    """Return whether the database is that of ``local_id``, run from this directory."""
     path = Path(experiment_path).resolve()
     owner = resolve_owner(owner, path)
-    return owner is not None and (owner.experiment_path, owner.local_id) == (
-        path,
-        local_id,
+    return (
+        owner is not None
+        and not owner.loaded
+        and (owner.experiment_path, owner.local_id) == (path, local_id)
     )
 
 
 def newer_data_is_saved(owner: DatabaseOwner) -> bool:
     """Return whether ``owner``'s data is an earlier snapshot, not its latest one.
 
-    The study was then continued in another database, or ``psynet load`` has
-    opened an earlier snapshot.
+    The study was then continued in another database.
     """
     snapshots = list_snapshots(owner.experiment_path, owner.local_id)
-    watermark = read_response_watermark()
-    earlier = [
-        snapshot
-        for snapshot in snapshots[:-1]
-        if snapshot.deployment_id == owner.deployment_id
-        and snapshot.max_response_id == watermark
-        and snapshot_is_valid(snapshot)
-    ]
-    if not earlier or snapshot_content_matches(
-        snapshots[-1], current_watermark=watermark
-    ):
+    earlier = [s for s in snapshots[:-1] if s.deployment_id == owner.deployment_id]
+    if not earlier:
         return False
-    # Content tokens only recognize the database that the snapshot was made from.
-    with tempfile.TemporaryDirectory() as directory:
-        current = Path(directory) / "current.zip"
-        export_database_snapshot(current)
-        content = _archive_content(current)
-    return content != _archive_content(snapshots[-1].path) and any(
-        content == _archive_content(snapshot.path) for snapshot in earlier
+    watermark = read_response_watermark()
+    return not snapshot_content_matches(
+        snapshots[-1], current_watermark=watermark
+    ) and any(
+        snapshot_content_matches(snapshot, current_watermark=watermark)
+        and snapshot_is_valid(snapshot)
+        for snapshot in reversed(earlier)
     )
-
-
-def _archive_content(path: Path) -> dict[str, int]:
-    """Return the checksum of each table in a snapshot archive."""
-    with zipfile.ZipFile(path) as archive:
-        return {member.filename: member.CRC for member in archive.infolist()}
 
 
 def _owner_directory_is_missing(owner: DatabaseOwner) -> bool:
@@ -1658,7 +1648,7 @@ def _protect_existing_database(
 ) -> Optional[Snapshot]:
     """Snapshot unsaved database state; callers must go through the public wrapper."""
     owner = read_database_owner()
-    if owner is None:
+    if owner is None or (owner.loaded and not adopt_existing):
         return None
 
     requested_path = Path(requested_experiment_path).resolve()

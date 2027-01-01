@@ -269,7 +269,8 @@ database, so don't add it straight after debugging.
 
 ``psynet load`` replaces the local database. If it holds a local deployment with
 unsaved data, PsyNet saves that as a snapshot first. Stop your study with Ctrl-C
-before you use it.
+before you use it. What you load is only a copy to look at: PsyNet never saves it
+as a snapshot, and your study resumes from its own latest one.
 
 Snapshots contain participants' data, and are **not anonymized**. PsyNet keeps
 them out of Git. They don't contain asset files, such as recordings. PsyNet saves
