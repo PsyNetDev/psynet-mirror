@@ -322,9 +322,11 @@ class UnsuccessfulEndLogic(EndLogic):
         Optional line that says why the participant stopped early, or a
         function of ``participant`` (and, if it asks for them, other context
         arguments such as ``experiment``) that returns one, or ``None``.
-        Without one, or when it returns ``None``, PsyNet explains its own
-        multiplayer reasons: waiting too long at a barrier, being too slow
-        to reach the next one, the group becoming too small, or not
+        Without one, or when it returns ``None``, PsyNet explains its
+        own reasons: no trial coming free in time (see
+        :attr:`~psynet.trial.main.TrialMaker.max_time_waiting_for_trial`),
+        or, in multiplayer experiments, waiting too long at a barrier, being
+        too slow to reach the next one, the group becoming too small, or not
         playing a live game (see ``absent_action`` in
         :class:`~psynet.live_game.PlayLiveGame`).
         A plain string replaces these built-in lines for every participant,
@@ -409,12 +411,19 @@ class UnsuccessfulEndLogic(EndLogic):
                 reason = None
         if reason is not None:
             return reason
-        return _builtin_failure_reason(participant.failure_tags or [])
+        return _builtin_failure_reason(participant)
 
 
-def _builtin_failure_reason(failure_tags):
-    """Explain why PsyNet ended a multiplayer session, from its failure tags, or return ``None``."""
+def _builtin_failure_reason(participant):
+    """Explain why PsyNet ended a session early, or return ``None`` if it has no explanation."""
     _p = get_translator(context=True)
+    if getattr(participant, "trial_status", None) == "timed_out":
+        return _p(
+            "final_page_unsuccessful",
+            "No place in this study came free for you in time, so we ended your "
+            "session. This isn't because of anything you did.",
+        )
+    failure_tags = participant.failure_tags or []
     if "timeout between barriers" in failure_tags:
         return _p(
             "final_page_unsuccessful",

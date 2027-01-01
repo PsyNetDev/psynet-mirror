@@ -2088,6 +2088,11 @@ def _edit_group_runs(group, trial_maker_id, edit):
     group.trial_maker_runs = all_runs
 
 
+def _record_no_trial_in_time(participant):
+    """Let the early-end page explain that no trial came free in time."""
+    participant.trial_status = "timed_out"
+
+
 class _PrepareTrialBarrier(GroupBarrier):
     """The admission point at which a synchronized trial maker prepares its group's next trials.
 
@@ -3577,6 +3582,7 @@ class TrialMaker(Module):
                 extend_while=lambda participant: _has_outstanding_recordings(
                     participant.id
                 ),
+                on_timeout=_record_no_trial_in_time,
                 fix_time_credit=False,
                 label="Waiting for trial",
             ),

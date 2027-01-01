@@ -356,7 +356,9 @@ at a barrier, was too slow to reach the next one, their group became too
 small, or they didn't open or left a live game whose
 :class:`~psynet.live_game.PlayLiveGame` step has ``absent_action="fail"``),
 the unsuccessful end page says why, for example "We waited too long
-for other participants, so we ended your session." Other endings, such as
+for other participants, so we ended your session." It also explains when a
+participant waited for a trial and none came free within the trial maker's
+``max_time_waiting_for_trial``. Other endings, such as
 failing a prescreen, get no such line. To explain your own reasons, pass a
 function of the participant that returns a line, or ``None`` to keep
 PsyNet's:
@@ -371,7 +373,7 @@ PsyNet's:
     Timeline(..., unsuccessful_end=UnsuccessfulEndLogic(failure_message=failure_message))
 
 You can also pass a plain string, but it replaces PsyNet's own lines for
-every participant, including the multiplayer ones. Returning ``""`` shows no
+every participant. Returning ``""`` shows no
 line at all.
 
 To end without waiting for a click on Finish, for example in a multiplayer

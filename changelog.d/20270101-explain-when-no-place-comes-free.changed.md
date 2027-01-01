@@ -1,0 +1,1 @@
+The unsuccessful end page now tells a participant who waited for a trial longer than the trial maker's `max_time_waiting_for_trial` that no place came free in time and that it isn't because of anything they did. Their `trial_status` is then `"timed_out"`. Who is failed, and what they are paid, is unchanged. A `failure_message` of your own still takes precedence.

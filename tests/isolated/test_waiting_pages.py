@@ -2,6 +2,7 @@ import json
 import sys
 import threading
 import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,7 @@ from psynet.timeline import (
     while_loop,
 )
 from psynet.trial.main import GenericTrialNode, Trial, TrialMaker
+from psynet.utils import serialise
 
 _ISOLATED_DIR = Path(__file__).resolve().parent
 if str(_ISOLATED_DIR) not in sys.path:
@@ -428,6 +430,45 @@ def test_a_release_while_waiting_for_a_trial_skips_the_trial(
         db.session.expire_all()
         for participant in Participant.query.all():
             assert exp.timeline.get_current_elt(exp, participant).label == "after"
+    finally:
+        exp.timeline = original
+
+
+@in_consents_experiment
+def test_the_end_page_explains_that_no_trial_came_free(
+    in_experiment_directory, db_session
+):
+    """Only a trial maker's own wait gets the line, not a loop with the same label."""
+    exp = get_experiment()
+    original = exp.timeline
+    lookalike = while_loop(
+        lambda participant: True,
+        WaitPage(wait_time=2.0),
+        expected_repetitions=0,
+        max_loop_time=60,
+        label="Waiting for trial",
+    )
+    try:
+        for logic, explained in [
+            # Drop cue_trial's select_module: this stub trial maker isn't a module.
+            (_WaitingTrialMaker().cue_trial()[1:], True),
+            (lookalike, False),
+        ]:
+            exp.timeline = Timeline(logic, ModularPage("after", "", time_estimate=1))
+            (participant,) = _working_participants(exp, 1)
+            exp.timeline.advance_page(exp, participant)
+            (key,) = [k for k in participant.vars if k.endswith("__loop_start_time")]
+            participant.var.set(key, serialise(datetime.now() - timedelta(seconds=61)))
+            exp.timeline.advance_page(exp, participant)
+            page = exp.timeline.get_current_elt(exp, participant)
+            assert ("No place in this study came free" in page.plain_text) is explained
+            assert participant.failed
+            # Who fails, and why, doesn't change.
+            assert set(participant.failure_tags) == {
+                "while_loop:Waiting for trial",
+                "fail_on_timeout",
+                "UnsuccessfulEndPage",
+            }
     finally:
         exp.timeline = original
 
