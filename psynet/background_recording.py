@@ -137,7 +137,6 @@ def _recording_labels():
             "This trial needs camera or screen video. If you continue without recording, your answer is saved but the trial cannot be completed successfully."
         ),
         "camera": _("Enable camera"),
-        "recording": _("Recording"),
         "stopped": _("Recording stopped"),
     }
 

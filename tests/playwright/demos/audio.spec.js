@@ -345,13 +345,16 @@ test("audio demo", { tag: "@both" }, async ({ page, context, browserName }) => {
     await expect(firstRecordButton).toBeEnabled();
     const firstRecordBaselineResponses = submitTracker.getCount();
     const firstRecordEventBaseline = await captureTrialEventBaseline(experimentPage);
+    const recordingBadge = experimentPage.locator("#background-recording-status");
     await firstRecordButton.click();
+    await expect(recordingBadge).toHaveText("Recording");
     await waitForAudioRecordingReady(experimentPage, 45000);
     await waitForTrialEvents(experimentPage, ["recordStart", "recordEnd"], {
       timeoutMs: 45000,
       baselineIndex: firstRecordEventBaseline
     });
     await waitForRecordingPlaybackReady(experimentPage, 45000);
+    await expect(recordingBadge).toHaveCount(0);
     const firstPlayRecordingButton = experimentPage.locator(
       "#btn-record-play-recording"
     );

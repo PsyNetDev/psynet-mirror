@@ -82,3 +82,54 @@ test("a recording whose stop is never confirmed keeps playable chunks @both @med
   expect(await page.evaluate(() => salvaged.size)).toBeGreaterThan(0);
   await expectBlobPlays(page, "salvaged");
 });
+
+test("one badge shows while any recorder captures, and never afterwards @both @media", async ({page}) => {
+  await page.route("https://capture.test/", route => route.fulfill({contentType:"text/html",body:'<main id="main-body">Capture</main>'}));
+  await page.route("https://capture.test/recording-capture.js", route => route.fulfill({
+    contentType:"text/javascript",path:path.resolve("psynet/resources/scripts/recording-capture.js"),
+  }));
+  await page.goto("https://capture.test/");
+  const seen = await page.evaluate(async () => {
+    const {RecordingDevices, RecordingClip, showRecordingStatus} = await import("/recording-capture.js");
+    const stream = await new RecordingDevices().acquire("camera");
+    const badge = () => [...document.querySelectorAll("#background-recording-status:has(+ #main-body)")]
+      .map(element => element.textContent).join("|");
+    const seen = {};
+    const clip = options => new RecordingClip(stream, {labels:{recording:"Recording"}, ...options});
+    const endings = {
+      stopped: clip => clip.stopRecording(),
+      "page left": clip => clip.reset(),
+      "recorded again": async clip => { await clip.stopRecording(); clip.startRecording(); await clip.stopRecording(); },
+      "recorder failed": clip => clip.recorder.onerror(),
+      "camera lost": clip => clip.ended(),
+      "too large": () => {},
+    };
+    for (const [name, end] of Object.entries(endings)) {
+      const one = clip(name === "too large" ? {maxBytes:1} : {});
+      one.startRecording();
+      const during = badge();
+      await end(one);
+      await one.done;
+      seen[name] = [during, badge()];
+    }
+    const failed = new RecordingClip(null, {labels:{recording:"Recording"}});
+    failed.startRecording();
+    seen["never started"] = ["Recording", badge()];
+    // An audio answer's recorder is separate, but shares the badge.
+    const video = clip();
+    const audio = {};
+    video.startRecording();
+    showRecordingStatus(audio, "Recording", true);
+    const together = badge();
+    await video.stopRecording();
+    seen["one of two stopped"] = [together, badge()];
+    showRecordingStatus(audio, null);
+    seen["both stopped"] = ["Recording", badge()];
+    return seen;
+  });
+  expect(seen).toEqual({
+    stopped:["Recording", ""], "page left":["Recording", ""], "recorded again":["Recording", ""],
+    "recorder failed":["Recording", ""], "camera lost":["Recording", ""], "too large":["Recording", ""],
+    "never started":["Recording", ""], "one of two stopped":["Recording", "Recording"], "both stopped":["Recording", ""],
+  });
+});

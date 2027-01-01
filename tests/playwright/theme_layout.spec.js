@@ -523,7 +523,7 @@ for (const [label, width, height, title, progress] of [
   );
 }
 
-// Adds the badge as background-recording.js does.
+// Adds the badge as recording-capture.js does.
 async function showRecordingBadge(page, text, stopped = false) {
   await page.evaluate(
     ([text, stopped]) => {
@@ -575,6 +575,24 @@ for (const [label, width, height, fontSize, text] of [
       expect(gaps.message).toBeGreaterThanOrEqual(0);
       expect(gaps.top).toBeGreaterThanOrEqual(0);
       expect(gaps.right).toBeGreaterThanOrEqual(0);
+    }
+  );
+}
+
+for (const width of [390, 1280]) {
+  test(
+    `answer page ${width} px wide stays where it is as recording starts and stops`,
+    { tag: "@both" },
+    async ({ page }) => {
+      const recordCss = fs
+        .readFileSync(path.resolve("psynet/templates/macros/control.html"), "utf8")
+        .match(/macro generic_record\(params\) %}\s*<style>([\s\S]*?)<\/style>/)[1];
+      await renderHoldPage(page, { viewport: { width, height: 844 }, extraCss: recordCss });
+      const mainTop = () =>
+        page.evaluate(() => document.getElementById("main-body").getBoundingClientRect().top);
+      const before = await mainTop();
+      await showRecordingBadge(page, "Recording");
+      expect(Math.abs((await mainTop()) - before)).toBeLessThan(0.5);
     }
   );
 }

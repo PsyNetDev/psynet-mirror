@@ -112,10 +112,39 @@ export class RecordingDevices {
   }
 }
 
+const recorders = new Map();
+
+/** Show what a recorder is doing in the page's one "Recording" badge.
+ *
+ * Every recorder in the document shares the badge: it says "Recording" while
+ * any of them records, and goes once each has passed a null label.
+ */
+export function showRecordingStatus(recorder, label, recording = false) {
+  if (label) recorders.set(recorder, {label, recording});
+  else recorders.delete(recorder);
+  const statuses = [...recorders.values()];
+  const shown = statuses.find(status => status.recording) || statuses[0];
+  let badge = document.getElementById("background-recording-status");
+  if (!shown) { badge?.remove(); return; }
+  if (!badge) {
+    badge = document.createElement("div");
+    badge.id = "background-recording-status";
+    badge.className = "psynet-status-chip";
+    badge.setAttribute("role", "status");
+    // Beside the page's content, so it stays when the next page swaps in.
+    document.getElementById("main-body")?.before(badge);
+  }
+  badge.classList.toggle("stopped", !shown.recording);
+  if (badge.textContent !== shown.label) badge.textContent = shown.label;
+  badge.dataset.bytes = String([...recorders.keys()].reduce((sum, item) => sum + (item.size || 0), 0));
+}
+
 export class RecordingClip {
   constructor(stream, {maxBytes = 128 * 1024 * 1024, maxDuration = null,
-    lowBitrate = false, keepOnSizeLimit = false, onChange = () => {}} = {}) {
+    lowBitrate = false, keepOnSizeLimit = false, labels = {}, onChange = () => {}} = {}) {
     this.stream = stream;
+    // For the badge: `recording`, and `stopped` if it should say so afterwards.
+    this.labels = labels;
     this.maxBytes = maxBytes;
     // Answer recordings are discarded at the size limit rather than submitted
     // incomplete; background clips keep what was captured.
@@ -149,17 +178,18 @@ export class RecordingClip {
             this.chunks = [];
             this.stop();
           } else { this.chunks.push(event.data); this.size += event.data.size; }
-          this.onChange(this);
+          this.changed();
         }
         flushed?.();
       };
-      this.recorder.onstop = () => { this.detach(); this.resolve(); this.onChange(this); };
+      this.recorder.onstop = () => { this.detach(); this.resolve(); this.changed(); };
       this.recorder.onerror = () => { this.error = "capture_error"; this.chunks = []; this.stop(); };
-      this.ended = () => { this.outcome = "source_ended"; this.stop(); this.onChange(this); };
+      this.ended = () => { this.outcome = "source_ended"; this.stop(); this.changed(); };
       this.stream.getVideoTracks().forEach(track => track.addEventListener("ended", this.ended));
       this.recorder.start(1000);
+      this.showStatus();
       if (this.maxDuration !== null) {
-        this.timer = setTimeout(() => { this.outcome = "duration_limit"; this.stop(); this.onChange(this); }, this.maxDuration * 1000);
+        this.timer = setTimeout(() => { this.outcome = "duration_limit"; this.stop(); this.changed(); }, this.maxDuration * 1000);
       }
     } catch (error) {
       console.warn("Could not start recording", error);
@@ -167,6 +197,16 @@ export class RecordingClip {
       this.detach();
       this.resolve?.();
     }
+  }
+
+  showStatus() {
+    const recording = this.getState() === "recording";
+    showRecordingStatus(this, recording ? this.labels.recording : this.labels.stopped, recording);
+  }
+
+  changed() {
+    this.showStatus();
+    this.onChange(this);
   }
 
   detach() {
@@ -244,6 +284,7 @@ export class RecordingClip {
     this.flushed?.();
     this.flushed = null;
     this.recorder = null;
+    showRecordingStatus(this, null);
     this.chunks = [];
     this.size = 0;
     this.error = null;

@@ -1141,6 +1141,16 @@
 {% endmacro %}
 
 {% macro generic_record(params) %}
+    <style>
+        /* Narrow pages keep the "Recording" badge's row free until it shows,
+           so that they don't move as recording starts and stops. */
+        @media (max-width: 720px) {
+            #main-body.psynet-surface:not(#background-recording-status + *) {
+                margin-top: calc(2.09rem + 2px);
+            }
+        }
+    </style>
+
     {% if params.show_meter %}
         {{ audio_meter(params.meter) }}
     {% endif %}
@@ -1199,6 +1209,7 @@
             loopPlayback: {{ params.loop_playback | tojson }},
             controlsEnabled: {{ params.controls | lower }},
         });
+        let recordingLabel = psynet.pageConfig.recordingLabels?.recording || "Recording";
 
         psynet.trial.onEvent("trialConstruct", function() {
             document.querySelectorAll(".auto-reset").forEach(function(button) {
@@ -1350,6 +1361,19 @@
         var audioRecordingInput = null;
         recorderState.hasRecorded = false;
 
+        let showRecordingStatus = () => {};
+        let updateRecordingStatus = function() {
+            let recording = recorder.recording && audioRecordingStream.active;
+            showRecordingStatus(recorder, recording ? recordingLabel : null, recording);
+        };
+        psynet.trial.onEvent("trialConstruct", async () => {
+            try {
+                ({showRecordingStatus} = await psynet.getRecordingCapture());
+            } catch (error) {
+                psynet.log.warn(`Recording badge unavailable: ${error.message}`);
+            }
+        });
+
         psynet.page.control.playRecording = async function() {
             await psynet.audio.recording.play();
         }
@@ -1364,6 +1388,7 @@
             } else {
                 recorder.clear();
                 recorder.record();
+                updateRecordingStatus();
             }
         });
 
@@ -1376,6 +1401,7 @@
         psynet.trial.onEvent("recordEnd", async function() {
             if (!recorderState.replayMode) {
                 await recorder.stop();
+                updateRecordingStatus();
                 recordingBlob = await getAudioRecording();
                 psynet.response.staged.blobs["audioRecording"] = recordingBlob;
                 let buffer = await psynet.media.blobToArrayBuffer(recordingBlob);
@@ -1383,7 +1409,10 @@
             }
         });
 
-        psynet.trial.onEvent("trialStop", () => recorder.stop());
+        psynet.trial.onEvent("trialStop", () => {
+            recorder.stop();
+            updateRecordingStatus();
+        });
 
         psynet.media.requireAudio();
         psynet.trial.onEvent("trialConstruct", () => new Promise((resolve) => {
@@ -1403,9 +1432,12 @@
                 let microphoneMetadata = psynet.media.getMicrophoneMetadataFromAudioStream(stream);
                 Object.assign(psynet.response.staged.metadata, microphoneMetadata);
                 recorder = new Recorder(audioRecordingInput, channelCount);
+                // For example, if the microphone is unplugged.
+                stream.getAudioTracks().forEach((track) => track.addEventListener("ended", updateRecordingStatus));
                 psynet.addPageCleanupCallback(function() {
                     if (recorder) {
                         recorder.stop();
+                        updateRecordingStatus();
                     }
                     if (audioRecordingInput && typeof audioRecordingInput.disconnect === "function") {
                         audioRecordingInput.disconnect();
@@ -1508,6 +1540,7 @@
                     videoRecorder = new capture.RecordingClip(cameraStream, {
                         maxBytes: psynet.pageState.asynchronousUploadSources
                             ? psynet.pageConfig.asynchronousUploadMaxBytes : Infinity,
+                        labels: {recording: recordingLabel},
                     });
                     videoRecorder.stream = cameraStream;
                 }
@@ -1633,6 +1666,7 @@
                     screenRecorder = new capture.RecordingClip(screenStream, {
                         maxBytes: psynet.pageState.asynchronousUploadSources
                             ? psynet.pageConfig.asynchronousUploadMaxBytes : Infinity,
+                        labels: {recording: recordingLabel},
                     });
                     screenRecorder.stream = screenStream;
                 }

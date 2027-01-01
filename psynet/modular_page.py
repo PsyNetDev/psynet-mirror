@@ -4413,6 +4413,7 @@ def _recording_labels():
         "answer_required": _("Share your screen to record this answer."),
         "screen": _("Share screen"),
         "skip": _("Continue without recording"),
+        "recording": _("Recording"),
         "uploading": _("Uploading your recording, please keep this page open."),
         "capture_failed": _(
             "Your recording could not be captured. Please make sure your browser can access your camera or screen, then reload the page."

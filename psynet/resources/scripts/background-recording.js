@@ -20,7 +20,6 @@ export class BackgroundRecorder {
     this.outcomes = {};
     this.limits = {};
     this.stoppedForSnapshot = new Set();
-    this.indicator = null;
     if (!window.MediaRecorder || !MediaRecorder.isTypeSupported("video/webm")) {
       for (const source of config.sources) this.unavailable[source] = "unsupported";
       return;
@@ -55,16 +54,6 @@ export class BackgroundRecorder {
       this.limits[source] = config.max_bytes;
       await this.startClip(source);
     }
-    // Show the status chip only when something is actually being recorded.
-    if (Object.values(this.clips).some(clip => clip.getState() === "recording")) {
-      this.indicator = document.createElement("div");
-      this.indicator.id = "background-recording-status";
-      this.indicator.setAttribute("role", "status");
-      this.indicator.className = "psynet-status-chip";
-      // Beside the page's content, so it stays when the next page swaps in.
-      document.getElementById("main-body").before(this.indicator);
-    }
-    this.updateIndicator();
   }
 
   async startClip(source) {
@@ -72,13 +61,12 @@ export class BackgroundRecorder {
       const captureStream = await this.devices.acquire(source, {audio:this.config.audio, lowResolution:true});
       const clip = new RecordingClip(captureStream, {
         maxBytes:this.limits[source], maxDuration:this.config.max_duration, lowBitrate:true, keepOnSizeLimit:true,
+        labels:this.config.labels,
         onChange: current => {
           if (this.clips[source] !== clip) return;
           if (current.error) this.unavailable[source] = current.error;
           if (current.outcome) this.outcomes[source] = current.outcome;
           if (current.outcome === "source_ended") this.decisions.set(source, "source_ended");
-          if (this.indicator) this.indicator.dataset.bytes = String(Object.values(this.clips).reduce((sum, item) => sum + item.size, 0));
-          this.updateIndicator();
         },
       });
       this.clips[source] = clip;
@@ -136,13 +124,6 @@ export class BackgroundRecorder {
     });
   }
 
-  updateIndicator() {
-    if (!this.indicator) return;
-    const recording = Object.values(this.clips).some(clip => clip.getState() === "recording");
-    this.indicator.classList.toggle("stopped", !recording);
-    this.indicator.textContent = recording ? this.config.labels.recording : this.config.labels.stopped;
-  }
-
   /** Snapshot every clip for a submission without stopping the recording.
    *
    * If the submission is rejected, recording continues and the next submission
@@ -183,14 +164,11 @@ export class BackgroundRecorder {
       await this.startClip(source);
     }
     this.stoppedForSnapshot.clear();
-    this.updateIndicator();
   }
 
   async discard() {
     for (const clip of Object.values(this.clips)) clip.reset();
     this.clips = {};
     this.stoppedForSnapshot.clear();
-    this.indicator?.remove();
-    this.indicator = null;
   }
 }

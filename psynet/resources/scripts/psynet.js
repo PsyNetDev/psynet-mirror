@@ -5188,6 +5188,7 @@
       recordingCapture ||= recordingModule("/static/scripts/recording-capture.js").then(module => ({
         devices: new module.RecordingDevices(),
         RecordingClip: module.RecordingClip,
+        showRecordingStatus: module.showRecordingStatus,
       })).catch(error => { recordingCapture = null; throw error; });
       return recordingCapture;
     };
