@@ -335,7 +335,7 @@ def test_only_a_deployment_from_a_snapshot_is_saved_as_that_study(
     init_db(drop_all=True)
     ingest_zip(study.path, engine=db.engine)
     launch(mode, "gibbs" if mode == "live" else None, f"gibbs__mode={mode}__launch=2")
-    protect_existing_database(tmp_path, "gibbs")
+    protect_existing_database(tmp_path)
 
     saved = [s.deployment_id for s in list_snapshots(tmp_path, "gibbs")]
     if mode == "debug":
@@ -468,10 +468,10 @@ def test_commands_keep_a_study_in_the_local_database(db_session, tmp_path, monke
     assert len(list_snapshots(tmp_path, "gibbs")) == 2
     # It is a copy. Saving it would make old data the latest snapshot.
     owner = read_database_owner()
-    assert owner.loaded and not database_belongs_to(owner, tmp_path, "gibbs")
+    assert owner.is_copy and not database_belongs_to(owner, tmp_path, "gibbs")
     monkeypatch.setattr(command_line, "kill_psynet_worker_processes", lambda: True)
     command_line._save_stopped_local_deployment(tmp_path, "gibbs", None, {})
-    assert protect_existing_database(tmp_path, "gibbs") is None
+    assert protect_existing_database(tmp_path) is None
     assert len(list_snapshots(tmp_path, "gibbs")) == 2
 
     # The mark goes when the next launch resets the database.
@@ -523,6 +523,71 @@ def test_data_that_was_continued_elsewhere_is_not_saved_again(
     )
 
     monkeypatch.setattr(command_line, "kill_psynet_worker_processes", lambda: True)
-    protect_existing_database(tmp_path, "gibbs")
+    protect_existing_database(tmp_path)
     command_line._save_stopped_local_deployment(tmp_path, "gibbs", None, {})
     assert len(list_snapshots(tmp_path, "gibbs")) == 2
+
+
+@pytest.mark.parametrize(
+    "experiment_directory",
+    [path_to_test_experiment("timeline")],
+    indirect=True,
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_an_interrupted_launch_from_a_snapshot_is_not_the_study(
+    db_session, tmp_path, monkeypatch, interrupted
+):
+    """Until the launch has its own identity, the database has the snapshot's."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    from dallinger import db
+
+    from psynet import experiment as module
+    from psynet.data import init_db
+    from psynet.experiment import get_experiment
+    from psynet.local_deployment import (
+        create_snapshot,
+        database_belongs_to,
+        protect_existing_database,
+        read_database_owner,
+        record_launch,
+    )
+
+    def set_identity(launch):
+        experiment = get_experiment()
+        experiment.var.local_deployment_id = "gibbs"
+        experiment.var.local_experiment_path = str(tmp_path)
+        experiment.var.deployment_id = launch
+        record_launch(tmp_path, "gibbs", launch)
+
+    get_experiment().setup_experiment_config()
+    set_identity("x__mode=live__launch=1")
+    db.session.commit()
+    snapshot = create_snapshot(tmp_path, "gibbs", "shutdown", "x__mode=live__launch=1")
+    db.session.commit()
+    init_db(drop_all=True)
+
+    class Stop(Exception):
+        pass
+
+    def stamp(_self):
+        if interrupted:
+            raise Stop
+        set_identity("x__mode=live__launch=2")
+
+    monkeypatch.setattr(module, "database_template_path", str(snapshot.path))
+    monkeypatch.setattr(module.redis_vars, "get", lambda *_: False)
+    monkeypatch.setattr(module.redis_vars, "set", Mock())
+    monkeypatch.setattr(module.Experiment, "_stamp_deployment_identity", stamp)
+    monkeypatch.setattr(module.Experiment, "_nodes_on_deploy", Mock(side_effect=Stop))
+    experiment = object.__new__(module.Experiment)
+    with pytest.raises(Stop):
+        module.Experiment.on_every_launch(experiment)
+    db.session.rollback()
+
+    owner = read_database_owner()
+    assert owner.is_copy is interrupted
+    assert database_belongs_to(owner, tmp_path, "gibbs") is not interrupted
+    db.session.commit()
+    assert (protect_existing_database(tmp_path) is None) is interrupted

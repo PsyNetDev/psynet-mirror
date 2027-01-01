@@ -106,7 +106,6 @@ from .local_deployment import (
     database_belongs_to,
     database_identity,
     export_launch,
-    holds_export_of_another_run,
     is_set_aside,
     latest_snapshot_covers_owner,
     list_snapshots,
@@ -117,6 +116,7 @@ from .local_deployment import (
     other_database_sessions,
     protect_existing_database,
     read_database_owner,
+    rescue_database,
     resolve_owner,
     set_aside_local_deployment,
     should_skip_shutdown_snapshot,
@@ -526,11 +526,7 @@ def _prepare(archive=None):
                 _leftover_database_writer_message("resetting the database")
             )
         try:
-            protect_existing_database(
-                Path.cwd(),
-                "prepare",
-                ignore_disposable=True,
-            )
+            protect_existing_database(Path.cwd(), ignore_disposable=True)
         except RuntimeError as error:
             raise click.ClickException(str(error)) from error
         return _prepare_unlocked(archive)
@@ -2901,11 +2897,6 @@ def deploy():
         "and exports aside under an ID of their own."
     ),
 )
-@click.option(
-    "--adopt-existing",
-    is_flag=True,
-    help="Save an existing unmanaged local database under this ID.",
-)
 @click.option("--docker", is_flag=True, help="Docker mode.")
 @click.option("--archive", default=None, help="Optional path to an experiment archive.")
 @click.option(
@@ -2921,7 +2912,6 @@ def deploy__local(
     local_id,
     snapshot,
     reset,
-    adopt_existing,
     docker,
     archive,
     legacy,
@@ -2937,9 +2927,9 @@ def deploy__local(
         raise click.BadParameter(str(error), param_hint="--id") from error
     if archive is not None and snapshot is not None:
         raise click.UsageError("You cannot combine --archive and --snapshot.")
-    if reset and (archive is not None or snapshot is not None or adopt_existing):
+    if reset and (archive is not None or snapshot is not None):
         raise click.UsageError(
-            "You cannot combine --reset with --archive, --snapshot or --adopt-existing."
+            "You cannot combine --reset with --archive or --snapshot."
         )
     if docker:
         raise click.UsageError(
@@ -2964,11 +2954,7 @@ def deploy__local(
                     )
                 )
             move_set_aside_exports(experiment_path)
-            protect_existing_database(
-                experiment_path,
-                local_id,
-                adopt_existing=adopt_existing,
-            )
+            protect_existing_database(experiment_path)
             if (
                 archive is not None
                 and snapshots_directory(experiment_path, local_id).is_dir()
@@ -2989,19 +2975,10 @@ def deploy__local(
                     )
                 except ValueError as error:
                     raise click.ClickException(str(error)) from error
-                existing = list_snapshots(experiment_path, local_id)
-                # To rescue data under this ID, without looking at it yet.
-                adopted = (
-                    adopt_existing
-                    and snapshot == "none"
-                    and existing
-                    and existing[-1].reason == "adopt-existing"
-                )
                 # Starting again always sets earlier data aside, so that it
                 # can't be mistaken for the new run's.
                 if reset or (
                     selected_snapshot is None
-                    and not adopted
                     and snapshots_directory(experiment_path, local_id).is_dir()
                 ):
                     _reset_local_deployment(experiment_path, local_id)
@@ -3013,10 +2990,8 @@ def deploy__local(
                     )
                     _warn_about_missing_assets(selected_snapshot)
                 else:
-                    kept = list_snapshots(experiment_path, local_id)
                     click.echo(
-                        f"Starting local deployment '{local_id}' with a new database"
-                        f"{'; its existing snapshots are kept' if kept else ''}."
+                        f"Starting local deployment '{local_id}' with a new database."
                     )
 
             record_deployment_event(
@@ -3169,7 +3144,7 @@ def _save_stopped_local_deployment(
     save_path = experiment_path
     save_id = local_id
     belongs = database_belongs_to(owner, experiment_path, local_id)
-    if owner.loaded or (belongs and newer_data_is_saved(owner)):
+    if owner.is_copy or (belongs and newer_data_is_saved(owner)):
         # Stopped before this launch replaced a database with nothing to save.
         record_deployment_event(
             experiment_path, "deploy.stopped", local_id, saved=False, **extras
@@ -5329,6 +5304,13 @@ def export__local(ctx=None, local_id=None, **kwargs):
 
 
 def _export_local(ctx, local_id, **kwargs):
+    from .export.client import TransferError, check_new_folder
+
+    if kwargs["path"] is not None and not _is_set_aside_export(kwargs["path"]):
+        try:
+            check_new_folder(kwargs["path"])
+        except TransferError as error:
+            raise click.ClickException(str(error)) from error
     with db_connection("local"):  # Explains it if the database isn't running.
         owner = resolve_owner(read_database_owner(), Path.cwd())
     if local_id is not None and owner is not None and not owner.readable:
@@ -5343,18 +5325,6 @@ def _export_local(ctx, local_id, **kwargs):
     exported_id = local_id or owner_id
     if kwargs["path"] is None and exported_id and is_set_aside(exported_id):
         kwargs["path"] = _set_aside_export_path(exported_id)
-    elif kwargs["path"] is not None:
-        path = Path(kwargs["path"]).expanduser().resolve()
-        # Neither run's export may replace the other's.
-        if holds_export_of_another_run(path, exported_id) or (
-            exported_id
-            and is_set_aside(exported_id)
-            and path == Path("exports/latest").resolve()
-        ):
-            raise click.UsageError(
-                f"Cannot export '{exported_id}' to {path}: that folder is for another "
-                "run of this study. Choose another folder, or leave out --path."
-            )
     if local_id is not None:
         if not database_belongs_to(owner, Path.cwd(), local_id) or newer_data_is_saved(
             owner
@@ -5637,7 +5607,7 @@ def export_(
         staging_path_for,
     )
 
-    if rotate_history is None:
+    if rotate_history is None and not local:
         try:
             check_replaceable(path)
         except TransferError as error:
@@ -5665,7 +5635,9 @@ def export_(
                 transfer=transfer,
                 allow_project_mismatch=allow_project_mismatch,
             )
-        published = publish_export(str(staging), path, rotate_history=rotate_history)
+        published = publish_export(
+            str(staging), path, rotate_history=rotate_history, replace=not local
+        )
     except TransferError as exc:
         shutil.rmtree(staging, ignore_errors=True)
         log(str(exc))
@@ -6305,6 +6277,56 @@ def rpdb(ip, port):
 # load #
 ###########
 @psynet.command()
+@click.option(
+    "--id",
+    "local_id",
+    required=True,
+    help="A new ID for the data, which you haven't used yet.",
+)
+@require_exp_directory
+def rescue(local_id):
+    """
+    Save a study in the local database that PsyNet can't save by itself.
+
+    Use this when another command says that it can't save the data, for example
+    because the study's directory was deleted. The data becomes a snapshot of a
+    local deployment with the ID that you give. Nothing is started.
+    """
+    from .data import assert_database_idle_for_replace
+    from .services import ensure_local_services
+
+    try:
+        local_id = validate_local_id(local_id)
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
+    try:
+        with local_database_lock(Path.cwd(), local_id):
+            ensure_local_services(assume_yes=False, strict=True)
+            with _refuse_if_local_server_running():
+                # A program that goes on writing would add data that isn't saved.
+                assert_database_idle_for_replace()
+                owner = read_database_owner()
+                if (
+                    owner is not None
+                    and not owner.readable
+                    and not user_confirms(
+                        "PsyNet can't tell which experiment the local database holds. "
+                        "Save it anyway?"
+                    )
+                ):
+                    raise click.ClickException("Cancelled. Nothing was saved.")
+                snapshot = rescue_database(Path.cwd(), local_id)
+    except (DatabaseInUseError, RuntimeError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(
+        "If this directory has the experiment's code, you can continue with it: "
+        f"psynet deploy local --id {local_id}\n"
+        "Otherwise, go to a directory that does, and add: "
+        f"--archive {snapshot.path}"
+    )
+
+
+@psynet.command()
 @click.argument("path")
 @require_exp_directory
 def load(path):
@@ -6331,7 +6353,7 @@ def load(path):
         with local_database_lock(Path.cwd()):
             owner = read_database_owner()
             if owner is not None and owner.managed:
-                protect_existing_database(owner.experiment_path, owner.local_id)
+                protect_existing_database(owner.experiment_path)
             elif (
                 owner is not None
                 and not owner.disposable

@@ -321,6 +321,16 @@ def staging_path_for(destination: str) -> Path:
     return destination.with_name(f".{destination.name}.incoming-{os.getpid()}")
 
 
+def check_new_folder(destination: str) -> None:
+    """Refuse to export to a folder that has anything in it."""
+    target = Path(os.path.expanduser(destination)).absolute()
+    if target.exists() and (not target.is_dir() or any(target.iterdir())):
+        raise TransferError(
+            f"Cannot export to {target}: it isn't empty, and an export never replaces "
+            "anything. Choose a new folder, or leave out --path to keep each export."
+        )
+
+
 def check_replaceable(destination: str) -> None:
     """Refuse to replace anything but an earlier export or an empty folder."""
     target = Path(os.path.expanduser(destination)).absolute()
@@ -345,6 +355,7 @@ def publish_export(
     destination: str,
     *,
     rotate_history: Optional[Callable[[str], Optional[str]]] = None,
+    replace: bool = True,
 ) -> str:
     """Move a completed staging tree to ``destination`` without risking the old one.
 
@@ -356,6 +367,8 @@ def publish_export(
         :meth:`psynet.experiment.Experiment.rotate_export_history`). When
         omitted, an existing destination is displaced to a temporary sibling and
         removed only once the new export is in place.
+    replace :
+        Whether ``destination`` may be an earlier export, which is then deleted.
 
     Notes
     -----
@@ -376,7 +389,7 @@ def publish_export(
         if rotate_history is not None:
             rotated = rotate_history(str(target))
         else:
-            check_replaceable(destination)
+            (check_replaceable if replace else check_new_folder)(destination)
             displaced = target.with_name(f".{target.name}.superseded-{os.getpid()}")
             shutil.rmtree(displaced, ignore_errors=True)
             target.rename(displaced)

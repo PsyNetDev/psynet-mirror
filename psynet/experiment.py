@@ -100,7 +100,13 @@ from .capacity import (
     usable_participant_limit,
 )
 from .command_line import DEFAULT_DEVELOP_PARENT, export_launch_data
-from .data import SQLBase, SQLMixin, ingest_zip, register_table
+from .data import (
+    SQLBase,
+    SQLMixin,
+    ingest_zip,
+    mark_database_as_copy,
+    register_table,
+)
 from .db import (
     _call_after_commit,
     _check_external_call_allowed,
@@ -1757,10 +1763,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         # if the launch fails the first time
         deployment_db_ingested = redis_vars.get("deployment_db_ingested", False)
         if not deployment_db_ingested:
+            # If this stops before the new identity is committed, the database must
+            # not pass as that of the study whose snapshot is being restored.
+            mark_database_as_copy()
             ingest_zip(database_template_path, db.engine)
-            # Re-stamp before marking ingested so a crash cannot leave restored
-            # snapshot identity that would make the next protect skip recovery.
             self._stamp_deployment_identity()
+            db.session.execute(text("COMMENT ON TABLE experiment IS NULL"))
             db.session.commit()
             redis_vars.set("deployment_db_ingested", True)
             assert ExperimentConfig.query.count() > 0

@@ -17,6 +17,7 @@ and migration.
 from __future__ import annotations
 
 import csv
+import fcntl
 import hashlib
 import io
 import json
@@ -71,9 +72,9 @@ SET_ASIDE_ID_PATTERN = re.compile(r"-old-\d{4}-\d{2}-\d{2}-\d{4}(-\d+)?$")
 # In each snapshot folder: the launches whose data belongs there.
 LAUNCHES_FILE = "launches.json"
 
-# ``psynet load`` puts this comment on the experiment table before it loads
-# anything. It goes when the table does, which is when a launch starts.
-LOADED_COMMENT = "Copy made by psynet load"
+# A comment on the experiment table, for a database whose data is saved
+# elsewhere. It goes when the table is dropped, or a launch takes the database on.
+COPY_COMMENT = "Copy of data that PsyNet has saved elsewhere"
 
 # Set for a process that exports while its parent holds the export lock.
 EXPORT_LOCK_ENV_VAR = "PSYNET_EXPORT_LOCK_HELD"
@@ -129,8 +130,8 @@ class DatabaseOwner:
     label: Optional[str]
     readable: bool = True
     snapshot_needed_on_shutdown: bool = True
-    # A copy that ``psynet load`` made from a file, not the run's own database.
-    loaded: bool = False
+    # Loaded from a file, or saved by ``psynet rescue``: not a run's own database.
+    is_copy: bool = False
 
     @property
     def managed(self) -> bool:
@@ -155,14 +156,14 @@ class DatabaseOwner:
     def disposable(self) -> bool:
         """Return whether this database may be discarded without asking.
 
-        Only ``psynet debug local`` databases, copies made by ``psynet load``,
-        and a database that was prepared but never launched, may be discarded. Live and sandbox runs are kept,
-        and so is any other recorded mode (for example ``bot``) or a database
+        Only ``psynet debug local`` databases, copies of data that is saved
+        elsewhere, and a database that was prepared but never launched, may be
+        discarded. Live and sandbox runs are kept, and so is any other recorded mode (for example ``bot``) or a database
         whose identity or mode could not be read.
         """
         if not self.readable:
             return False
-        if self.mode == "debug" or self.loaded:
+        if self.mode == "debug" or self.is_copy:
             return True
         return self.deployment_id is None and self.mode is None
 
@@ -240,9 +241,7 @@ def record_launch(
     in the snapshot folder, so a reset or a move of the directory can't separate
     the two. Data from a launch with no record is never saved without asking.
     """
-    directory = snapshots_directory(experiment_path, local_id)
-    directory.mkdir(parents=True, exist_ok=True)
-    ignore_in_git(directory.parent, "*")
+    directory = _make_snapshots_directory(experiment_path, local_id)
     original_id = SET_ASIDE_ID_PATTERN.sub("", local_id)
     with file_lock(directory / ".snapshot.lock"):
         path = directory / LAUNCHES_FILE
@@ -342,15 +341,10 @@ def set_aside_local_deployment(experiment_path: Path | str, local_id: str) -> st
         old_id = f"{stem}-{attempt}"
     with file_lock(directory / ".snapshot.lock"):
         os.rename(directory, snapshots_directory(root, old_id))
+        _sync(directory.parent)
     move_set_aside_exports(root)
     record_deployment_event(root, "deploy.reset", local_id, set_aside_as=old_id)
     return old_id
-
-
-def holds_export_of_another_run(path: Path, local_id: Optional[str]) -> bool:
-    """Return whether ``path`` is the export of a run that a reset set aside."""
-    current_id = _recorded_launches(Path.cwd()).get(export_launch(path))
-    return current_id not in (None, local_id) and is_set_aside(current_id)
 
 
 def resolve_owner(
@@ -564,6 +558,33 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _sync(path: Path) -> None:
+    """Wait until a file, or the names in a directory, would survive a power cut."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        if sys.platform == "darwin":
+            try:
+                # fsync leaves the data in the disk's own cache on macOS.
+                fcntl.fcntl(descriptor, fcntl.F_FULLFSYNC)
+                return
+            except OSError:
+                pass  # Some external and network disks don't support it.
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _make_snapshots_directory(experiment_path: Path | str, local_id: str) -> Path:
+    directory = snapshots_directory(experiment_path, local_id)
+    if not directory.is_dir():
+        directory.mkdir(parents=True, exist_ok=True)
+        for parent in list(directory.parents)[:3]:
+            _sync(parent)
+    # Experiments made before this feature have a .gitignore without it.
+    ignore_in_git(directory.parent, "*")
+    return directory
+
+
 def _write_json_atomically(path: Path, content: dict) -> None:
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.partial")
     try:
@@ -572,9 +593,9 @@ def _write_json_atomically(path: Path, content: dict) -> None:
             encoding="utf-8",
         )
         temporary.chmod(0o600)
-        with temporary.open("rb") as file:
-            os.fsync(file.fileno())
+        _sync(temporary)
         os.replace(temporary, path)
+        _sync(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -604,10 +625,7 @@ def create_snapshot(
     current_id = _recorded_launches(root).get(deployment_id, local_id)
     if is_set_aside(current_id):
         local_id = current_id
-    directory = snapshots_directory(root, local_id)
-    directory.mkdir(parents=True, exist_ok=True)
-    # Experiments made before this feature have a .gitignore without it.
-    ignore_in_git(directory.parent, "*")
+    directory = _make_snapshots_directory(root, local_id)
     exporter = exporter or export_database_snapshot
 
     with file_lock(directory / ".snapshot.lock"):
@@ -636,6 +654,8 @@ def create_snapshot(
             if not _archive_is_valid(temporary):
                 raise RuntimeError("Snapshot exporter produced an invalid archive.")
             checksum = _sha256(temporary)
+            # A reset empties the database once this snapshot exists.
+            _sync(temporary)
             os.replace(temporary, path)
             path.chmod(0o600)
             metadata = {
@@ -1157,7 +1177,7 @@ def read_database_owner(db_url: Optional[str] = None) -> Optional[DatabaseOwner]
     read. This runs before every local launch, so a leftover backend holding
     locks, or unexpected table contents, must not hang or crash the launch;
     callers treat an unreadable database as unmanaged, which keeps managed
-    deployments from overwriting it without ``--adopt-existing``.
+    deployments from overwriting it before ``psynet rescue`` has saved it.
     """
     import psycopg2
 
@@ -1225,7 +1245,7 @@ def read_database_owner(db_url: Optional[str] = None) -> Optional[DatabaseOwner]
             deployment_id=variables.get("deployment_id"),
             label=variables.get("label"),
             snapshot_needed_on_shutdown=True if needed is None else bool(needed),
-            loaded=rows[0][1] == LOADED_COMMENT,
+            is_copy=rows[0][1] == COPY_COMMENT,
         )
     finally:
         connection.close()
@@ -1520,7 +1540,7 @@ def latest_snapshot_covers_owner(
         latest, current_watermark=read_response_watermark()
     ):
         return False
-    if latest.reason in {"shutdown", "recovery-before-reset", "adopt-existing"}:
+    if latest.reason in {"shutdown", "recovery-before-reset"}:
         return True
     # A finish snapshot is terminal only when nobody has started since.
     return (
@@ -1530,26 +1550,19 @@ def latest_snapshot_covers_owner(
 
 
 def protect_existing_database(
-    requested_experiment_path: Path | str,
-    requested_local_id: str,
-    *,
-    adopt_existing: bool = False,
-    ignore_disposable: bool = False,
+    requested_experiment_path: Path | str, *, ignore_disposable: bool = False
 ) -> Optional[Snapshot]:
     """Snapshot unsaved database state before a destructive local launch.
 
     A second call under the same ``local_database_lock`` is a no-op. ``deploy
-    local`` already snapshotted or adopted before nested ``prepare`` runs.
+    local`` already snapshotted before nested ``prepare`` runs.
     """
     global _database_already_protected
 
     if _database_lock_depth > 0 and _database_already_protected:
         return None
     snapshot = _protect_existing_database(
-        requested_experiment_path,
-        requested_local_id,
-        adopt_existing=adopt_existing,
-        ignore_disposable=ignore_disposable,
+        requested_experiment_path, ignore_disposable=ignore_disposable
     )
     if _database_lock_depth > 0:
         _database_already_protected = True
@@ -1561,31 +1574,43 @@ def _latest_snapshot(experiment_path: Path, local_id: str) -> Optional[Snapshot]
     return snapshots[-1] if snapshots else None
 
 
-def _adopt_database(
-    experiment_path: Path, local_id: str, owner: DatabaseOwner
-) -> Snapshot:
-    """Save ``owner``'s database as the first snapshot of ``local_id``."""
-    if list_snapshots(experiment_path, local_id):
-        # The adopted data would become the snapshot that this ID resumes.
+def rescue_database(experiment_path: Path | str, local_id: str) -> Snapshot:
+    """Save a database that belongs to no study as the only snapshot of ``local_id``.
+
+    The caller must hold :func:`local_database_lock`, with no other program
+    using the database. The data stays there, marked as a copy.
+    """
+    from .data import mark_database_as_copy
+
+    directory = snapshots_directory(experiment_path, local_id)
+    # Its launches may have data in another database, even without snapshots.
+    if any(directory.glob("[!.]*")):
         raise RuntimeError(
-            f"Local deployment '{local_id}' already has snapshots, so adopting the "
-            f"local database{_describe_owner(owner)} would mix two sets of data. "
-            "Run the command again with an --id that you haven't used yet."
+            f"Local deployment '{local_id}' already exists here, and rescuing into it "
+            "would mix two sets of data. Use an --id that you haven't used yet."
         )
-    record_deployment_event(
-        experiment_path,
-        "database.adopted",
-        local_id,
-        previous_label=owner.label,
-    )
+    owner = resolve_owner(read_database_owner(), experiment_path)
+    if owner is None:
+        raise RuntimeError("The local database holds no experiment to rescue.")
+    if owner.is_copy or (owner.disposable and not owner.managed):
+        raise RuntimeError(
+            "There is nothing to rescue: the local database holds only a copy of data "
+            "that is saved elsewhere, or data from psynet debug local. To keep it "
+            "anyway, run psynet export local."
+        )
+    if owner.managed and not _owner_directory_is_missing(owner):
+        raise RuntimeError(
+            f"The local database holds local deployment '{owner.local_id}' in "
+            f"{owner.experiment_path}, which doesn't need rescuing. To continue with "
+            f"it, run psynet deploy local --id {owner.local_id} in that directory. "
+            "PsyNet also saves it before any other experiment replaces it."
+        )
     snapshot = create_snapshot(
-        experiment_path,
-        local_id,
-        reason="adopt-existing",
-        deployment_id=owner.deployment_id,
+        experiment_path, local_id, reason="rescue", deployment_id=owner.deployment_id
     )
     if owner.deployment_id is not None:
         record_launch(experiment_path, local_id, owner.deployment_id)
+    mark_database_as_copy()
     _report_saved_database(snapshot, local_id)
     return snapshot
 
@@ -1608,7 +1633,7 @@ def database_belongs_to(
     return (
         owner is not None
         and owner.managed
-        and not owner.loaded
+        and not owner.is_copy
         and _recorded_launches(experiment_path).get(owner.deployment_id) == local_id
     )
 
@@ -1641,80 +1666,44 @@ def _owner_directory_is_missing(owner: DatabaseOwner) -> bool:
 
 
 def _protect_existing_database(
-    requested_experiment_path: Path | str,
-    requested_local_id: str,
-    *,
-    adopt_existing: bool = False,
-    ignore_disposable: bool = False,
+    requested_experiment_path: Path | str, *, ignore_disposable: bool = False
 ) -> Optional[Snapshot]:
     """Snapshot unsaved database state; callers must go through the public wrapper."""
     owner = read_database_owner()
-    if owner is None or (owner.loaded and not adopt_existing):
+    if owner is None or owner.is_copy:
         return None
 
-    requested_path = Path(requested_experiment_path).resolve()
     if owner.managed and _owner_directory_is_missing(owner):
         # It may have been moved to this one.
-        owner = resolve_owner(owner, requested_path)
+        owner = resolve_owner(owner, requested_experiment_path)
     else:
         owner = resolve_owner(owner, owner.experiment_path)
-    directory_missing = owner.managed and _owner_directory_is_missing(owner)
 
-    if (
-        adopt_existing
-        and owner.managed
-        and not directory_missing
-        and (owner.local_id, owner.experiment_path)
-        != (requested_local_id, requested_path)
-    ):
-        # Ignoring the flag would start an empty study instead of the adopted one.
+    if owner.managed and _owner_directory_is_missing(owner):
         raise RuntimeError(
-            f"The data in the local database belongs to local deployment "
-            f"'{owner.local_id}' in {owner.experiment_path}, so it can't be adopted. "
-            f"To continue with it, run psynet deploy local --id {owner.local_id} in "
-            "that directory. To start this experiment instead, leave out "
-            "--adopt-existing; PsyNet saves the other data first."
+            "The local database holds data from local deployment "
+            f"'{owner.local_id}', whose directory was moved or deleted: "
+            f"{owner.experiment_path}. If you renamed or moved the directory, "
+            f"run psynet deploy local --id {owner.local_id} in its new location. "
+            "If you deleted it or its data folder, or that doesn't work, save the "
+            "data by running psynet rescue --id <id> in any experiment directory, "
+            "with an ID that you haven't used there yet."
         )
-
-    if not owner.managed or directory_missing:
-        # Unreadable identity may be a locked managed deployment; never discard
-        # it just because this path ignores ordinary unmanaged leftovers.
-        # ``ignore_disposable`` only skips debug/prepare databases.
-        disposable = owner.disposable and not directory_missing
-        if ignore_disposable and disposable:
-            return None
-        if disposable and not adopt_existing:
+    if not owner.managed:
+        # An unreadable identity may be a managed deployment's, so it isn't
+        # disposable, whatever ``ignore_disposable`` says.
+        if not owner.disposable:
+            raise RuntimeError(
+                "The local database contains an unmanaged PsyNet experiment"
+                f"{_describe_owner(owner)}. Save it with psynet rescue --id <id>, "
+                "using an ID that you haven't used yet."
+            )
+        if not ignore_disposable:
             Console().print(
                 "Discarding the local database left by a previous "
                 f"{owner.mode or 'preparation'} run."
             )
-            return None
-        # Adopted already, by a launch that stopped before the reset.
-        if latest_snapshot_covers_owner(
-            owner, _latest_snapshot(requested_path, requested_local_id)
-        ):
-            return None
-        if not adopt_existing and directory_missing:
-            raise RuntimeError(
-                "The local database holds data from local deployment "
-                f"'{owner.local_id}', whose directory was moved or deleted: "
-                f"{owner.experiment_path}. If you renamed or moved the directory, "
-                f"run psynet deploy local --id {owner.local_id} in its new location. "
-                "If you deleted it, or that doesn't work, save the data by running "
-                "psynet deploy local --id <new id> --adopt-existing in any "
-                "experiment directory, with an ID that you haven't used yet. Add "
-                "--snapshot none to start that experiment with a new database. If "
-                "this is still the study's directory, but you deleted its data "
-                f"folder, add --adopt-existing to your usual command (--id "
-                f"{owner.local_id})."
-            )
-        if not adopt_existing:
-            raise RuntimeError(
-                "The local database contains an unmanaged PsyNet experiment"
-                f"{_describe_owner(owner)}. Save it with "
-                "psynet deploy local --id <id> --adopt-existing."
-            )
-        return _adopt_database(requested_path, requested_local_id, owner)
+        return None
 
     if newer_data_is_saved(owner):
         # Saving it again would make it the snapshot that is resumed by default.

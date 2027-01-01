@@ -1277,13 +1277,22 @@ def populate_db_from_zip_file(zip_path):
     """
     from dallinger import data as dallinger_data
 
-    from .local_deployment import LOADED_COMMENT
-
     empty_local_database()
-    # Mark it as a copy first, so that an interrupted load isn't saved either.
-    with db.engine.begin() as connection:
-        connection.execute(f"COMMENT ON TABLE experiment IS '{LOADED_COMMENT}'")
+    # First, so that an interrupted load isn't saved either.
+    mark_database_as_copy()
     dallinger_data.ingest_zip(zip_path)
+
+
+def mark_database_as_copy():
+    """Record that the data in the local database is saved elsewhere.
+
+    PsyNet then never saves it as a study's snapshot, and replaces it without
+    asking. A launch removes the mark when it takes the database on.
+    """
+    from .local_deployment import COPY_COMMENT
+
+    with db.engine.begin() as connection:
+        connection.execute(f"COMMENT ON TABLE experiment IS '{COPY_COMMENT}'")
 
 
 def empty_local_database():

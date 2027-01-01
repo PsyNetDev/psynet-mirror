@@ -1254,7 +1254,7 @@ def test_protect_existing_database_recovers_interrupted_owner(tmp_path, monkeypa
         create_snapshot,
     )
 
-    result = protect_existing_database(tmp_path / "new", "second")
+    result = protect_existing_database(tmp_path / "new")
 
     assert result is recovered
     create_snapshot.assert_called_once_with(
@@ -1336,126 +1336,31 @@ def test_protect_existing_database_discards_disposable_databases(
     monkeypatch.setattr("psynet.local_deployment.create_snapshot", create_snapshot)
 
     if disposable:
-        assert protect_existing_database(tmp_path, "yolo") is None
+        assert protect_existing_database(tmp_path) is None
         assert "Discarding the local database" in capsys.readouterr().out
     else:
-        with pytest.raises(RuntimeError, match="--adopt-existing"):
-            protect_existing_database(tmp_path, "yolo")
+        with pytest.raises(RuntimeError, match="psynet rescue --id"):
+            protect_existing_database(tmp_path)
     create_snapshot.assert_not_called()
-
-
-def test_protect_existing_database_adopts_unmanaged_live(tmp_path, monkeypatch):
-    from psynet.local_deployment import (
-        DatabaseOwner,
-        Snapshot,
-        protect_existing_database,
-    )
-
-    adopted = Mock(spec=Snapshot, sequence=1, path=tmp_path / "000001.zip")
-    events = []
-    create_snapshot = Mock(return_value=adopted)
-    monkeypatch.setattr(
-        "psynet.local_deployment.read_database_owner",
-        lambda: DatabaseOwner(
-            None,
-            None,
-            "gibbs-demo__mode=live__launch=2026-08-29--16-37-05",
-            "Gibbs demo",
-        ),
-    )
-    monkeypatch.setattr(
-        "psynet.local_deployment.record_deployment_event",
-        lambda *args, **kwargs: events.append((args, kwargs)),
-    )
-    monkeypatch.setattr("psynet.local_deployment.create_snapshot", create_snapshot)
-
-    result = protect_existing_database(tmp_path, "gibbs", adopt_existing=True)
-
-    assert result is adopted
-    assert events[0][0][1] == "database.adopted"
-    assert events[0][0][2] == "gibbs"
-    create_snapshot.assert_called_once_with(
-        tmp_path.resolve(),
-        "gibbs",
-        reason="adopt-existing",
-        deployment_id="gibbs-demo__mode=live__launch=2026-08-29--16-37-05",
-    )
 
 
 def test_protect_existing_database_skips_second_call_under_the_lock(
     tmp_path, monkeypatch
 ):
-    from psynet.local_deployment import (
-        DatabaseOwner,
-        Snapshot,
-        local_database_lock,
-        protect_existing_database,
-    )
+    from psynet.local_deployment import local_database_lock, protect_existing_database
 
-    adopted = Mock(spec=Snapshot, sequence=1, path=tmp_path / "000001.zip")
-    create_snapshot = Mock(return_value=adopted)
+    record_launch(tmp_path, "gibbs", "launch-1")
+    _use_owner(monkeypatch, _managed_owner(tmp_path.resolve()))
+    create_snapshot = Mock(return_value=Mock(sequence=1))
+    monkeypatch.setattr("psynet.local_deployment.create_snapshot", create_snapshot)
     monkeypatch.setattr(
         "psynet.local_deployment.local_database_lock_path",
         lambda: tmp_path / "local-deployment.lock",
     )
-    monkeypatch.setattr(
-        "psynet.local_deployment.read_database_owner",
-        lambda: DatabaseOwner(
-            None,
-            None,
-            "gibbs-demo__mode=live__launch=2026-08-29--16-37-05",
-            "Gibbs demo",
-        ),
-    )
-    monkeypatch.setattr(
-        "psynet.local_deployment.record_deployment_event",
-        lambda *_args, **_kwargs: None,
-    )
-    monkeypatch.setattr("psynet.local_deployment.create_snapshot", create_snapshot)
-
     with local_database_lock(tmp_path, "gibbs"):
-        assert (
-            protect_existing_database(tmp_path, "gibbs", adopt_existing=True) is adopted
-        )
-        assert (
-            protect_existing_database(tmp_path, "prepare", ignore_disposable=True)
-            is None
-        )
+        protect_existing_database(tmp_path)
+        assert protect_existing_database(tmp_path, ignore_disposable=True) is None
     create_snapshot.assert_called_once()
-    with pytest.raises(RuntimeError, match="--adopt-existing"):
-        protect_existing_database(tmp_path, "gibbs")
-
-
-def test_deploy_local_passes_adopt_existing_to_protect(tmp_path, monkeypatch):
-    from psynet.command_line import psynet
-    from psynet.utils import working_directory
-
-    (tmp_path / "experiment.py").write_text("")
-    calls = []
-
-    @contextmanager
-    def unlocked(*_args):
-        yield
-
-    def protect(*_args, **kwargs):
-        calls.append(kwargs)
-        raise RuntimeError("stop-after-protect")
-
-    monkeypatch.setattr("psynet.command_line.local_database_lock", unlocked)
-    monkeypatch.setattr(
-        "psynet.services.ensure_local_services", Mock(return_value=True)
-    )
-    monkeypatch.setattr("psynet.command_line.protect_existing_database", protect)
-
-    with working_directory(tmp_path):
-        result = CliRunner().invoke(
-            psynet,
-            ["deploy", "local", "--id", "gibbs", "--adopt-existing"],
-        )
-
-    assert calls == [{"adopt_existing": True}]
-    assert result.exit_code != 0
-    assert "stop-after-protect" in result.output
 
 
 def test_protect_existing_database_ignore_disposable_does_not_discard_live(
@@ -1475,8 +1380,8 @@ def test_protect_existing_database_ignore_disposable_does_not_discard_live(
     create_snapshot = Mock()
     monkeypatch.setattr("psynet.local_deployment.create_snapshot", create_snapshot)
 
-    with pytest.raises(RuntimeError, match="--adopt-existing"):
-        protect_existing_database(tmp_path, "yolo", ignore_disposable=True)
+    with pytest.raises(RuntimeError, match="psynet rescue --id"):
+        protect_existing_database(tmp_path, ignore_disposable=True)
     create_snapshot.assert_not_called()
 
 
@@ -1497,7 +1402,7 @@ def test_protect_existing_database_ignore_disposable_still_discards_debug(
     create_snapshot = Mock()
     monkeypatch.setattr("psynet.local_deployment.create_snapshot", create_snapshot)
 
-    assert protect_existing_database(tmp_path, "yolo", ignore_disposable=True) is None
+    assert protect_existing_database(tmp_path, ignore_disposable=True) is None
     create_snapshot.assert_not_called()
 
 
@@ -1515,9 +1420,9 @@ def test_protect_existing_database_never_discards_an_unreadable_database(
     )
 
     with pytest.raises(RuntimeError, match="identity unreadable"):
-        protect_existing_database(tmp_path, "yolo")
+        protect_existing_database(tmp_path)
     with pytest.raises(RuntimeError, match="identity unreadable"):
-        protect_existing_database(tmp_path, "yolo", ignore_disposable=True)
+        protect_existing_database(tmp_path, ignore_disposable=True)
 
 
 def test_protect_existing_database_skips_clean_participant_finish(
@@ -1561,7 +1466,7 @@ def test_protect_existing_database_skips_clean_participant_finish(
         create_snapshot,
     )
 
-    assert protect_existing_database(tmp_path / "new", "second") is None
+    assert protect_existing_database(tmp_path / "new") is None
     create_snapshot.assert_not_called()
 
 
@@ -1604,7 +1509,7 @@ def test_protect_existing_database_recovers_after_finish_if_someone_started(
         create_snapshot,
     )
 
-    assert protect_existing_database(tmp_path / "new", "second") is recovered
+    assert protect_existing_database(tmp_path / "new") is recovered
     create_snapshot.assert_called_once_with(
         owner_path,
         "first",
@@ -1646,7 +1551,7 @@ def test_protect_existing_database_skips_clean_shutdown(tmp_path, monkeypatch):
         create_snapshot,
     )
 
-    assert protect_existing_database(tmp_path / "new", "second") is None
+    assert protect_existing_database(tmp_path / "new") is None
     create_snapshot.assert_not_called()
 
 
@@ -1686,7 +1591,7 @@ def test_protect_existing_database_recovers_when_a_later_snapshot_is_torn(
     )
     monkeypatch.setattr("psynet.local_deployment.create_snapshot", create_snapshot)
 
-    assert protect_existing_database(tmp_path / "new", "second") is recovered
+    assert protect_existing_database(tmp_path / "new") is recovered
     create_snapshot.assert_called_once_with(
         owner_path,
         "first",
@@ -2478,66 +2383,10 @@ def test_protect_existing_database_explains_a_missing_directory(tmp_path, monkey
 
     _use_owner(monkeypatch, _managed_owner(tmp_path / "deleted"))
 
-    with pytest.raises(RuntimeError, match="--id <new id> --adopt-existing") as error:
-        protect_existing_database(tmp_path, "other")
+    with pytest.raises(RuntimeError, match="psynet rescue --id") as error:
+        protect_existing_database(tmp_path)
 
     assert str(tmp_path / "deleted") in str(error.value)
-
-
-def test_protect_existing_database_adopts_from_a_missing_directory(
-    tmp_path, monkeypatch
-):
-    from psynet.local_deployment import protect_existing_database
-
-    _use_owner(monkeypatch, _managed_owner(tmp_path / "deleted"))
-    monkeypatch.setattr(
-        "psynet.local_deployment.export_database_snapshot", _export_archive
-    )
-
-    snapshot = protect_existing_database(tmp_path, "rescued", adopt_existing=True)
-
-    assert snapshot.reason == "adopt-existing"
-    assert snapshot.path.parent == tmp_path / "data" / "snapshots" / "rescued"
-
-    # A launch that stopped before the reset can be repeated without the flag.
-    monkeypatch.setattr("psynet.local_deployment.read_response_watermark", lambda: 0)
-    monkeypatch.setattr(
-        "psynet.local_deployment.read_database_content_token", lambda: "token"
-    )
-    assert protect_existing_database(tmp_path, "rescued") is None
-    assert protect_existing_database(tmp_path, "rescued", adopt_existing=True) is None
-
-
-@pytest.mark.parametrize("requested_id", ["mine", "gibbs"])
-@pytest.mark.parametrize("managed", [True, False])
-def test_protect_existing_database_does_not_adopt_into_an_id_with_snapshots(
-    tmp_path, monkeypatch, requested_id, managed
-):
-    """The adopted data would become the snapshot that the ID resumes."""
-    from psynet.local_deployment import (
-        DatabaseOwner,
-        create_snapshot,
-        list_snapshots,
-        protect_existing_database,
-    )
-
-    create_snapshot(
-        tmp_path, requested_id, "shutdown", "my-launch", exporter=_export_archive
-    )
-    owner = _managed_owner(tmp_path / "deleted")
-    if not managed:
-        owner = DatabaseOwner(None, None, "x__mode=live__launch=1", "Other study")
-    _use_owner(monkeypatch, owner)
-    monkeypatch.setattr(
-        "psynet.local_deployment.export_database_snapshot", _export_archive
-    )
-
-    with pytest.raises(RuntimeError, match="haven't used yet"):
-        protect_existing_database(tmp_path, requested_id, adopt_existing=True)
-
-    assert [s.deployment_id for s in list_snapshots(tmp_path, requested_id)] == [
-        "my-launch"
-    ]
 
 
 def test_renaming_the_directory_of_a_running_deployment_loses_nothing(
@@ -2565,7 +2414,7 @@ def test_renaming_the_directory_of_a_running_deployment_loses_nothing(
         "psynet.local_deployment.export_database_snapshot",
         lambda path: _export_archive(path, max_response_id=1),
     )
-    protect_existing_database(new, "gibbs")
+    protect_existing_database(new)
 
     resumed = choose_snapshot(new, "gibbs", requested="latest")
     assert (resumed.reason, resumed.max_response_id) == ("recovery-before-reset", 1)
@@ -2588,7 +2437,7 @@ def test_protect_existing_database_follows_a_renamed_directory(tmp_path, monkeyp
         "psynet.local_deployment.export_database_snapshot", _export_archive
     )
 
-    snapshot = protect_existing_database(new, "another-id")
+    snapshot = protect_existing_database(new)
 
     assert snapshot.reason == "recovery-before-reset"
     assert snapshot.path.parent == new / "data" / "snapshots" / "gibbs"
@@ -2614,7 +2463,7 @@ def test_protect_existing_database_follows_a_directory_that_was_replaced(
         "psynet.local_deployment.export_database_snapshot", _export_archive
     )
 
-    protect_existing_database(new, "gibbs")
+    protect_existing_database(new)
 
     assert list_snapshots(old, "gibbs") == []
     assert [s.reason for s in list_snapshots(new, "gibbs")] == ["recovery-before-reset"]
@@ -2638,58 +2487,12 @@ def test_protect_existing_database_does_not_save_into_a_new_directory(
     record_deployment_event(study, "export.succeeded", "gibbs")
 
     with pytest.raises(RuntimeError, match="was moved or deleted"):
-        protect_existing_database(study, "gibbs")
+        protect_existing_database(study)
     assert list_snapshots(study, "gibbs") == []
 
     record_launch(study, "gibbs", "launch-1")
-    protect_existing_database(study, "gibbs")
+    protect_existing_database(study)
     assert len(list_snapshots(study, "gibbs")) == 1
-
-
-@pytest.mark.parametrize("renamed", [True, False])
-def test_protect_existing_database_does_not_adopt_a_managed_deployment(
-    tmp_path, monkeypatch, renamed
-):
-    """Ignoring the flag would start an empty study without saying so."""
-    from psynet.local_deployment import list_snapshots, protect_existing_database
-
-    old, study, other = tmp_path / "old", tmp_path / "study", tmp_path / "other"
-    study.mkdir()
-    other.mkdir()
-    record_launch(study, "gibbs", "launch-1")
-    _use_owner(monkeypatch, _managed_owner(old if renamed else study))
-
-    with pytest.raises(RuntimeError, match="--id gibbs in that directory") as error:
-        protect_existing_database(
-            study if renamed else other, "rescued", adopt_existing=True
-        )
-
-    assert str(study) in str(error.value)
-    assert list_snapshots(study, "gibbs") == []
-
-
-def test_protect_existing_database_does_not_adopt_the_same_data_twice(
-    tmp_path, monkeypatch
-):
-    from psynet.local_deployment import DatabaseOwner, protect_existing_database
-
-    deployment_id = "gibbs-demo__mode=live__launch=2026-08-29--16-37-05"
-    _save_snapshot(tmp_path, "adopt-existing", deployment_id)
-    _use_owner(monkeypatch, DatabaseOwner(None, None, deployment_id, "Gibbs demo"))
-    monkeypatch.setattr("psynet.local_deployment.read_response_watermark", lambda: 0)
-    monkeypatch.setattr(
-        "psynet.local_deployment.read_database_content_token", lambda: "token"
-    )
-
-    assert protect_existing_database(tmp_path, "gibbs") is None
-    assert protect_existing_database(tmp_path, "gibbs", adopt_existing=True) is None
-
-    # New data in the database is not covered by that snapshot.
-    monkeypatch.setattr(
-        "psynet.local_deployment.read_database_content_token", lambda: "changed"
-    )
-    with pytest.raises(RuntimeError, match="--adopt-existing"):
-        protect_existing_database(tmp_path, "gibbs")
 
 
 def test_prepare_reports_an_unprotected_database_without_a_traceback(
@@ -3005,27 +2808,6 @@ def test_deploy_local_choosing_a_new_database_also_resets(
     assert list_snapshots(tmp_path, "gibbs") == []
 
 
-@pytest.mark.parametrize("adopted", [True, False])
-def test_deploy_local_only_keeps_data_that_it_has_just_adopted(
-    deploy_local, tmp_path, monkeypatch, adopted
-):
-    from psynet.local_deployment import list_snapshots
-
-    _study(tmp_path, reason="adopt-existing" if adopted else "shutdown")
-    result, calls = deploy_local(
-        "--id", "gibbs", "--adopt-existing", "--snapshot", "none"
-    )
-    assert result.exit_code == 0, result.output
-    assert ("empty" in calls) is not adopted
-    assert len(list_snapshots(tmp_path, "gibbs")) == int(adopted)
-
-    # Choosing 0 from the list is a reset.
-    monkeypatch.setattr("psynet.command_line.choose_snapshot", lambda *_, **__: None)
-    if adopted:
-        result, calls = deploy_local("--id", "gibbs", "--adopt-existing")
-        assert "empty" in calls and list_snapshots(tmp_path, "gibbs") == []
-
-
 def test_an_old_run_cannot_be_reset(deploy_local, tmp_path):
     from psynet.local_deployment import list_snapshots
 
@@ -3176,7 +2958,7 @@ def test_a_database_that_missed_a_reset_belongs_to_the_old_run(tmp_path, monkeyp
     monkeypatch.setattr(local_deployment, "read_database_owner", lambda: owner)
     monkeypatch.setattr(local_deployment, "read_response_watermark", lambda: 99)
     monkeypatch.setattr(local_deployment, "export_database_snapshot", export)
-    protect_existing_database(tmp_path, "gibbs")
+    protect_existing_database(tmp_path)
     assert len(list_snapshots(tmp_path, first)) == 2
 
     # A server that outlived the reset, without the history log.
@@ -3189,7 +2971,7 @@ def test_a_database_that_missed_a_reset_belongs_to_the_old_run(tmp_path, monkeyp
     _study(tmp_path, run=3, exports=False)
     shutil.rmtree(tmp_path / "data/snapshots" / first)
     with pytest.raises(RuntimeError, match="was moved or deleted"):
-        protect_existing_database(tmp_path, "gibbs")
+        protect_existing_database(tmp_path)
     assert len(list_snapshots(tmp_path, "gibbs")) == 1
 
 
@@ -3210,20 +2992,6 @@ def test_starting_again_sets_a_run_without_snapshots_aside(deploy_local, tmp_pat
     result, _ = deploy_local("--id", "gibbs", "--snapshot", "none")
     assert result.exit_code == 0 and "gibbs-old-" in result.output
     assert not (tmp_path / "data/snapshots/gibbs").exists()
-
-
-def test_a_new_run_is_not_exported_over_the_old_one(export_local, tmp_path):
-    old_id = "gibbs-old-2026-12-31-1432"
-    record_launch(tmp_path, old_id, "old launch")
-    backup = tmp_path / "backup"
-    backup.mkdir()
-    (backup / "manifest.json").write_text('{"deployment_id": "old launch"}')
-    owner = _owner(tmp_path.resolve())
-    result, calls = export_local(owner, "--id", "gibbs", "--path", str(backup))
-    assert result.exit_code == 2 and "another run" in result.output
-    calls.database.assert_not_called()
-    result, _ = export_local(owner, "--id", old_id, "--path", str(backup))
-    assert result.exit_code == 0, result.output
 
 
 @pytest.mark.parametrize("name", ["a", "z", "gibbs.bak", "gibbs copy"])
@@ -3247,13 +3015,6 @@ def test_a_copy_of_a_snapshot_folder_does_not_take_over(tmp_path, name):
     old_id = set_aside_local_deployment(tmp_path, "gibbs")
     assert (tmp_path / "exports" / old_id / "latest").exists()
     assert database_belongs_to(owner, tmp_path, old_id)
-
-
-def test_an_old_run_is_not_exported_over_the_new_one(export_local, tmp_path):
-    old_id = "gibbs-old-2026-12-31-1432"
-    result, calls = export_local(None, "--id", old_id, "--path", "exports/latest")
-    assert result.exit_code == 2 and "leave out --path" in result.output
-    calls.child.assert_not_called()
 
 
 def test_an_archive_is_not_added_to_a_study_that_has_data(deploy_local, tmp_path):
@@ -3336,3 +3097,153 @@ def test_an_asset_that_cannot_be_checked_does_not_stop_a_resume(monkeypatch, cap
     monkeypatch.setattr(command_line, "missing_asset_files", lambda _: (["a.wav"], 2))
     command_line._warn_about_missing_assets(Mock())
     assert "1 of the 2" in capsys.readouterr().out
+
+
+@pytest.fixture
+def rescue(tmp_path, monkeypatch):
+    """Run ``rescue_database`` for a given owner; return the local IDs with data."""
+    from psynet.local_deployment import list_snapshots, rescue_database
+
+    monkeypatch.setattr(
+        "psynet.local_deployment.export_database_snapshot", _export_archive
+    )
+    mark = Mock()
+    monkeypatch.setattr("psynet.data.mark_database_as_copy", mark)
+
+    def run(owner, local_id="rescued"):
+        _use_owner(monkeypatch, owner)
+        rescue_database(tmp_path, local_id)
+        mark.assert_called_once()
+        (snapshot,) = list_snapshots(tmp_path, local_id)
+        assert snapshot.reason == "rescue"
+
+    run.mark = mark
+    return run
+
+
+def test_rescue_saves_data_that_belongs_to_no_study(rescue):
+    from psynet.local_deployment import DatabaseOwner
+
+    rescue(DatabaseOwner(None, None, "x__mode=live__launch=1", "Older PsyNet"))
+
+
+def test_rescue_saves_a_study_whose_directory_is_gone(rescue, tmp_path):
+    rescue(_managed_owner(tmp_path / "deleted"))
+
+
+def test_rescue_after_deleting_the_data_folder_keeps_the_id(rescue, tmp_path):
+    from psynet.local_deployment import database_belongs_to
+
+    owner = _managed_owner(tmp_path.resolve())
+    rescue(owner, "gibbs")
+    assert database_belongs_to(owner, tmp_path, "gibbs")
+
+
+@pytest.mark.parametrize("used_by", ["snapshot", "launch in another database"])
+def test_rescue_needs_an_unused_id(rescue, tmp_path, used_by):
+    from psynet.local_deployment import DatabaseOwner
+
+    if used_by == "snapshot":
+        _save_snapshot(tmp_path)
+    else:
+        record_launch(tmp_path, "gibbs", "launch-1")
+    with pytest.raises(RuntimeError, match="haven't used yet"):
+        rescue(DatabaseOwner(None, None, "x__mode=live__launch=1", "Other"), "gibbs")
+    rescue.mark.assert_not_called()
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_rescue_refuses_a_study_that_still_has_its_directory(rescue, tmp_path, moved):
+    study = tmp_path if moved else tmp_path / "study"
+    study.mkdir(exist_ok=True)
+    record_launch(study, "gibbs", "launch-1")
+    with pytest.raises(RuntimeError, match="--id gibbs in that directory") as error:
+        rescue(_managed_owner(tmp_path / "old" if moved else study))
+    assert str(study) in str(error.value)
+    assert not (tmp_path / "data/snapshots/rescued").exists()
+
+
+@pytest.mark.parametrize("database", ["debug", "copy", "empty"])
+def test_rescue_refuses_data_that_needs_no_rescuing(rescue, tmp_path, database):
+    from psynet.local_deployment import DatabaseOwner
+
+    owner = {
+        "debug": DatabaseOwner(None, None, "x__mode=debug__launch=1", "Demo"),
+        "copy": replace(_managed_owner(tmp_path / "deleted"), is_copy=True),
+        "empty": None,
+    }[database]
+    with pytest.raises(RuntimeError, match="nothing to rescue|no experiment"):
+        rescue(owner)
+    assert not (tmp_path / "data/snapshots/rescued").exists()
+
+
+@pytest.mark.parametrize("answer", ["y\n", "n\n"])
+def test_rescue_asks_before_saving_an_unreadable_database(
+    rescue, tmp_path, monkeypatch, answer
+):
+    from contextlib import nullcontext
+
+    from psynet import command_line
+    from psynet.local_deployment import UNREADABLE_DATABASE_OWNER, list_snapshots
+
+    _use_owner(monkeypatch, UNREADABLE_DATABASE_OWNER)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("psynet.services.ensure_local_services", Mock())
+    monkeypatch.setattr("psynet.data.assert_database_idle_for_replace", Mock())
+    for name, value in {
+        "local_database_lock": lambda *_: nullcontext(),
+        "_refuse_if_local_server_running": nullcontext,
+        "read_database_owner": lambda: UNREADABLE_DATABASE_OWNER,
+    }.items():
+        monkeypatch.setattr(command_line, name, value)
+    (tmp_path / "experiment.py").write_text("")
+    result = CliRunner().invoke(
+        command_line.psynet, ["rescue", "--id", "rescued"], input=answer
+    )
+    saved = answer == "y\n"
+    assert "can't tell which experiment" in result.output
+    assert (result.exit_code == 0) is saved, result.output
+    assert len(list_snapshots(tmp_path, "rescued")) == int(saved)
+
+
+@pytest.mark.parametrize("local_id", ["gibbs", "gibbs-old-2026-12-31-1432"])
+def test_a_local_export_never_replaces_anything(export_local, tmp_path, local_id):
+    """Not even an earlier export: it may be another run's, or someone else's."""
+    folder = tmp_path / "backup"
+    folder.mkdir()
+    (folder / "manifest.json").write_text("{}")
+    owner = _owner(tmp_path.resolve())
+    result, calls = export_local(owner, "--id", local_id, "--path", str(folder))
+    assert result.exit_code == 1 and "never replaces" in result.output
+    calls.database.assert_not_called()
+    calls.child.assert_not_called()
+
+
+def test_a_snapshot_is_on_the_disk_before_it_counts(tmp_path, monkeypatch):
+    """A reset empties the database as soon as the snapshot exists."""
+    from psynet import local_deployment
+
+    steps = []
+    sync, move = local_deployment._sync, os.replace
+
+    def record_sync(path):
+        steps.append(("sync", path.name.split(".")[-1]))
+        sync(path)
+
+    def record_move(source, target):
+        steps.append(("move", Path(target).name))
+        move(source, target)
+
+    monkeypatch.setattr(local_deployment, "_sync", record_sync)
+    monkeypatch.setattr(local_deployment.os, "replace", record_move)
+    _save_snapshot(tmp_path)
+    assert steps[-5:] == [
+        ("sync", "partial"),
+        ("move", "000001.zip"),
+        ("sync", "partial"),
+        ("move", "000001.json"),
+        ("sync", "gibbs"),
+    ]
+    steps.clear()
+    local_deployment.set_aside_local_deployment(tmp_path, "gibbs")
+    assert steps == [("sync", "snapshots")]

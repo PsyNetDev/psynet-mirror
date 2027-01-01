@@ -216,9 +216,11 @@ that you haven't used yet:
 
 .. code-block:: bash
 
-    psynet deploy local --id rescued --adopt-existing
+    psynet rescue --id rescued
 
-This saves the data as a snapshot and offers to resume it.
+This saves the data as a snapshot, and starts nothing. You can then run any
+study as usual. To continue with the rescued one, run
+``psynet deploy local --id rescued``.
 
 If you no longer have that directory, follow the steps in the next section.
 
@@ -229,18 +231,19 @@ The database contains data from a study whose directory was moved or deleted.
 If you moved it, run that study's usual command in the new location. If you
 wanted to start a different study, press Ctrl-C and then start it.
 
-If you deleted only its ``data`` directory, run that study's usual command there
-and add ``--adopt-existing``.
-
-If you deleted the whole directory, or these steps don't work, save the data in
-another experiment's directory, under an ID that you haven't used yet:
+If you deleted only its ``data`` directory, run this in the study's directory,
+with the study's usual ID. Then run its usual command:
 
 .. code-block:: bash
 
-    psynet deploy local --id rescued --adopt-existing --snapshot none
+    psynet rescue --id gibbs
 
-This also starts that experiment, with an empty database. Don't collect data in
-it: press Ctrl-C, and then start your own study with its usual ID.
+If you deleted the whole directory, or these steps don't work, save the data in
+another experiment's directory, under an ID that you haven't used there yet:
+
+.. code-block:: bash
+
+    psynet rescue --id rescued
 
 The rescued data is in ``data/snapshots/rescued/000001.zip``. To open it, go to
 a directory with the original experiment's code, and give the full path of that
@@ -264,9 +267,8 @@ PsyNet saves a snapshot:
   data. If saving fails, the other experiment doesn't start.
 
 Data from ``psynet debug local`` is not saved as a snapshot, even if you started
-from one with ``--archive``. The next experiment replaces it without asking. The
-exception is ``--adopt-existing``, which saves whatever is in the local
-database, so don't add it straight after debugging.
+from one with ``--archive``. The next experiment replaces it without asking. To
+keep it, run ``psynet export local``.
 
 ``psynet load`` replaces the local database. If it holds a local deployment with
 unsaved data, PsyNet saves that as a snapshot first. Stop your study with Ctrl-C

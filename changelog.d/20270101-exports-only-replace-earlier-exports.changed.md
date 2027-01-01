@@ -1,1 +1,1 @@
-`psynet export --path` no longer replaces a folder that isn't an earlier export, such as your `data` folder. Choose a new folder instead.
+`psynet export local --path` needs a new or empty folder, so that an export never replaces anything. Without `--path`, earlier exports still move to `exports/history/`. An export from a server with `--path` still replaces an earlier export, but no longer any other folder.
