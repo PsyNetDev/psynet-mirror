@@ -1356,7 +1356,8 @@
             // A lost track ends before its stream stops being active.
             let recording = recorder.recording &&
                 audioRecordingStream.getAudioTracks().some((track) => track.readyState === "live");
-            showRecordingStatus(recorder, recording ? recordingLabel : null, recording);
+            let label = psynet.pageConfig.recordingLabels?.recording_audio || recordingLabel;
+            showRecordingStatus(recorder, recording ? label : null, recording);
         };
         // Not awaited: the microphone mustn't wait for the badge.
         psynet.getRecordingCapture().then((capture) => {

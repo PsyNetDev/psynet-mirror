@@ -74,15 +74,17 @@ def test_background_page_must_follow_stock_consent(
 def test_recording_labels_use_participant_translation(monkeypatch):
     from psynet.background_recording import _recording_labels
 
-    monkeypatch.setattr(
-        "psynet.utils.get_translator", lambda: lambda text: "translated: " + text
-    )
-    monkeypatch.setattr(
-        "psynet.modular_page.get_translator", lambda: lambda text: "translated: " + text
-    )
-    assert all(
-        label.startswith("translated: ") for label in _recording_labels().values()
-    )
+    def get_translator(context=False):
+        if context:
+            return lambda context, text: f"translated: {text} ({context})"
+        return lambda text: "translated: " + text
+
+    monkeypatch.setattr("psynet.utils.get_translator", get_translator)
+    monkeypatch.setattr("psynet.modular_page.get_translator", get_translator)
+    labels = _recording_labels()
+    assert all(label.startswith("translated: ") for label in labels.values())
+    # Otherwise audio pages say "recording video" in some languages.
+    assert labels["recording"] != labels["recording_audio"]
 
 
 @pytest.mark.parametrize("required", [False, True])

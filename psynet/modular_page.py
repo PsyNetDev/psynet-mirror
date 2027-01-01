@@ -4406,6 +4406,7 @@ class AudioRecordControl(RecordControl):
 def _recording_labels():
     """Translate answer capture and upload UI in the participant's language."""
     _ = get_translator()
+    _p = get_translator(context=True)
     return {
         "answer": _(
             "Share your screen to record this answer. Continuing without recording may make this trial unsuccessful."
@@ -4414,6 +4415,8 @@ def _recording_labels():
         "screen": _("Share screen"),
         "skip": _("Continue without recording"),
         "recording": _("Recording"),
+        # Some languages have different words for recording sound and video.
+        "recording_audio": _p("sound recording in progress, no video", "Recording"),
         "uploading": _("Uploading your recording, please keep this page open."),
         "capture_failed": _(
             "Your recording could not be captured. Please make sure your browser can access your camera or screen, then reload the page."
