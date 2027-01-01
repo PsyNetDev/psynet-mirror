@@ -1882,14 +1882,34 @@ async function advanceUntilFinish(page, options = {}) {
   throw new Error("Experiment did not finish within expected steps.");
 }
 
+/**
+ * Note the recording badge's text whenever it appears, on this page and later
+ * ones. A short recording's badge can be gone before a slow test looks for it.
+ */
+async function watchRecordingBadge(page) {
+  const watch = () => new MutationObserver(() => {
+    const badge = document.getElementById("background-recording-status");
+    if (badge) window.recordingBadgeSeen = badge.textContent;
+  }).observe(document, {childList:true, subtree:true});
+  await page.addInitScript(watch);
+  await page.evaluate(watch);
+}
+
+async function expectRecordingBadgeSeen(page) {
+  await expect.poll(
+    () => page.evaluate(() => window.recordingBadgeSeen), {timeout:45000}
+  ).toBe("Recording");
+}
+
 async function prepareRecordingFixture(page, {screen = false} = {}) {
+  await watchRecordingBadge(page);
   await completeInitialGateway(page);
   await expect(page.locator("#main-body")).toContainText("Record a short clip.");
   if (screen) await acceptAnswerScreenPermission(page);
   const badge = page.locator("#background-recording-status");
   // Playwright's WebKit on Linux can't record.
   if (await page.evaluate(() => "MediaRecorder" in window)) {
-    await expect(badge).toHaveText("Recording", {timeout:45000});
+    await expectRecordingBadgeSeen(page);
   }
   await waitForVideoRecordingReady(page, {timeoutMs:45000, requireScreen:screen});
   await waitForNextEnabled(page, 30000);
@@ -1932,6 +1952,8 @@ async function expectBlobPlays(page, name) {
 
 module.exports = {
   expectBlobPlays,
+  watchRecordingBadge,
+  expectRecordingBadgeSeen,
   prepareRecordingFixture,
   submitRecordingFixture,
   advanceUntilFinish,

@@ -2,6 +2,7 @@ const path = require("path");
 const { test, expect } = require("./fixtures");
 const {
   withExperiment, completeInitialGateway, acceptAnswerScreenPermission, waitForNextEnabled,
+  watchRecordingBadge, expectRecordingBadgeSeen,
 } = require("./psynetHarness");
 
 test.beforeEach(() => { process.env.PSYNET_TEST_RECORDING_BADGE = "1"; });
@@ -34,9 +35,10 @@ test("recording badge follows screen-only and audio answers @inplace-only @media
   });
   await withExperiment(page, context, path.resolve("tests/playwright/experiments/asynchronous_recording"), async p => {
     const badge = p.locator("#background-recording-status");
+    await watchRecordingBadge(p);
     await completeInitialGateway(p);
     await acceptAnswerScreenPermission(p);
-    await expect(badge).toHaveText("Recording", {timeout:20000});
+    await expectRecordingBadgeSeen(p);
     await expect(badge).toHaveCount(0, {timeout:10000});
     await waitForNextEnabled(p, 30000);
     await p.locator("#next-button").click();
