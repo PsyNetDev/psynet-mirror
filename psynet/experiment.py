@@ -2278,11 +2278,25 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         """Create a recovery snapshot for the current managed local live run.
 
         Then removes old snapshots, as set by ``snapshots_to_keep``.
+
+        Skips a database that doesn't hold this launch's data. That happens after
+        a failed launch, when it is empty or partly restored, and in a server that
+        was left running while another database took over its study.
         """
         info = cls._managed_local_live_deployment_info()
         if info is None:
             return None
-        from .local_deployment import create_snapshot, remove_old_snapshots
+        from .local_deployment import (
+            create_snapshot,
+            read_database_owner,
+            remove_old_snapshots,
+        )
+
+        owner = read_database_owner()
+        if owner is None or (
+            owner.readable and owner.deployment_id != info["deployment_id"]
+        ):
+            return None
 
         snapshot = create_snapshot(
             info["local_experiment_path"],
@@ -2365,26 +2379,16 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         still empty, then skips later ticks when the response watermark has
         not grown and the full-database content token still matches. If either
         check cannot be read, snapshot rather than skip a backup.
-
-        Skips a database that this launch has not filled yet. The timer also
-        runs after a failed launch, when the database is empty or partly
-        restored, and that snapshot would be the one to resume by default.
         """
         info = cls._managed_local_live_deployment_info()
         if info is None:
             return None
         from .local_deployment import (
             list_snapshots,
-            read_database_owner,
             read_response_watermark,
             snapshot_content_matches,
         )
 
-        owner = read_database_owner()
-        if owner is None or (
-            owner.readable and owner.deployment_id != info["deployment_id"]
-        ):
-            return None
         current = read_response_watermark()
         snapshots = list_snapshots(info["local_experiment_path"], info["local_id"])
         latest = snapshots[-1] if snapshots else None
@@ -2455,31 +2459,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 )
             finally:
                 db.session.remove()
-
-    @staticmethod
-    def _run_deferred_participant_finish_snapshot():
-        from flask import g, has_request_context
-
-        if not has_request_context() or not getattr(
-            g, "psynet_finish_snapshot_needed", False
-        ):
-            return None
-        g.psynet_finish_snapshot_needed = False
-        participant_id = getattr(g, "psynet_finish_snapshot_participant_id", None)
-        try:
-            db.session.commit()
-        except Exception:
-            logger.exception(
-                "Failed to commit before participant-finish local deployment snapshot."
-            )
-            return None
-        exp = get_experiment()
-        participant = None
-        if participant_id is not None:
-            from .participant import Participant
-
-            participant = Participant.query.get(participant_id)
-        return exp._create_participant_finish_snapshot(participant, commit_flag=True)
 
     @classmethod
     def backup_database(cls):

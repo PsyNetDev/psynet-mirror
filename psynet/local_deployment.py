@@ -361,9 +361,10 @@ def resolve_owner(
     database may have set the run aside. That happens to a second database, and
     to one that ``psynet load`` has filled.
     """
-    if owner is None or not owner.managed:
+    # A copy made before local deployments had IDs may have been rescued since.
+    if owner is None or not (owner.managed or owner.is_copy):
         return owner
-    for path in (Path(experiment_path).resolve(), owner.experiment_path):
+    for path in filter(None, (Path(experiment_path).resolve(), owner.experiment_path)):
         local_id = _recorded_launches(path).get(owner.deployment_id)
         if local_id is not None:
             return replace(owner, experiment_path=path, local_id=local_id)

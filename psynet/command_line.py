@@ -2965,6 +2965,16 @@ def deploy__local(
                     "yet. To resume one of this study's own snapshots, use --snapshot."
                 )
 
+            if (
+                is_set_aside(local_id)
+                and not snapshots_directory(experiment_path, local_id).is_dir()
+            ):
+                raise click.ClickException(
+                    f"'{local_id}' is the ID of an old run that was set aside by a "
+                    "reset, but its snapshots are not in data/snapshots. Put them back "
+                    "to resume it, or use another ID to start a new run."
+                )
+
             selected_snapshot = None
             if archive is None:
                 try:
@@ -3144,7 +3154,7 @@ def _save_stopped_local_deployment(
     save_path = experiment_path
     save_id = local_id
     belongs = database_belongs_to(owner, experiment_path, local_id)
-    if owner.is_copy or (belongs and newer_data_is_saved(owner)):
+    if owner.is_copy or (owner.managed and newer_data_is_saved(owner)):
         # Stopped before this launch replaced a database with nothing to save.
         record_deployment_event(
             experiment_path, "deploy.stopped", local_id, saved=False, **extras

@@ -478,6 +478,7 @@ def test_a_running_experiment_removes_old_snapshots(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "psynet.experiment.get_config", lambda: {"snapshots_to_keep": 1}
     )
+    _use_owner(monkeypatch, _managed_owner(tmp_path, "a"))
     for _ in range(2):
         snapshot = Experiment.create_local_deployment_snapshot("periodic")
     assert snapshot.sequence == 2
@@ -2145,14 +2146,20 @@ def test_maybe_snapshot_defers_until_after_request_commit(monkeypatch):
         SimpleNamespace(query=FakeQuery()),
     )
 
+    threads = []
+    monkeypatch.setattr(
+        "psynet.experiment.threading.Thread",
+        lambda **kwargs: threads.append(kwargs) or Mock(),
+    )
     app = Flask(__name__)
     with app.test_request_context("/timeline"):
         assert dummy.maybe_snapshot_after_participant_finish(participant) is None
+        Experiment._after_request_with_finish_snapshot(app.response_class())
         assert snapshot_calls == []
         assert dummy.var.local_snapshot_needed_on_shutdown is True
-        result = Experiment._run_deferred_participant_finish_snapshot()
+    (thread,) = threads
+    thread["target"](*thread["args"])
 
-    assert result is snapshot
     assert snapshot_calls == ["participant_finished"]
     assert dummy.var.local_snapshot_needed_on_shutdown is False
     assert session.commit.call_count >= 1
@@ -2260,6 +2267,7 @@ def test_create_local_deployment_snapshot_writes_for_live_runs(monkeypatch):
     )
     create_snapshot = Mock(return_value=snapshot)
     monkeypatch.setattr("psynet.local_deployment.create_snapshot", create_snapshot)
+    _use_owner(monkeypatch, _managed_owner(Path("/tmp/exp")))
 
     assert (
         Experiment.create_local_deployment_snapshot("participant_finished") is snapshot
@@ -2819,6 +2827,13 @@ def test_an_old_run_cannot_be_reset(deploy_local, tmp_path):
     assert len(list_snapshots(tmp_path, old_id)) == 1
 
 
+def test_an_old_run_without_its_snapshots_does_not_start_empty(deploy_local, tmp_path):
+    _study(tmp_path)
+    result, calls = deploy_local("--id", "gibbs-old-2026-12-31-1432")
+    assert result.exit_code == 1 and "Put them back" in result.output
+    assert "run" not in calls
+
+
 @pytest.mark.parametrize(
     "args,answer,message",
     [
@@ -2841,6 +2856,8 @@ def test_deploy_local_reset_changes_nothing_when_refused(
 
 
 def test_exports_of_a_set_aside_run_stay_out_of_latest(export_local, tmp_path):
+    from psynet.local_deployment import DatabaseOwner
+
     old_id = "gibbs-old-2026-12-31-1432"
     record_launch(tmp_path, old_id, f"x__mode=live__launch={old_id}")
     result, calls = export_local(None, "--id", old_id)
@@ -2850,6 +2867,10 @@ def test_exports_of_a_set_aside_run_stay_out_of_latest(export_local, tmp_path):
     assert command[command.index("--path") + 1] == expected
     # The same applies without --id, when that run is in the database.
     result, calls = export_local(_owner(tmp_path.resolve(), old_id))
+    assert calls.database.call_args.kwargs["path"] == expected
+    # And when it was loaded from an export made before the study had an ID.
+    launch = f"x__mode=live__launch={old_id}"
+    result, calls = export_local(DatabaseOwner(None, None, launch, "x", is_copy=True))
     assert calls.database.call_args.kwargs["path"] == expected
 
 

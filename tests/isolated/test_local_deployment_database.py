@@ -487,8 +487,9 @@ def test_commands_keep_a_study_in_the_local_database(db_session, tmp_path, monke
     indirect=True,
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+@pytest.mark.parametrize("requested_id", ["gibbs", "another-study"])
 def test_data_that_was_continued_elsewhere_is_not_saved_again(
-    db_session, tmp_path, monkeypatch
+    db_session, tmp_path, monkeypatch, requested_id
 ):
     monkeypatch.setattr(sys, "path", list(sys.path))
 
@@ -524,7 +525,7 @@ def test_data_that_was_continued_elsewhere_is_not_saved_again(
 
     monkeypatch.setattr(command_line, "kill_psynet_worker_processes", lambda: True)
     protect_existing_database(tmp_path)
-    command_line._save_stopped_local_deployment(tmp_path, "gibbs", None, {})
+    command_line._save_stopped_local_deployment(tmp_path, requested_id, None, {})
     assert len(list_snapshots(tmp_path, "gibbs")) == 2
 
 

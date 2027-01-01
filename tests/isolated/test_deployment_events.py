@@ -659,18 +659,10 @@ def test_history_no_interactive_flag(tmp_path):
     assert "export.succeeded" in result.output
 
 
-@pytest.fixture
-def launched_database(monkeypatch):
-    """Make the database belong to the launch that the periodic tests describe."""
-    from psynet.local_deployment import DatabaseOwner
-
-    owner = DatabaseOwner("gibbs", Path("/tmp/exp"), "launch-1", "Gibbs demo")
-    monkeypatch.setattr("psynet.local_deployment.read_database_owner", lambda: owner)
-
-
 @pytest.mark.parametrize("restored", [True, False])
-def test_periodic_local_snapshot_skips_a_database_before_launch(monkeypatch, restored):
-    """After a failed launch, the database is empty or still being restored."""
+@pytest.mark.parametrize("reason", ["periodic", "participant_finished"])
+def test_a_database_of_another_launch_is_not_saved(monkeypatch, restored, reason):
+    """After a failed launch, or if another database took over the study."""
     from psynet.experiment import Experiment
     from psynet.local_deployment import DatabaseOwner
 
@@ -693,17 +685,16 @@ def test_periodic_local_snapshot_skips_a_database_before_launch(monkeypatch, res
     monkeypatch.setattr("psynet.local_deployment.read_response_watermark", lambda: 9)
     monkeypatch.setattr("psynet.local_deployment.list_snapshots", lambda *_args: [])
     create = Mock()
-    monkeypatch.setattr(
-        "psynet.experiment.Experiment.create_local_deployment_snapshot", create
-    )
+    monkeypatch.setattr("psynet.local_deployment.create_snapshot", create)
 
-    assert Experiment.maybe_create_periodic_local_snapshot() is None
+    if reason == "periodic":
+        assert Experiment.maybe_create_periodic_local_snapshot() is None
+    else:
+        assert Experiment.create_local_deployment_snapshot(reason) is None
     create.assert_not_called()
 
 
-def test_periodic_local_snapshot_skips_when_no_new_responses(
-    monkeypatch, launched_database
-):
+def test_periodic_local_snapshot_skips_when_no_new_responses(monkeypatch):
     from psynet.experiment import Experiment
     from psynet.local_deployment import Snapshot
 
@@ -745,9 +736,7 @@ def test_periodic_local_snapshot_skips_when_no_new_responses(
     create.assert_not_called()
 
 
-def test_periodic_local_snapshot_writes_when_response_table_empty(
-    monkeypatch, launched_database
-):
+def test_periodic_local_snapshot_writes_when_response_table_empty(monkeypatch):
     from psynet.experiment import Experiment
 
     snapshot = Mock()
@@ -773,9 +762,7 @@ def test_periodic_local_snapshot_writes_when_response_table_empty(
     Experiment.create_local_deployment_snapshot.assert_called_once_with("periodic")
 
 
-def test_periodic_local_snapshot_skips_empty_response_already_archived(
-    monkeypatch, launched_database
-):
+def test_periodic_local_snapshot_skips_empty_response_already_archived(monkeypatch):
     from psynet.experiment import Experiment
     from psynet.local_deployment import Snapshot
 
@@ -817,9 +804,7 @@ def test_periodic_local_snapshot_skips_empty_response_already_archived(
     create.assert_not_called()
 
 
-def test_periodic_local_snapshot_writes_when_responses_grew(
-    monkeypatch, launched_database
-):
+def test_periodic_local_snapshot_writes_when_responses_grew(monkeypatch):
     from psynet.experiment import Experiment
     from psynet.local_deployment import Snapshot
 
@@ -858,9 +843,7 @@ def test_periodic_local_snapshot_writes_when_responses_grew(
     Experiment.create_local_deployment_snapshot.assert_called_once_with("periodic")
 
 
-def test_periodic_local_snapshot_writes_when_watermark_unreadable(
-    monkeypatch, launched_database
-):
+def test_periodic_local_snapshot_writes_when_watermark_unreadable(monkeypatch):
     from psynet.experiment import Experiment
     from psynet.local_deployment import Snapshot
 
@@ -899,9 +882,7 @@ def test_periodic_local_snapshot_writes_when_watermark_unreadable(
     Experiment.create_local_deployment_snapshot.assert_called_once_with("periodic")
 
 
-def test_periodic_local_snapshot_writes_when_content_token_changes(
-    monkeypatch, launched_database
-):
+def test_periodic_local_snapshot_writes_when_content_token_changes(monkeypatch):
     from psynet.experiment import Experiment
     from psynet.local_deployment import Snapshot
 

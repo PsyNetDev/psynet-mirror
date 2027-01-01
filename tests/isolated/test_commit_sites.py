@@ -46,9 +46,6 @@ COMMIT_SITES = {
     "experiment.py::Experiment._after_request_with_finish_snapshot": (
         "commits the request before the finish snapshot is copied"
     ),
-    "experiment.py::Experiment._run_deferred_participant_finish_snapshot": (
-        "commits the request before a deferred finish snapshot is copied"
-    ),
     "experiment.py::Experiment.after_request": _OWNS_REQUEST,
     "experiment.py::Experiment._nodes_on_deploy": _OWNS_DEPLOY,
     "experiment.py::Experiment.setup_experiment_config": _OWNS_DEPLOY,
