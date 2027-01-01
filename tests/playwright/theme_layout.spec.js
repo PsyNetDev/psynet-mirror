@@ -642,6 +642,38 @@ test(
 );
 
 test(
+  "waiting message covers the recording badge where they meet",
+  { tag: "@both" },
+  async ({ page }) => {
+    await renderHoldPage(page, {
+      viewport: { width: 568, height: 320 },
+      extraCss: ":root { font-size: 200%; }"
+    });
+    await showRecordingBadge(page, "Recording");
+    const result = await page.evaluate(() => {
+      const footer = document.createElement("div");
+      footer.style.height = "150px";
+      document.getElementById("timeline-root").append(footer);
+      psynet.showTimelineHoldIndicator("Uploading your recording, please keep this page open.");
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      const badge = document.getElementById("background-recording-status");
+      const message = document.getElementById("psynet-timeline-hold-indicator");
+      const [b, m] = [badge, message].map((element) => element.getBoundingClientRect());
+      const x = (Math.max(b.left, m.left) + Math.min(b.right, m.right)) / 2;
+      const y = (Math.max(b.top, m.top) + Math.min(b.bottom, m.bottom)) / 2;
+      return {
+        overlap: b.bottom - m.top,
+        onTop: message.contains(document.elementFromPoint(x, y)),
+        opaque: !/rgba|transparent/.test(getComputedStyle(message).backgroundColor)
+      };
+    });
+    expect(result.overlap).toBeGreaterThan(5);
+    expect(result.onTop).toBe(true);
+    expect(result.opaque).toBe(true);
+  }
+);
+
+test(
   "while waiting, the recording badge shows only if something is recorded",
   { tag: "@both" },
   async ({ page }) => {

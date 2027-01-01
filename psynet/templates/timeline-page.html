@@ -117,6 +117,11 @@
             background: #8a94a0;
         }
 
+        /* The waiting message matters more than the badge, so covers it. */
+        body:has(#background-recording-status) #timeline-hold-region {
+            z-index: 1046;
+        }
+
         /* While someone waits, only recording itself matters. */
         body:has(#psynet-timeline-hold-indicator) #background-recording-status.stopped {
             visibility: hidden;
