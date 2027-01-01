@@ -1189,6 +1189,7 @@ def archive_table_mismatches(path):
         completely, and the PsyNet version that the experiment was started with,
         if it is recorded.
     """
+    from .export.names import stored_column_names, stored_table_name
     from .export.paths import (
         is_zip_path,
         resolve_database_dir,
@@ -1204,12 +1205,15 @@ def archive_table_mismatches(path):
         text = io.TextIOWrapper(file, encoding="utf8", newline="")
         found = set(next(csv.reader(text), []))
         has_rows = bool(text.readline())
-        if name not in tables:
+        table = stored_table_name(name, tables)
+        if table is None:
             if has_rows:
                 mismatches.append(f"there is no longer a table called {name}")
             return
-        columns = tables[name].columns
-        unknown = sorted(found - set(columns.keys()))
+        columns = tables[table].columns
+        stored = stored_column_names(table, found, [c.name for c in columns])
+        unknown = sorted(column for column in found if stored[column] is None)
+        found = set(stored.values())
         required = sorted(
             column.name
             for column in columns
