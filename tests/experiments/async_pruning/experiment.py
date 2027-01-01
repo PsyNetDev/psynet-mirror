@@ -20,7 +20,7 @@ from psynet.experiment import scheduled_task
 from psynet.modular_page import Prompt, SliderControl
 from psynet.page import InfoPage, ModularPage
 from psynet.timeline import Timeline
-from psynet.trial.gibbs import GibbsNetwork, GibbsNode, GibbsTrial, GibbsTrialMaker
+from psynet.trial.gibbs import GibbsChain, GibbsNode, GibbsTrial, GibbsTrialMaker
 from psynet.utils import get_logger
 
 logger = get_logger()
@@ -82,21 +82,19 @@ class ColorSliderPage(ModularPage):
         }
 
 
-class CustomNetwork(GibbsNetwork):
+class CustomChain(GibbsChain):
     def make_definition(self):
-        return {"target": self.balance_across_networks(TARGETS)}
+        return {"target": self.balance_across_chains(TARGETS)}
 
-    # Minimal example of an async_post_grow_network function
-    run_async_post_grow_network = True
-    async_post_grow_network_cpu_heavy = False
+    # Minimal example of an async_post_grow function
+    run_async_post_grow = True
+    async_post_grow_cpu_heavy = False
 
-    def async_post_grow_network(self):
-        logger.info(
-            "Running custom async_post_grow_network function (network id = %i)", self.id
-        )
+    def async_post_grow(self):
+        logger.info("Running custom async_post_grow function (chain id = %i)", self.id)
         if len(self.alive_nodes) > 1:
             if self.head.id % 3 == 0:
-                assert False, "Intentional failure in async_post_grow_network"
+                assert False, "Intentional failure in async_post_grow"
             elif self.head.id % 4 == 0:
                 import time
 
@@ -111,7 +109,7 @@ class CustomTrial(GibbsTrial):
     time_estimate = 5
 
     def show_trial(self, experiment, participant):
-        target = self.network.definition["target"]
+        target = self.chain.definition["target"]
         prompt = Markup(
             "Adjust the slider to match the following word as well as possible: "
             "<strong>{target}</strong>"
@@ -186,7 +184,7 @@ class CustomTrialMaker(GibbsTrialMaker):
 
 trial_maker = CustomTrialMaker(
     id_="async_pruning",
-    network_class=CustomNetwork,
+    chain_class=CustomChain,
     trial_class=CustomTrial,
     node_class=CustomNode,
     chain_type="across",  # can be "within" or "across"

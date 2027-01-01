@@ -28,6 +28,7 @@ from psynet.utils import get_logger, make_parents, sha256_file
 
 from .identifier_schema import validate_identifier_schema
 from .identifiers import identifier_override, sidecar_specs
+from .names import exported_column_names, exported_table_name
 from .paths import DATABASE_DIRNAME, EXPORT_FORMAT_VERSION
 
 logger = get_logger()
@@ -87,6 +88,7 @@ def _select_column(
     table: str,
     column: dict,
     *,
+    alias: str,
     not_null: set,
     has_id: bool,
     kind: str,
@@ -100,11 +102,13 @@ def _select_column(
             table, name, not_null=not_null, has_id=has_id, kind=kind
         )
     if expression is None:
-        if not isinstance(column["type"], Boolean):
-            return sql.Identifier(name)
-        expression = _boolean_expression(name)
+        expression = (
+            _boolean_expression(name)
+            if isinstance(column["type"], Boolean)
+            else sql.Identifier(name)
+        )
     return sql.SQL("{expression} AS {alias}").format(
-        expression=expression, alias=sql.Identifier(name)
+        expression=expression, alias=sql.Identifier(alias)
     )
 
 
@@ -115,7 +119,9 @@ def copy_database_to_csv_dir(
     pseudonymize: bool = False,
     _connection=None,
 ) -> list[str]:
-    """Copy each physical table to ``csv_dir/<table>.csv`` via PostgreSQL COPY.
+    """Copy each physical table to a CSV in ``csv_dir`` via PostgreSQL COPY.
+
+    The files and their columns have the names in :mod:`psynet.export.names`.
 
     Parameters
     ----------
@@ -127,25 +133,29 @@ def copy_database_to_csv_dir(
     Returns
     -------
     list[str]
-        Table names that were copied from the database, including empty tables.
+        Names of the exported tables, as in their files, including empty tables.
     """
     os.makedirs(csv_dir, exist_ok=True)
     inspector = sa_inspect(db.engine)
     tables = (
         list(table_names) if table_names is not None else _export_table_order(inspector)
     )
+    existing = inspector.get_table_names()
+    file_names = {table: exported_table_name(table, existing) for table in tables}
     schema = validate_identifier_schema(inspector, tables) if pseudonymize else None
     conn = _connection or psycopg2.connect(dsn=_db_dsn())
     try:
         cur = conn.cursor()
         for table in tables:
             columns = inspector.get_columns(table)
+            aliases = exported_column_names(table, [col["name"] for col in columns])
             not_null = {col["name"] for col in columns if not col["nullable"]}
             has_id = any(col["name"] == "id" for col in columns)
             fields = sql.SQL(", ").join(
                 _select_column(
                     table,
                     column,
+                    alias=aliases[column["name"]],
                     not_null=not_null,
                     has_id=has_id,
                     kind=(
@@ -160,13 +170,13 @@ def copy_database_to_csv_dir(
             query = sql.SQL(
                 "COPY (SELECT {fields} FROM {table}) TO STDOUT WITH CSV HEADER"
             ).format(fields=fields, table=sql.Identifier(table))
-            path = os.path.join(csv_dir, f"{table}.csv")
+            path = os.path.join(csv_dir, f"{file_names[table]}.csv")
             with open(path, "w", newline="") as handle, blocking_psycopg():
                 cur.copy_expert(query, handle)
     finally:
         if _connection is None:
             conn.close()
-    return tables
+    return [file_names[table] for table in tables]
 
 
 def write_identifier_sidecars(

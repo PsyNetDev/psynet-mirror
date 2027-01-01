@@ -969,6 +969,7 @@ def ingest_to_model(
     The implementation is similar to ``dallinger.data.ingest_to_model``,
     but incorporates a few extra parameters (``clear_columns``, ``replace_columns``)
     and does not fail for tables without an ``id`` column.
+    It accepts the old names in :mod:`psynet.export.names`.
 
     Parameters
     ----------
@@ -1009,7 +1010,7 @@ def ingest_to_model(
     else:
         inspector = sqlalchemy.inspect(db.engine)
         reader = csv.reader(file)
-        columns = tuple('"{}"'.format(n) for n in next(reader))
+        columns = _stored_columns(model, next(reader))
 
         if drop_foreign_keys:
             _drop_foreign_key_constraints()
@@ -1017,6 +1018,9 @@ def ingest_to_model(
             postgres_copy_from(
                 file, model, engine, columns=columns, format="csv", HEADER=False
             )
+
+        if issubclass(model, Network):
+            _update_chain_types(model, engine)
 
         columns = inspector.get_columns(model.__table__)
         column_names = [x["name"] for x in columns]
@@ -1027,6 +1031,35 @@ def ingest_to_model(
             )
             if id_column and isinstance(id_column["type"], sqlalchemy.Integer):
                 fix_autoincrement(engine, model.__table__.name)
+
+
+def _stored_columns(model, columns):
+    """Return the quoted names that a table CSV's ``columns`` have in the database."""
+    from .export.names import stored_column_names
+
+    table = model.__table__
+    stored = stored_column_names(table.name, columns, [c.name for c in table.columns])
+    unknown = sorted(column for column in columns if stored[column] is None)
+    if unknown:
+        raise ValueError(
+            f"The {table.name} table has no column called {', '.join(unknown)}, "
+            "which this archive has. The archive probably comes from another "
+            "version of PsyNet or of the experiment; load it with that version."
+        )
+    return tuple('"{}"'.format(stored[column]) for column in columns)
+
+
+def _update_chain_types(model, engine):
+    """Give chains loaded from an older export the new names of their classes."""
+    from .export.names import CHAIN_TYPES
+
+    table = model.__table__
+    with engine.begin() as connection:
+        connection.execute(
+            table.update()
+            .where(table.c.type.in_(CHAIN_TYPES))
+            .values(type=sqlalchemy.case(CHAIN_TYPES, value=table.c.type))
+        )
 
 
 def patch_csv(infile, outfile, clear_columns, replace_columns):
@@ -1040,6 +1073,22 @@ def patch_csv(infile, outfile, clear_columns, replace_columns):
         df[col] = value
 
     df.to_csv(outfile, index=False)
+
+
+def _by_stored_table(csvs, tables):
+    """Key an archive's table CSVs by the database's names for their tables."""
+    from .export.names import stored_table_name
+
+    result = {}
+    for name in csvs:
+        table = stored_table_name(name, tables) or name
+        if table in result:
+            raise ValueError(
+                f"The archive has more than one CSV for the {table} table, "
+                f"one of them called {name}.csv."
+            )
+        result[table] = csvs[name]
+    return result
 
 
 def ingest_zip(path, engine=None):
@@ -1060,7 +1109,7 @@ def ingest_zip(path, engine=None):
         is_zip_path,
         resolve_database_dir,
         table_csv_members_by_table,
-        table_csv_path,
+        table_csv_paths,
     )
 
     if engine is None:
@@ -1097,7 +1146,9 @@ def ingest_zip(path, engine=None):
 
     if is_zip_path(path):
         with ZipFile(path, "r") as archive:
-            members = table_csv_members_by_table(archive)
+            members = _by_stored_table(
+                table_csv_members_by_table(archive), all_table_names
+            )
             _drop_foreign_key_constraints()
             for tablename in import_order:
                 member = members.get(tablename)
@@ -1110,10 +1161,11 @@ def ingest_zip(path, engine=None):
         return
 
     database_dir = resolve_database_dir(path)
+    csv_paths = _by_stored_table(table_csv_paths(database_dir), all_table_names)
     _drop_foreign_key_constraints()
     for tablename in import_order:
-        csv_path = table_csv_path(database_dir, tablename)
-        if not os.path.exists(csv_path):
+        csv_path = csv_paths.get(tablename)
+        if csv_path is None:
             continue
         model = sql_base_classes()[tablename]
         with open(csv_path, encoding="utf8", newline="") as file:
@@ -1307,7 +1359,7 @@ def export_assets(
             "participant_id": asset.participant_id,
             "trial_id": asset.trial_id,
             "node_id": asset.node_id,
-            "network_id": asset.network_id,
+            "chain_id": asset.chain_id,
             "description": asset.description,
             "storage": _asset_storage_kind(asset),
         }
@@ -1365,7 +1417,7 @@ def export_assets(
         "participant_id",
         "trial_id",
         "node_id",
-        "network_id",
+        "chain_id",
         "description",
         "storage",
         "recording_role",

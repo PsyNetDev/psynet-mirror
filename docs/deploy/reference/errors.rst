@@ -28,7 +28,7 @@ Each error entry includes:
 - The error message
 - Full stack trace
 - Timestamp of the error
-- Associated participant, trial, network, or response ID (when applicable)
+- Associated participant, trial, chain, or response ID (when applicable)
 
 This persistent error log is especially helpful for debugging issues after the experiment has concluded.
 

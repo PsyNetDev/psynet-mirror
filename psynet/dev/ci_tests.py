@@ -82,6 +82,13 @@ _COMMON_PYTEST_ARGS = [
 _DEMO_PYTEST_ARGS = [
     "-W",
     "ignore:custom_network_filter is deprecated:DeprecationWarning",
+    # psynet-step also uses these names from before PsyNet 15.
+    "-W",
+    "ignore:ImitationChainNetwork has been renamed:FutureWarning",
+    "-W",
+    "ignore:network_class has been renamed:FutureWarning",
+    "-W",
+    "ignore:StepTag.create_networks_across has been renamed:FutureWarning",
 ]
 
 

@@ -412,7 +412,7 @@ with an error asking for ``--yes`` if there is none. The update keeps:
   same.
 
 An update rebuilds only the image. It doesn't deposit new assets, set up
-networks, or run pre-deploy routines again, so a new stimulus set needs a fresh
+chains, or run pre-deploy routines again, so a new stimulus set needs a fresh
 deploy. Participants' progress is a position in the timeline: don't change the
 page sequence, module IDs or trial makers while anyone is still taking part.
 

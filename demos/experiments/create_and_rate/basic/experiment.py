@@ -142,7 +142,7 @@ def get_trial_maker(option):
         propagate_failure=False,
         recruit_mode="n_trials",
         target_n_participants=None,
-        wait_for_networks=False,
+        wait_for_chains=False,
         max_nodes_per_chain=10,
     )
 

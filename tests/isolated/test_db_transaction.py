@@ -191,14 +191,14 @@ def test_forbid_commits_rejects_commits_but_allows_savepoints(db_session):
     DummyTransactionModel.__table__.create(bind=db_session.get_bind(), checkfirst=True)
 
     with transaction(commit=False):
-        with forbid_commits("grow_network"):
+        with forbid_commits("grow_chain"):
             with db.session.begin_nested():
                 db.session.add(DummyTransactionModel(id="savepoint"))
             with pytest.raises(RuntimeError) as error:
                 db.session.commit()
 
     message = str(error.value)
-    assert message.startswith("grow_network called db.session.commit()")
+    assert message.startswith("grow_chain called db.session.commit()")
     assert "db.session.flush()" in message
     assert "classes_and_sqlalchemy.html#saving-changes" in message
 

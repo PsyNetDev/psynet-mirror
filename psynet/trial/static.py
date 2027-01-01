@@ -1,9 +1,9 @@
-"""Static trial assignment built on one-node networks.
+"""Static trial assignment built on one-node chains.
 
 Static trial makers expose nodes as their public assignment candidates while
-reusing chain-network availability and capacity checks internally. Experiment
+reusing chain availability and capacity checks internally. Experiment
 authors customize node eligibility with ``custom_node_filter`` and ranking with
-``select_node``; network adaptation remains an implementation detail.
+``select_node``; chain adaptation remains an implementation detail.
 """
 
 import logging
@@ -11,9 +11,10 @@ from typing import Callable, List, Literal, Optional, Sequence, Union
 
 from flask import has_app_context
 
+from psynet.renames import renamed_classes
 from psynet.trial.chain import (
     Candidate,
-    ChainNetwork,
+    Chain,
     ChainNode,
     ChainTrial,
     ChainTrialMaker,
@@ -365,15 +366,15 @@ class StaticTrialMaker(ChainTrialMaker):
         which in turn depends on :attr:`~psynet.trial.main.TrialMaker.check_timeout_interval_sec`.
         Users are invited to override this.
 
-    network_query : sqlalchemy.orm.Query
-        An SQLAlchemy query for retrieving all networks owned by the current trial maker.
-        Can be used for operations such as the following: ``self.network_query.count()``.
+    chain_query : sqlalchemy.orm.Query
+        An SQLAlchemy query for retrieving all chains owned by the current trial maker.
+        Can be used for operations such as the following: ``self.chain_query.count()``.
 
-    n_networks : int
-        Returns the number of networks owned by the trial maker.
+    n_chains : int
+        Returns the number of chains owned by the trial maker.
 
-    networks : list
-        Returns the networks owned by the trial maker.
+    chains : list
+        Returns the chains owned by the trial maker.
 
     performance_threshold : float
         Threshold for the built-in performance check chosen by ``performance_check_type``,
@@ -506,7 +507,7 @@ class StaticTrialMaker(ChainTrialMaker):
             id_=id_,
             start_nodes=nodes,
             trial_class=trial_class,
-            network_class=StaticNetwork,
+            chain_class=StaticChain,
             node_class=StaticNode,
             recruit_mode=recruit_mode,
             target_n_participants=target_n_participants,
@@ -525,7 +526,7 @@ class StaticTrialMaker(ChainTrialMaker):
             ),
             block_order=block_order,
             chain_order=node_order,
-            allow_revisiting_networks_in_across_chains=allow_repeated_nodes,
+            allow_revisiting_chains=allow_repeated_nodes,
             check_performance_at_end=check_performance_at_end,
             check_performance_every_trial=check_performance_every_trial,
             fail_trials_on_premature_exit=fail_trials_on_premature_exit,
@@ -551,12 +552,12 @@ class StaticTrialMaker(ChainTrialMaker):
         # As without preparation, failed trials are replaced: they don't count
         # towards the limit, and their nodes can be chosen again.
         kept = [t for t in trials if not t.failed]
-        failed_networks = {t.network_id for t in trials if t.failed} - {
+        failed_chains = {t.network_id for t in trials if t.failed} - {
             t.network_id for t in kept
         }
         state = participant.module_state
-        state.participated_networks = [
-            n for n in state.participated_networks if n not in failed_networks
+        state.participated_chains = [
+            n for n in state.participated_chains if n not in failed_chains
         ]
         new_trials, status = self._prepare_trials(
             experiment,
@@ -600,7 +601,7 @@ class StaticTrialMaker(ChainTrialMaker):
             trials.append(trial)
             # Selection skips nodes once their trials are finalized, which
             # trials waiting their turn aren't yet.
-            participated = participant.module_state.participated_networks
+            participated = participant.module_state.participated_chains
             if trial.network_id not in participated:
                 participated.append(trial.network_id)
         if trials:
@@ -833,7 +834,7 @@ class StaticTrialMaker(ChainTrialMaker):
         """Narrow the database query that finds candidate nodes.
 
         Override this to remove nodes in SQL rather than in Python. ``query``
-        selects each node's ``self.network_class`` joined to the node
+        selects each node's ``self.chain_class`` joined to the node
         (``self.node_class``) and already applies PsyNet's built-in checks.
         Add conditions with ``query.filter(...)``, typically on columns of your
         node class (``self.node_class`` is always ``StaticNode``, so use your
@@ -851,7 +852,7 @@ class StaticTrialMaker(ChainTrialMaker):
         reverse), then by balancing when ``node_order="balanced"`` (the
         default), then randomly. The default ``select_node`` takes the first
         node in that order. Expressions may use columns of your node class
-        (e.g. ``ColorNode.difficulty``) and ``self.network_class``. Planned
+        (e.g. ``ColorNode.difficulty``) and ``self.chain_class``. Planned
         node orders (``"listed"`` or a function) cannot be combined with this
         hook. Defining it stops balanced selection from giving simultaneous
         requests different nodes, so they may share the top-ranked node.
@@ -864,10 +865,10 @@ class StaticTrialMaker(ChainTrialMaker):
     def _candidate_priority(self, participant, experiment):
         return self.node_priority(participant, experiment)
 
-    def _candidate_value(self, network):
-        if network.head is None:
-            raise RuntimeError(f"Static network {network.id} has no head node.")
-        return network.head
+    def _candidate_value(self, chain):
+        if chain.head is None:
+            raise RuntimeError(f"Static chain {chain.id} has no head node.")
+        return chain.head
 
     def _hook_is_overridden(self, method_name):
         """Return whether this trial maker or its class overrides ``method_name``."""
@@ -889,15 +890,13 @@ class StaticTrialMaker(ChainTrialMaker):
         ):
             # This helper validates what the deprecated filter returned, and
             # names custom_network_filter in any error it raises.
-            filtered_networks = self._apply_deprecated_network_filter(
+            filtered_chains = self._apply_deprecated_network_filter(
                 chains,
                 participant,
                 replacement_method="custom_node_filter",
             )
             filtered_nodes = [
-                network.head
-                for network in filtered_networks
-                if network.head is not None
+                chain.head for chain in filtered_chains if chain.head is not None
             ]
         else:
             filtered_nodes = self.custom_node_filter(nodes, participant, experiment)
@@ -908,24 +907,24 @@ class StaticTrialMaker(ChainTrialMaker):
         )
 
     def _build_candidates(self, discovered_chains, participant, experiment):
-        """Build internal records exposing nodes without losing their networks."""
+        """Build internal records exposing nodes without losing their chains."""
 
         nodes = self._filter_eligible_candidates(
             discovered_chains,
             participant=participant,
             experiment=experiment,
         )
-        networks_by_head_id = {
+        chains_by_head_id = {
             chain.head_id: chain for chain in discovered_chains if chain.head_id
         }
         try:
             return [
-                Candidate(value=node, network=networks_by_head_id[node.id])
+                Candidate(value=node, chain=chains_by_head_id[node.id])
                 for node in nodes
             ]
         except KeyError as error:
             raise RuntimeError(
-                f"Static candidate node {error.args[0]} has no discovered network."
+                f"Static candidate node {error.args[0]} has no discovered chain."
             ) from error
 
     def custom_node_filter(self, nodes, participant, experiment):
@@ -995,14 +994,14 @@ class StaticTrialMaker(ChainTrialMaker):
     def _selection_to_node(self, selection):
         return selection
 
-    def _candidate_network_id(self, value):
+    def _candidate_chain_id(self, value):
         return value.network_id
 
     def _start_nodes_param_name(self) -> str:
         return "nodes"
 
 
-class StaticNetwork(ChainNetwork):
+class StaticChain(Chain):
     nodes_can_spawn = False
 
 
@@ -1012,3 +1011,8 @@ class StaticNode(ChainNode):
 
     def create_definition_from_seed(self, seed, experiment, participant):
         return None
+
+
+__getattr__ = renamed_classes(
+    __name__, {"ChainNetwork": "Chain", "StaticNetwork": "StaticChain"}
+)

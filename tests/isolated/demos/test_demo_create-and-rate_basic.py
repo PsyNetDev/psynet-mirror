@@ -30,14 +30,14 @@ class TestExp:
         )
 
     @staticmethod
-    def networks_full(bool_value):
+    def chains_full(bool_value):
         exp = get_experiment()
-        for network in exp.networks():
-            network.full = bool_value
+        for chain in exp.networks():
+            chain.full = bool_value
         db.session.commit()
 
     def stop_recruiting(self):
-        self.networks_full(True)
+        self.chains_full(True)
         print("Stop recruiting")
 
     @staticmethod
@@ -110,8 +110,8 @@ class TestCreateAndRateBasic(TestExp):
         nodes, node, trials = self.get_nodes_and_trials(expected_trial_order)
         rate_trials = trials[1:]
         for trial in rate_trials:
-            assert trial.network_id == trials[0].network_id, (
-                "Trials should be in the same network"
+            assert trial.chain_id == trials[0].chain_id, (
+                "Trials should be in the same chain"
             )
             assert len(trial.targets) == 1, "Trials should have 1 target"
         ratings = dict(ChainMap(*[trial.answer for trial in rate_trials]))
@@ -155,8 +155,8 @@ class TestCreateAndSelectBasic(TestExp):
 
         select_trials = trials[2:]
         for trial in select_trials:
-            assert trial.network_id == trials[0].network_id, (
-                "Trials should be in the same network"
+            assert trial.chain_id == trials[0].chain_id, (
+                "Trials should be in the same chain"
             )
             assert len(trial.targets) == 3, "Trials should have 3 targets"
 

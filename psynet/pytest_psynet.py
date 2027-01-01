@@ -47,13 +47,14 @@ from .experiment_scaffold import (
 )
 from .modular_page import ModularPage, PushButtonControl
 from .redis import redis_vars
+from .renames import renamed_classes
 from .test_helpers.mock_s3 import (
     get_mock_s3_client,
     get_mock_s3_resource,
 )
 from .testing.chrome_driver import create_psynet_chrome_driver
 from .testing.locks import experiment_directory_lock
-from .trial.main import TrialNetwork
+from .trial.main import BaseChain
 from .trial.static import StaticNode, StaticTrial, StaticTrialMaker
 from .utils import (
     clear_all_caches,
@@ -829,8 +830,14 @@ def node(launched_experiment):
 
 
 @pytest.fixture(scope="class")
-def network(launched_experiment):
-    return TrialNetwork.query.all()[0]
+def chain(launched_experiment):
+    return BaseChain.query.all()[0]
+
+
+@pytest.fixture(scope="class")
+def network(chain):
+    """The old name of the ``chain`` fixture, which works until PsyNet 16."""
+    return chain
 
 
 @pytest.fixture(scope="class")
@@ -1097,3 +1104,6 @@ def artifact_storage(request, tmp_path, mock_s3_root):
         bucket_name = "psynet-tests"
         root = "artifacts"
         yield S3ArtifactStorage(root, bucket_name)
+
+
+__getattr__ = renamed_classes(__name__, {"TrialNetwork": "BaseChain"})

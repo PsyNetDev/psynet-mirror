@@ -1248,7 +1248,7 @@ def test_participants_who_got_fewer_trials_because_chains_were_busy_limit_capaci
         )
         assert "Largest passing test: 100 bots at once." in search
         assert "Recommended: at most 80 participants at once" in search
-        assert "wait_for_networks=True" in search
+        assert "wait_for_chains=True" in search
         assert (
             "judge the recommended number by the validation test that --n-bots auto"
             in search

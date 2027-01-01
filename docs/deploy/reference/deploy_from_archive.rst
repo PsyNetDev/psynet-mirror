@@ -98,5 +98,5 @@ before redeploying:
   database stores this limit, so the archive restores the exported value. This
   is only possible while the original server is still running.
 - Trial targets, such as ``target_trials_per_node``, are stored with each
-  network in the database. Changing them in your code does not affect restored
-  networks.
+  chain in the database. Changing them in your code does not affect restored
+  chains.

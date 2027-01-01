@@ -2613,7 +2613,7 @@ def _check_ssh_update(server, app, mode, confirm=True):
             confirmed = user_confirms(
                 f"This rebuilds and restarts {app} on {server}, keeping its database. "
                 "Participants may see a short interruption. New assets are not "
-                "deposited, and networks and pre-deploy routines are not run again. "
+                "deposited, and chains and pre-deploy routines are not run again. "
                 "Don't change the timeline while participants are still taking "
                 "part. Continue?",
                 default=mode != "live",

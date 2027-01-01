@@ -9,7 +9,7 @@ from psynet.asset import ExternalAsset
 from psynet.media import static_url_for
 from psynet.page import InfoPage
 from psynet.timeline import Timeline
-from psynet.trial.main import TrialNetwork
+from psynet.trial.main import BaseChain
 
 from .audio_step_tag import AudioStepTag
 
@@ -66,4 +66,4 @@ class Exp(psynet.experiment.Experiment):
     def test_experiment(self):
         super().test_experiment()
 
-        assert TrialNetwork.query.count() == len(list_stimuli())
+        assert BaseChain.query.count() == len(list_stimuli())
