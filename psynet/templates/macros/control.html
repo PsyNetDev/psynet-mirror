@@ -1358,13 +1358,11 @@
                 audioRecordingStream.getAudioTracks().some((track) => track.readyState === "live");
             showRecordingStatus(recorder, recording ? recordingLabel : null, recording);
         };
-        psynet.trial.onEvent("trialConstruct", async () => {
-            try {
-                showRecordingStatus = (await psynet.getRecordingCapture()).showRecordingStatus || showRecordingStatus;
-            } catch (error) {
-                psynet.log.warn(`Recording badge unavailable: ${error.message}`);
-            }
-        });
+        // Not awaited: the microphone mustn't wait for the badge.
+        psynet.getRecordingCapture().then((capture) => {
+            showRecordingStatus = capture.showRecordingStatus || showRecordingStatus;
+            if (recorder) updateRecordingStatus();
+        }).catch((error) => psynet.log.warn(`Recording badge unavailable: ${error.message}`));
 
         psynet.page.control.playRecording = async function() {
             await psynet.audio.recording.play();
