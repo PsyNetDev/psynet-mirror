@@ -232,6 +232,12 @@
                 top: 0.2rem;
             }
 
+            /* Leave room for the badge, which is always on the right. */
+            body:has(#background-recording-status) #timeline-countdown-region {
+                justify-content: left;
+                padding: 0 0.75rem;
+            }
+
             .psynet-status-chip {
                 font-size: 0.8rem;
                 padding: 0.28rem 0.8rem;
