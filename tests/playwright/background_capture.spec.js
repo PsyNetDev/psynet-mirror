@@ -27,7 +27,7 @@ test.describe("Optional background capture lifecycle @both @media", () => {
     await page.getByRole("button",{name:"Enable camera",exact:true}).click();
     await page.evaluate(() => started);
     await expect.poll(() => page.evaluate(() => capture.outcomes.camera)).toBe("duration_limit");
-    await expect(page.locator("#background-recording-status.stopped")).toHaveText("Recording stopped");
+    await expect(page.locator("#background-recording-status.psynet-status-chip.stopped:has(+ #main-body)")).toHaveText("Recording stopped");
     const result = await page.evaluate(async () => {
       const first = await capture.finish();
       const second = await capture.finish();
