@@ -99,7 +99,12 @@ test("one badge shows while any recorder captures, and never afterwards @both @m
     const endings = {
       stopped: clip => clip.stopRecording(),
       "page left": clip => clip.reset(),
-      "recorded again": async clip => { await clip.stopRecording(); clip.startRecording(); await clip.stopRecording(); },
+      "recorded again": async clip => {
+        await clip.stopRecording();
+        clip.startRecording();
+        seen["second take"] = badge();
+        await clip.stopRecording();
+      },
       "recorder failed": clip => clip.recorder.onerror(),
       "camera lost": clip => clip.ended(),
       "too large": () => {},
@@ -128,8 +133,26 @@ test("one badge shows while any recorder captures, and never afterwards @both @m
     return seen;
   });
   expect(seen).toEqual({
-    stopped:["Recording", ""], "page left":["Recording", ""], "recorded again":["Recording", ""],
+    stopped:["Recording", ""], "page left":["Recording", ""], "recorded again":["Recording", ""], "second take":"Recording",
     "recorder failed":["Recording", ""], "camera lost":["Recording", ""], "too large":["Recording", ""],
     "never started":["Recording", ""], "one of two stopped":["Recording", "Recording"], "both stopped":["Recording", ""],
   });
+});
+
+test("a badge that can't be drawn doesn't interrupt the recording @both @media", async ({page}) => {
+  await page.route("https://capture.test/", route => route.fulfill({contentType:"text/html",body:'<main id="main-body">Capture</main>'}));
+  await page.route("https://capture.test/recording-capture.js", route => route.fulfill({
+    contentType:"text/javascript",path:path.resolve("psynet/resources/scripts/recording-capture.js"),
+  }));
+  await page.goto("https://capture.test/");
+  const result = await page.evaluate(async () => {
+    const {RecordingDevices, RecordingClip} = await import("/recording-capture.js");
+    document.getElementById("main-body").before = () => { throw new Error("No badge"); };
+    const stream = await new RecordingDevices().acquire("camera");
+    const clip = new RecordingClip(stream, {labels:{recording:"Recording"}, maxDuration:1.5});
+    clip.startRecording();
+    await clip.done;
+    return {error:clip.error, outcome:clip.outcome, recorded:clip.getBlob().size > 0};
+  });
+  expect(result).toEqual({error:null, outcome:"duration_limit", recorded:true});
 });

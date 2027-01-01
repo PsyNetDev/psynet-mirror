@@ -1886,8 +1886,11 @@ async function prepareRecordingFixture(page, {screen = false} = {}) {
   await completeInitialGateway(page);
   await expect(page.locator("#main-body")).toContainText("Record a short clip.");
   if (screen) await acceptAnswerScreenPermission(page);
+  const badge = page.locator("#background-recording-status");
+  await expect(badge).toHaveText("Recording", {timeout:45000});
   await waitForVideoRecordingReady(page, {timeoutMs:45000, requireScreen:screen});
   await waitForNextEnabled(page, 30000);
+  await expect(badge).toHaveCount(0);
 }
 
 async function submitRecordingFixture(page, options) {

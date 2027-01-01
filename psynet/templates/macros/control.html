@@ -1363,12 +1363,14 @@
 
         let showRecordingStatus = () => {};
         let updateRecordingStatus = function() {
-            let recording = recorder.recording && audioRecordingStream.active;
+            // A lost track ends before its stream stops being active.
+            let recording = recorder.recording &&
+                audioRecordingStream.getAudioTracks().some((track) => track.readyState === "live");
             showRecordingStatus(recorder, recording ? recordingLabel : null, recording);
         };
         psynet.trial.onEvent("trialConstruct", async () => {
             try {
-                ({showRecordingStatus} = await psynet.getRecordingCapture());
+                showRecordingStatus = (await psynet.getRecordingCapture()).showRecordingStatus || showRecordingStatus;
             } catch (error) {
                 psynet.log.warn(`Recording badge unavailable: ${error.message}`);
             }

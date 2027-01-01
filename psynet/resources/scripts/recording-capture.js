@@ -117,26 +117,31 @@ const recorders = new Map();
 /** Show what a recorder is doing in the page's one "Recording" badge.
  *
  * Every recorder in the document shares the badge: it says "Recording" while
- * any of them records, and goes once each has passed a null label.
+ * any of them records, and goes once each has passed a null label. It never
+ * throws, so a fault in the badge can't interrupt a recording.
  */
 export function showRecordingStatus(recorder, label, recording = false) {
-  if (label) recorders.set(recorder, {label, recording});
-  else recorders.delete(recorder);
-  const statuses = [...recorders.values()];
-  const shown = statuses.find(status => status.recording) || statuses[0];
-  let badge = document.getElementById("background-recording-status");
-  if (!shown) { badge?.remove(); return; }
-  if (!badge) {
-    badge = document.createElement("div");
-    badge.id = "background-recording-status";
-    badge.className = "psynet-status-chip";
-    badge.setAttribute("role", "status");
-    // Beside the page's content, so it stays when the next page swaps in.
-    document.getElementById("main-body")?.before(badge);
+  try {
+    if (label) recorders.set(recorder, {label, recording});
+    else recorders.delete(recorder);
+    const statuses = [...recorders.values()];
+    const shown = statuses.find(status => status.recording) || statuses[0];
+    let badge = document.getElementById("background-recording-status");
+    if (!shown) { badge?.remove(); return; }
+    if (!badge) {
+      badge = document.createElement("div");
+      badge.id = "background-recording-status";
+      badge.className = "psynet-status-chip";
+      badge.setAttribute("role", "status");
+      // Beside the page's content, so it stays when the next page swaps in.
+      document.getElementById("main-body")?.before(badge);
+    }
+    badge.classList.toggle("stopped", !shown.recording);
+    if (badge.textContent !== shown.label) badge.textContent = shown.label;
+    badge.dataset.bytes = String([...recorders.keys()].reduce((sum, item) => sum + (item.size || 0), 0));
+  } catch (error) {
+    console.warn("Could not update the recording badge", error);
   }
-  badge.classList.toggle("stopped", !shown.recording);
-  if (badge.textContent !== shown.label) badge.textContent = shown.label;
-  badge.dataset.bytes = String([...recorders.keys()].reduce((sum, item) => sum + (item.size || 0), 0));
 }
 
 export class RecordingClip {
