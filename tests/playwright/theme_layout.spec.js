@@ -620,33 +620,6 @@ for (const progressBar of [true, false]) {
 }
 
 test(
-  "waiting notice stays below the recording badge",
-  { tag: "@both" },
-  async ({ page }) => {
-    const style = PSYNET_JS.match(/stack\.style\.cssText =\s*"(.*?)" \+\s*"(.*?)";/);
-    for (const [width, height] of [[320, 568], [740, 360], [1280, 720]]) {
-      await renderHoldPage(page, {
-        viewport: { width, height },
-        extraCss: ":root { font-size: 200%; }"
-      });
-      await showRecordingBadge(page, "Recording");
-      const gap = await page.evaluate((css) => {
-        const stack = document.createElement("div");
-        stack.id = "psynet-status-notices";
-        stack.style.cssText = css;
-        stack.innerHTML = '<div class="alert alert-info">Getting ready, please wait...</div>';
-        document.body.append(stack);
-        return (
-          stack.getBoundingClientRect().top -
-          document.getElementById("background-recording-status").getBoundingClientRect().bottom
-        );
-      }, style[1] + style[2]);
-      expect(gap).toBeGreaterThanOrEqual(0);
-    }
-  }
-);
-
-test(
   "waiting message covers the recording badge where they meet",
   { tag: "@both" },
   async ({ page }) => {

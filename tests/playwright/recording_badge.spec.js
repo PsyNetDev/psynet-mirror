@@ -16,7 +16,19 @@ test("recording badge follows screen-only and audio answers @inplace-only @media
     const getUserMedia = MediaDevices.prototype.getUserMedia;
     MediaDevices.prototype.getUserMedia = async function (constraints) {
       const stream = await getUserMedia.call(this, constraints);
-      if (!constraints.video) window.microphone = stream;
+      const [track] = constraints.video ? [] : stream.getAudioTracks();
+      // Firefox doesn't pass on events sent to a track by hand, so keep what
+      // the page would run if the microphone were lost.
+      const listen = track?.addEventListener;
+      if (track) track.addEventListener = function (type, listener, ...options) {
+        if (type === "ended") window.loseMicrophone = () => {
+          // Chromium ends a lost track before its stream stops being active.
+          Object.defineProperty(stream, "active", {value:true});
+          Object.defineProperty(track, "readyState", {value:"ended"});
+          listener();
+        };
+        return listen.call(this, type, listener, ...options);
+      };
       return stream;
     };
   });
@@ -37,13 +49,7 @@ test("recording badge follows screen-only and audio answers @inplace-only @media
 
     await p.locator("#btn-record-record").click();
     await expect(badge).toHaveText("Recording");
-    await p.evaluate(() => {
-      // Chromium ends a lost track before its stream stops being active.
-      Object.defineProperty(microphone, "active", {value:true});
-      const [track] = microphone.getAudioTracks();
-      track.stop();
-      track.dispatchEvent(new Event("ended"));
-    });
+    await p.evaluate(() => loseMicrophone());
     await expect(badge).toHaveCount(0);
   });
 });
