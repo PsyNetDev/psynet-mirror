@@ -474,6 +474,61 @@ test(
 );
 
 test(
+  "waiting strip with a progress line leaves the input being typed in in view",
+  { tag: "@both" },
+  async ({ page }) => {
+    await renderHoldPage(page, {
+      viewport: { width: 360, height: 640 },
+      extraCss: ":root { font-size: 200%; }"
+    });
+    await page.evaluate(() => {
+      psynet.showTimelineHoldIndicator(
+        '<span class="psynet-timeline-hold-title">En attente des autres participants…</span>' +
+          '<span class="psynet-timeline-hold-progress">3 sur 4 ne sont pas encore prêts</span>'
+      );
+      // A waiting screen that stays usable, such as a chat.
+      document.getElementById("main-body").inert = false;
+      document.getElementById("answer").scrollIntoView({ block: "nearest" });
+    });
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("Hi");
+    const result = await page.evaluate(() => {
+      const answer = document.getElementById("answer");
+      const strip = document.getElementById("timeline-hold-region");
+      return {
+        typed: answer.value,
+        gap: strip.getBoundingClientRect().top - answer.getBoundingClientRect().bottom
+      };
+    });
+    expect(result.typed).toBe("Hi");
+    expect(result.gap).toBeGreaterThanOrEqual(-1);
+  }
+);
+
+test(
+  "a wait page isn't dimmed while another replaces it",
+  { tag: "@both" },
+  async ({ page }) => {
+    const dimming = fs
+      .readFileSync(path.resolve("psynet/templates/timeline-page.html"), "utf8")
+      .match(/<style>\s*(body\.timeline-transition-pending[\s\S]*?)<\/style>/)[1];
+    await renderHoldPage(page, {
+      viewport: { width: 390, height: 760 },
+      extraCss: `* { transition: none !important; } ${dimming}`
+    });
+    const opacity = await page.evaluate((waitPage) => {
+      const body = document.getElementById("main-body");
+      document.body.classList.add("timeline-transition-pending");
+      const ordinary = getComputedStyle(body).opacity;
+      body.innerHTML = waitPage;
+      return { ordinary, waiting: getComputedStyle(body).opacity };
+    }, WAIT_PAGE_HTML);
+    expect(Number(opacity.ordinary)).toBeLessThan(1);
+    expect(opacity.waiting).toBe("1");
+  }
+);
+
+test(
   "starting a hold leaves the page where it is while an input has focus",
   { tag: "@both" },
   async ({ page }) => {

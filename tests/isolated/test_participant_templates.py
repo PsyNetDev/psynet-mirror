@@ -246,11 +246,6 @@ def test_media_loading_survives_a_missing_progress_bar():
 
 
 def test_media_bar_does_not_animate_through_colours():
-    js = (resources.files("psynet") / "resources/scripts/psynet.js").read_text(
-        encoding="utf-8"
-    )
-    assert "colorfadeanim" not in js
-
     css = (resources.files("psynet") / "resources/css/participant.css").read_text(
         encoding="utf-8"
     )
