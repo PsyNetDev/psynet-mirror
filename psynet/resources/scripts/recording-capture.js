@@ -114,6 +114,23 @@ export class RecordingDevices {
 
 const recorders = new Map();
 
+// Show only the badge's dot while its words would run into the countdown.
+function fitRecordingStatus() {
+  const label = document.querySelector("#background-recording-status span");
+  const countdown = document.querySelector("#timeline-countdown-region > *")?.getBoundingClientRect();
+  if (!label) return;
+  // Growing back takes more room, so that changing digits don't make it flicker.
+  const needed = label.classList.contains("visually-hidden") ? 16 : 4;
+  label.classList.remove("visually-hidden");
+  const room = label.parentElement.getBoundingClientRect().left - countdown?.right;
+  label.classList.toggle("visually-hidden", Boolean(countdown?.width) && room < needed);
+}
+
+// Changes size when the countdown comes, changes or goes, or its text is resized.
+const countdownRegion = document.getElementById("timeline-countdown-region");
+if (countdownRegion) new ResizeObserver(fitRecordingStatus).observe(countdownRegion);
+window.addEventListener("resize", fitRecordingStatus);
+
 /** Show what a recorder is doing in the page's one "Recording" badge.
  *
  * Every recorder in the document shares the badge: it says "Recording" while
@@ -133,11 +150,15 @@ export function showRecordingStatus(recorder, label, recording = false) {
       badge.id = "background-recording-status";
       badge.className = "psynet-status-chip";
       badge.setAttribute("role", "status");
+      badge.append(document.createElement("span"));
       // Beside the page's content, so it stays when the next page swaps in.
       document.getElementById("main-body")?.before(badge);
     }
     badge.classList.toggle("stopped", !shown.recording);
-    if (badge.textContent !== shown.label) badge.textContent = shown.label;
+    if (badge.textContent !== shown.label) {
+      badge.firstChild.textContent = shown.label;
+      fitRecordingStatus();
+    }
     badge.dataset.bytes = String([...recorders.keys()].reduce((sum, item) => sum + (item.size || 0), 0));
   } catch (error) {
     console.warn("Could not update the recording badge", error);

@@ -54,13 +54,14 @@
         /* The countdown is there for the whole page, so it takes no space
            from it: it sits over the top of the window. */
         #timeline-countdown-region {
-            display: flex;
-            justify-content: center;
             left: 0;
+            margin: 0 auto;
             padding: 0 1rem;
             pointer-events: none;
             position: fixed;
             right: 0;
+            /* As wide as its text, so that the recording badge sees it change. */
+            width: fit-content;
             top: {% if config.show_progress_bar %}1.5rem{% else %}0.5rem{% endif %};
             /* Above the recording badge, which is above the progress bar. */
             z-index: 1042;
@@ -113,6 +114,11 @@
             height: 0.6em;
             margin-inline-end: 0.4em;
             width: 0.6em;
+        }
+
+        /* Only the dot, when there's no room for the words. */
+        #background-recording-status:has(.visually-hidden)::before {
+            margin: 0;
         }
 
         #background-recording-status.stopped::before {

@@ -620,6 +620,60 @@ for (const progressBar of [true, false]) {
 }
 
 test(
+  "recording badge shrinks to its dot while the countdown needs the room",
+  { tag: "@both" },
+  async ({ page }) => {
+    await renderHoldPage(page, { viewport: { width: 390, height: 844 } });
+    await page.addScriptTag({
+      type: "module",
+      content:
+        fs.readFileSync(path.resolve("psynet/resources/scripts/recording-capture.js"), "utf8") +
+        ";showRecordingStatus({}, 'Recording', true);"
+    });
+    const badge = page.locator("#background-recording-status");
+    const words = badge.locator("span");
+    // Leaves this much room between the whole badge and a countdown.
+    const leaveRoom = (room) =>
+      page.evaluate((room) => {
+        const region = document.getElementById("timeline-countdown-region");
+        region.innerHTML ||= '<div class="psynet-time-limit psynet-status-chip">24 s left</div>';
+        const badge = document.getElementById("background-recording-status").cloneNode(true);
+        badge.querySelector("span").className = "";
+        document.getElementById("main-body").before(badge);
+        const edge = badge.getBoundingClientRect().left - room;
+        badge.remove();
+        region.firstElementChild.style.width = `${2 * edge - innerWidth}px`;
+      }, room);
+
+    await expect(words).not.toHaveClass("visually-hidden");
+    await leaveRoom(10);
+    await page.waitForTimeout(100);
+    await expect(words).not.toHaveClass("visually-hidden");
+    await leaveRoom(-5);
+    await expect(words).toHaveClass("visually-hidden");
+    // Screen readers still get the words.
+    await expect(badge).toMatchAriaSnapshot("- status: Recording");
+    // A slightly narrower number doesn't bring them back, so they don't flicker.
+    await leaveRoom(10);
+    await page.waitForTimeout(100);
+    await expect(words).toHaveClass("visually-hidden");
+    await leaveRoom(20);
+    await expect(words).not.toHaveClass("visually-hidden");
+
+    await leaveRoom(-5);
+    await expect(words).toHaveClass("visually-hidden");
+    await page.setViewportSize({ width: 700, height: 390 });
+    await expect(words).not.toHaveClass("visually-hidden");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(words).toHaveClass("visually-hidden");
+    await page.evaluate(() =>
+      document.getElementById("timeline-countdown-region").replaceChildren()
+    );
+    await expect(words).not.toHaveClass("visually-hidden");
+  }
+);
+
+test(
   "waiting message covers the recording badge where they meet",
   { tag: "@both" },
   async ({ page }) => {
