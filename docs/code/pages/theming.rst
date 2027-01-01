@@ -25,9 +25,9 @@ few tokens rather than overriding rules.
    * - ``--psynet-page-bg``
      - ``#eef1f6``
      - Page background behind the content surface. Prefer it to styling
-       ``body`` directly. While participants wait, their waiting message sits
-       on a strip in the page's background colour, which doesn't show a
-       background image or gradient.
+       ``body`` directly: while participants wait, their waiting message sits
+       on a strip in this colour, which doesn't follow a background set on
+       ``body``.
    * - ``--psynet-surface``
      - ``#ffffff``
      - Content surface that holds page content.

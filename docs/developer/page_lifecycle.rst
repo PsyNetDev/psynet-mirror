@@ -467,10 +467,13 @@ does not move it. (Content can only move if the message is what makes the page
 scroll, or if the participant scrolls past its end during the hold.) On a page
 longer than the window, the region sticks to the window's bottom edge
 (``position: sticky``) on an opaque strip, and the rest of the page can be
-scrolled clear of it. The strip takes the page's background colour, and its
-measured height keeps focused controls above it. It stacks below the Leave
-confirmation so an open Leave
-dialog covers the wait chip.
+scrolled clear of it. The strip is coloured by ``--psynet-page-bg``, and
+``scroll-padding-bottom`` keeps a control above it when it gets focus. The
+region ends above the footer, so in a very short window with large text (such
+as a phone held sideways at 200%), scrolling to the footer can push the message
+partly or wholly off the top. It stacks below the Leave confirmation, so an open
+Leave dialog covers it. The countdown on pages with a ``time_limit`` has its own
+fixed region, ``#timeline-countdown-region``.
 
 The visible page retains its own ``window.pageUuid``, ``session_id``,
 ``requires_full_page_reload``, media, timers, and managed JavaScript until the
@@ -523,11 +526,7 @@ stacked group barriers, the overlay stays up and the browser emits
 ``detail.previousHoldId``. ``timelineHoldEnded`` then carries the last hold's
 id. Authors that deliberately want a
 separate waiting screen should use :class:`psynet.page.WaitPage` directly or
-pass it explicitly as ``wait_page``/``waiting_logic``. A wait is often a run of
-short wait pages, each replacing ``#main-body``, so screen readers hear the
-message from ``#psynet-wait-announcement``, which stays in the document. It is
-filled only when the message changes, and emptied once read. With full page reloads
-(``inplace_timeline_transitions = false``) it is read out on each reload.
+pass it explicitly as ``wait_page``/``waiting_logic``.
 
 By default, holds credit actual participant-visible waiting time up to
 ``max_wait_time``. This may differ from the ``expected_wait`` used for progress,

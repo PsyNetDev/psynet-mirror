@@ -891,7 +891,7 @@ def test_hold_chip_stacks_under_the_dialogs():
     )
     hold_block = template[
         template.index("#timeline-hold-region:has(") : template.index(
-            ".psynet-time-limit {"
+            "#timeline-countdown-region {"
         )
     ]
     modal_block = css[css.index("#comment-modal {") : css.index("#early-exit-modal {")]

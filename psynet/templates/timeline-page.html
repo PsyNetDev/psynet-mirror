@@ -34,14 +34,9 @@
            An ancestor with `overflow: hidden` would stop them sticking. */
         #timeline-hold-region:has(> #psynet-timeline-hold-indicator) {
             /* The page's colour over the browser's own, as behind the page,
-               so that the strip is opaque even if that colour isn't.
-               psynet.js sets the first variable if the experiment styles the
-               page's background directly. */
+               so that the strip is opaque even if that colour isn't. */
             background:
-                linear-gradient(
-                    var(--psynet-hold-strip-bg, var(--psynet-page-bg)),
-                    var(--psynet-hold-strip-bg, var(--psynet-page-bg))
-                )
+                linear-gradient(var(--psynet-page-bg), var(--psynet-page-bg))
                 Canvas;
             bottom: 0;
             display: grid;
@@ -58,22 +53,21 @@
 
         /* The countdown is there for the whole page, so it takes no space
            from it: it sits over the top of the window. */
-        .psynet-time-limit {
-            border-radius: 999px;
-            left: 50%;
-            max-width: calc(100% - 2rem);
-            padding: 0.65rem 1rem;
+        #timeline-countdown-region {
+            display: flex;
+            justify-content: center;
+            left: 0;
+            padding: 0 1rem;
+            pointer-events: none;
             position: fixed;
+            right: 0;
             top: {% if config.show_progress_bar %}1.5rem{% else %}0.5rem{% endif %};
-            transform: translateX(-50%);
-            width: max-content;
             z-index: 1040;
         }
 
-        /* Keep a focused control above the strip, whose height psynet.js
-           measures. */
+        /* Keep a focused control above the strip. */
         html:has(#psynet-timeline-hold-indicator) {
-            scroll-padding-bottom: var(--psynet-hold-strip-height, 5rem);
+            scroll-padding-bottom: 7em;
         }
 
         #psynet-timeline-hold-indicator,
@@ -83,6 +77,12 @@
             box-shadow: 0 0.25rem 1rem rgba(0, 0, 0, 0.12);
             color: var(--bs-body-color);
             pointer-events: auto;
+        }
+
+        .psynet-status-chip {
+            border-radius: 999px;
+            max-width: 100%;
+            padding: 0.65rem 1rem;
         }
 
         /* A message too tall for the window scrolls inside its bubble. */
@@ -180,10 +180,13 @@
             }
 
             /* Narrow pages start right under the progress bar. */
-            .psynet-time-limit {
+            #timeline-countdown-region {
+                top: 0.2rem;
+            }
+
+            .psynet-status-chip {
                 font-size: 0.8rem;
                 padding: 0.28rem 0.8rem;
-                top: 0.2rem;
             }
         }
     </style>
@@ -243,6 +246,7 @@
            extend timeline-page.html are rewritten to timeline-fragment.html. #}
         <div id="psynet-timeline-fragment">
             {{ timeline_header() }}
+            <div id="timeline-countdown-region"></div>
             {{ timeline_main_body() }}
             {{ timeline_hold_region() }}
             {{ timeline_footer() }}
@@ -256,9 +260,9 @@
            The browser-detect markup stays outside the fragment so that in-place
            transitions do not duplicate it. #}
         {{ browser_detect.body() }}
-        <div id="psynet-wait-announcement" class="visually-hidden" role="status"></div>
         <div id="timeline-root">
             {{ timeline_header() }}
+            <div id="timeline-countdown-region"></div>
             {{ timeline_main_body() }}
             {{ timeline_hold_region() }}
 

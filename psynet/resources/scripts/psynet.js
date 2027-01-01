@@ -1410,46 +1410,13 @@
     psynet.timelineHold = null;
     psynet.arrivalUpdates = null;
 
-    // The server sends the message again on every check. Unless its words have
-    // changed, only its countdown is replaced, so that screen readers don't
-    // read it out again and a long message keeps its scroll position.
     psynet.updateTimelineHoldMessage = function (message) {
-      let indicator = document.getElementById("psynet-timeline-hold-indicator");
-      let messageElement = indicator?.querySelector(
-        ".psynet-timeline-hold-message",
+      let messageElement = document.querySelector(
+        "#psynet-timeline-hold-indicator .psynet-timeline-hold-message",
       );
-      if (!messageElement) return;
-      let next = document.createElement("template");
-      next.innerHTML = message || "";
-      let countdowns = (root) =>
-        Array.from(
-          root.querySelectorAll(
-            ".psynet-timeline-hold-countdown[data-release-in-ms]",
-          ),
-        );
-      let words = next.content.cloneNode(true);
-      countdowns(words).forEach((element) => {
-        element.dataset.releaseInMs = "";
-        element.replaceChildren();
-        // The starting value, which only screen readers get.
-        let spoken = element.nextElementSibling;
-        if (spoken?.matches(".visually-hidden")) spoken.replaceChildren();
-      });
-      let holder = document.createElement("div");
-      holder.append(words);
-      let current = countdowns(messageElement);
-      let replacements = countdowns(next.content);
-      if (
-        messageElement.shownWords === holder.innerHTML &&
-        current.length === replacements.length
-      ) {
-        current.forEach((element, i) => element.replaceWith(replacements[i]));
-      } else {
-        messageElement.shownWords = holder.innerHTML;
-        messageElement.replaceChildren(next.content);
-        indicator.scrollTop = 0;
+      if (messageElement) {
+        messageElement.innerHTML = message || "";
       }
-      psynet.tickTimelineHoldCountdowns();
     };
 
     // Countdown spans carry a duration from the server, so they are timed
@@ -1908,68 +1875,6 @@
       psynet.submissionPageUuid = page.attributes.page_uuid;
     };
 
-    // CSS can't measure the strip behind the waiting message, tell whether the
-    // message has to scroll, or read the page's background colour.
-    psynet.timelineHoldStripObserver = null;
-
-    psynet.fitTimelineHoldStrip = function (indicator) {
-      let region = indicator.parentElement;
-      if (!region) return;
-      let height = region.offsetHeight;
-      let previousHeight = indicator.stripHeight ?? 0;
-      indicator.stripHeight = height;
-      document.documentElement.style.setProperty(
-        "--psynet-hold-strip-height",
-        height + "px",
-      );
-      // A longer message shouldn't cover the control being used, but one the
-      // participant has scrolled away from stays where it is.
-      let focused = document.activeElement;
-      if (
-        height > previousHeight &&
-        focused?.closest("#main-body") &&
-        !focused.closest("[inert]")
-      ) {
-        let bottom = focused.getBoundingClientRect().bottom;
-        if (
-          bottom > window.innerHeight - height &&
-          bottom <= window.innerHeight - previousHeight
-        ) {
-          focused.scrollIntoView({ block: "nearest" });
-        }
-      }
-      // Browsers differ in whether a scrollable element can be focused, which
-      // scrolling it from the keyboard needs.
-      if (indicator.scrollHeight > indicator.clientHeight + 1) {
-        indicator.tabIndex = 0;
-      } else {
-        indicator.removeAttribute("tabindex");
-      }
-      region.style.removeProperty("--psynet-hold-strip-bg");
-      let pageColor = getComputedStyle(document.body).backgroundColor;
-      if (pageColor === "rgba(0, 0, 0, 0)") {
-        pageColor = getComputedStyle(document.documentElement).backgroundColor;
-      }
-      if (!getComputedStyle(region).backgroundImage.includes(pageColor)) {
-        region.style.setProperty("--psynet-hold-strip-bg", pageColor);
-      }
-    };
-
-    psynet.watchTimelineHoldStrip = function (indicator) {
-      psynet.timelineHoldStripObserver?.disconnect();
-      psynet.timelineHoldStripObserver = null;
-      if (!indicator || typeof ResizeObserver === "undefined") return;
-      psynet.fitTimelineHoldStrip(indicator);
-      let observer = new ResizeObserver(() =>
-        psynet.fitTimelineHoldStrip(indicator),
-      );
-      observer.observe(indicator.parentElement);
-      observer.observe(
-        indicator.querySelector(".psynet-timeline-hold-message"),
-      );
-      psynet.timelineHoldStripObserver = observer;
-    };
-
     psynet.showTimelineHoldIndicator = function (message) {
       let indicator = document.getElementById(
         "psynet-timeline-hold-indicator",
@@ -1996,14 +1901,8 @@
         indicator.appendChild(messageElement);
         document.getElementById("timeline-hold-region").appendChild(indicator);
       }
-      psynet.updateTimelineHoldMessage(message);
-      psynet.watchTimelineHoldStrip(indicator);
-      if (message) {
-        // The hold's own status replaces what the wait page before it said,
-        // and a wait page after it is a new wait.
-        psynet.clearWaitAnnouncement();
-        psynet.announcedWaitMessage = "";
-      }
+      indicator.querySelector(".psynet-timeline-hold-message").innerHTML =
+        message || "";
       psynet.hideArrivalNotice();
       document.body.classList.add("timeline-held");
       let mainBody = document.getElementById("main-body");
@@ -2110,7 +2009,6 @@
     };
 
     psynet.hideTimelineHoldIndicator = function () {
-      psynet.watchTimelineHoldStrip(null);
       let indicator = document.getElementById(
         "psynet-timeline-hold-indicator",
       );
@@ -2234,61 +2132,9 @@
       );
     };
 
-    // The text a screen reader would read: line breaks separate words, images
-    // give their alternative text, and hidden content is left out.
-    psynet.getSpokenText = function (element) {
-      let read = (node) => {
-        if (node.nodeType === Node.TEXT_NODE) return node.data;
-        if (node.nodeType !== Node.ELEMENT_NODE) return "";
-        let style = getComputedStyle(node);
-        if (
-          node.getAttribute("aria-hidden") === "true" ||
-          style.display === "none" ||
-          style.visibility === "hidden"
-        ) {
-          return "";
-        }
-        if (node.tagName === "BR") return " ";
-        if (node.tagName === "IMG") return " " + node.alt + " ";
-        let text = Array.from(node.childNodes, read).join("");
-        return style.display === "inline" ? text : " " + text + " ";
-      };
-      return read(element).replace(/\s+/g, " ").trim();
-    };
-
-    psynet.announcedWaitMessage = "";
-    psynet.waitAnnouncementTimer = null;
-
-    psynet.clearWaitAnnouncement = function () {
-      clearTimeout(psynet.waitAnnouncementTimer);
-      let announcement = document.getElementById("psynet-wait-announcement");
-      if (announcement) announcement.textContent = "";
-    };
-
-    // The announcement lives outside the timeline fragment, so a run of wait
-    // pages with the same message is read out once rather than every time. It
-    // is cleared once read, so that someone browsing the page meets the
-    // message only in the card.
-    psynet.announceWaitPage = function () {
-      let waitPage = document.getElementById("wait-page");
-      let message = waitPage ? psynet.getSpokenText(waitPage) : "";
-      if (message === psynet.announcedWaitMessage) return;
-      psynet.announcedWaitMessage = message;
-      psynet.clearWaitAnnouncement();
-      let announcement = document.getElementById("psynet-wait-announcement");
-      if (announcement && message) {
-        announcement.textContent = message;
-        psynet.waitAnnouncementTimer = setTimeout(
-          psynet.clearWaitAnnouncement,
-          5000,
-        );
-      }
-    };
-
     psynet.finalizePageReady = async function () {
       const generation = psynet.pageModuleGeneration;
       await new Promise((resolve) => setTimeout(resolve, 0));
-      psynet.announceWaitPage();
       psynet.setPageReady(true);
       await psynet.trial.registerEvent("pageReady");
       let hold = psynet.page.attributes?.timeline_hold;
