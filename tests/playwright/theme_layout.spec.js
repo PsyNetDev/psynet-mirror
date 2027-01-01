@@ -599,7 +599,10 @@ for (const progressBar of [true, false]) {
             const element = document.getElementById("background-recording-status");
             const boxes = [element, document.querySelector(".psynet-time-limit")].map((chip) => {
               const box = chip.getBoundingClientRect();
-              return { centre: box.top + box.height / 2, height: box.height };
+              const x = Math.max(box.left, element.getBoundingClientRect().left) + 20;
+              const centre = box.top + box.height / 2;
+              const top = document.elementFromPoint(Math.min(x, box.right - 5), centre);
+              return { centre, height: box.height, covered: !chip.contains(top) };
             });
             element.remove();
             return boxes;
@@ -608,6 +611,8 @@ for (const progressBar of [true, false]) {
           expect(Math.abs(badge.centre - countdown.centre), where).toBeLessThan(1);
           expect(Math.abs(badge.height - countdown.height), where).toBeLessThan(1);
           expect(Math.abs(moved), where).toBeLessThan(1);
+          // Large text on a phone makes them overlap.
+          expect(countdown.covered, where).toBe(false);
         }
       }
     }

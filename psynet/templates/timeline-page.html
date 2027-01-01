@@ -62,7 +62,8 @@
             position: fixed;
             right: 0;
             top: {% if config.show_progress_bar %}1.5rem{% else %}0.5rem{% endif %};
-            z-index: 1040;
+            /* Above the recording badge, which is above the progress bar. */
+            z-index: 1042;
         }
 
         /* Keep a focused control above the strip, whose bubble is at most 40vh
@@ -90,7 +91,8 @@
            countdown and the same size. The negative margin gives back a single
            line's space, so that the page doesn't move: the badge sits over the
            blank edge of the content's card. Further lines push the content
-           down. Above the countdown but below every dialog. */
+           down. Above the progress bar, but below the countdown, waiting
+           messages and every dialog. */
         #background-recording-status {
             --top: {% if config.show_progress_bar %}1.5rem{% else %}0.5rem{% endif %};
             --gap: calc(var(--top) - {% if config.show_progress_bar %}var(--psynet-progress-height){% else %}0rem{% endif %});
@@ -100,7 +102,7 @@
             position: sticky;
             top: var(--top);
             width: fit-content;
-            z-index: 1045;
+            z-index: 1041;
         }
 
         #background-recording-status::before {
