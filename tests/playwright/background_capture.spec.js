@@ -10,7 +10,7 @@ const captureLabels = {
 // Real MediaRecorder capture with fake Chrome devices; no experiment database.
 test.describe("Optional background capture lifecycle @both @media", () => {
   test.beforeEach(async ({ page }) => {
-    await page.route("https://capture.test/", route => route.fulfill({contentType:"text/html",body:"<main>Page</main>"}));
+    await page.route("https://capture.test/", route => route.fulfill({contentType:"text/html",body:'<main id="main-body">Page</main>'}));
     for (const module of ["background-recording", "media-upload", "recording-capture"]) {
       await page.route(`https://capture.test/${module}.js`, route => route.fulfill({contentType:"text/javascript",path:path.resolve(`psynet/resources/scripts/${module}.js`)}));
     }
@@ -27,6 +27,7 @@ test.describe("Optional background capture lifecycle @both @media", () => {
     await page.getByRole("button",{name:"Enable camera",exact:true}).click();
     await page.evaluate(() => started);
     await expect.poll(() => page.evaluate(() => capture.outcomes.camera)).toBe("duration_limit");
+    await expect(page.locator("#background-recording-status.stopped")).toHaveText("Recording stopped");
     const result = await page.evaluate(async () => {
       const first = await capture.finish();
       const second = await capture.finish();
@@ -182,7 +183,7 @@ test.describe("Optional background capture lifecycle @both @media", () => {
 // Both facades use the same native recorder and retain compatible source tracks.
 test.describe("Shared recording capture @both @media", () => {
   test.beforeEach(async ({page}) => {
-    await page.route("https://capture.test/", route => route.fulfill({contentType:"text/html",body:"<main>Capture</main>"}));
+    await page.route("https://capture.test/", route => route.fulfill({contentType:"text/html",body:'<main id="main-body">Capture</main>'}));
     for (const module of ["background-recording", "media-upload", "recording-capture"]) {
       await page.route(`https://capture.test/${module}.js`, route => route.fulfill({contentType:"text/javascript",path:path.resolve(`psynet/resources/scripts/${module}.js`)}));
     }

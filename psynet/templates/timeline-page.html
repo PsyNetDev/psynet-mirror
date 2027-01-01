@@ -51,13 +51,6 @@
             z-index: 900;
         }
 
-        /* The badge shown while recording (background-recording.js) is fixed in
-           the bottom corner, so leave room for it below the message. Not while
-           the page is usable: a taller strip could cover the focused control. */
-        body:has(> #background-recording-status):has(#main-body[inert]) #timeline-hold-region:has(> #psynet-timeline-hold-indicator) {
-            padding-bottom: calc(4rem + 12px);
-        }
-
         /* The countdown is there for the whole page, so it takes no space
            from it: it sits over the top of the window. */
         #timeline-countdown-region {
@@ -91,6 +84,46 @@
             border-radius: 999px;
             max-width: 100%;
             padding: 0.65rem 1rem;
+        }
+
+        /* Shown while the page records (background-recording.js). It has a row
+           above the content, so that it covers none at the top of the page,
+           and stays in view as the page scrolls. The negative margin fits a
+           single line into the content's own top margin. Above the countdown
+           but below every dialog. */
+        #background-recording-status {
+            font-size: 0.85rem;
+            line-height: 1.19rem;
+            margin: 0.25rem 0.75rem calc(-1.84rem - 2px) auto;
+            max-width: calc(100% - 1.5rem);
+            padding: 0.2rem 0.7rem;
+            position: sticky;
+            top: 0.25rem;
+            width: fit-content;
+            z-index: 1045;
+        }
+
+        #background-recording-status::before {
+            background: #c62828;
+            border-radius: 50%;
+            content: "";
+            display: inline-block;
+            height: 0.6em;
+            margin-inline-end: 0.4em;
+            width: 0.6em;
+        }
+
+        #background-recording-status.stopped::before {
+            background: #8a94a0;
+        }
+
+        /* While someone waits, only recording itself matters. */
+        body:has(#psynet-timeline-hold-indicator) #background-recording-status.stopped {
+            visibility: hidden;
+        }
+
+        html:has(#background-recording-status) {
+            scroll-padding-top: 5em;
         }
 
         /* A message too tall for the window scrolls inside its bubble. */
@@ -195,6 +228,11 @@
             .psynet-status-chip {
                 font-size: 0.8rem;
                 padding: 0.28rem 0.8rem;
+            }
+
+            /* Narrow pages have little margin, so the badge takes a row. */
+            #background-recording-status {
+                margin-bottom: -0.5rem;
             }
         }
     </style>

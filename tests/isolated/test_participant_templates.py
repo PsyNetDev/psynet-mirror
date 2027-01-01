@@ -893,6 +893,9 @@ def test_hold_chip_stacks_under_the_dialogs():
     hold_z = int(re.search(r"z-index:\s*(\d+)", hold_block).group(1))
     modal_z = int(re.search(r"z-index:\s*(\d+)", modal_block).group(1))
     assert hold_z < modal_z
+    badge_block = template[template.index("#background-recording-status {") :]
+    badge_z = int(re.search(r"z-index:\s*(\d+)", badge_block).group(1))
+    assert badge_z < modal_z
     shell = template[template.index('<div id="timeline-root">') :]
     assert '<div id="timeline-countdown-region"></div>' in shell
 

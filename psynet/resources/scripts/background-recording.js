@@ -60,8 +60,9 @@ export class BackgroundRecorder {
       this.indicator = document.createElement("div");
       this.indicator.id = "background-recording-status";
       this.indicator.setAttribute("role", "status");
-      this.indicator.style.cssText = "position:fixed;bottom:12px;right:12px;padding:8px;background:#fff;border:1px solid #777;z-index:1000";
-      document.body.append(this.indicator);
+      this.indicator.className = "psynet-status-chip";
+      // Beside the page's content, so it stays when the next page swaps in.
+      document.getElementById("main-body").before(this.indicator);
     }
     this.updateIndicator();
   }
@@ -136,7 +137,10 @@ export class BackgroundRecorder {
   }
 
   updateIndicator() {
-    if (this.indicator) this.indicator.textContent = Object.values(this.clips).some(clip => clip.getState() === "recording") ? this.config.labels.recording : this.config.labels.stopped;
+    if (!this.indicator) return;
+    const recording = Object.values(this.clips).some(clip => clip.getState() === "recording");
+    this.indicator.classList.toggle("stopped", !recording);
+    this.indicator.textContent = recording ? this.config.labels.recording : this.config.labels.stopped;
   }
 
   /** Snapshot every clip for a submission without stopping the recording.

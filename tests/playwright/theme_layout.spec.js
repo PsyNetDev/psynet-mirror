@@ -523,45 +523,101 @@ for (const [label, width, height, title, progress] of [
   );
 }
 
-for (const fontSize of ["100%", "200%"]) {
+// Adds the badge as background-recording.js does.
+async function showRecordingBadge(page, text, stopped = false) {
+  await page.evaluate(
+    ([text, stopped]) => {
+      const badge = document.createElement("div");
+      badge.id = "background-recording-status";
+      badge.className = "psynet-status-chip";
+      badge.classList.toggle("stopped", stopped);
+      badge.textContent = text;
+      document.getElementById("main-body").before(badge);
+    },
+    [text, stopped]
+  );
+}
+
+for (const [label, width, height, fontSize, text] of [
+  ["phone", 390, 844, "100%", "Recording"],
+  ["Kazakh on a small phone with large text", 320, 568, "200%", "Бейнежазба түсіріліп жатыр"],
+  ["sideways phone with large text", 568, 320, "200%", "Recording"],
+  ["desktop", 1280, 720, "100%", "Recording"]
+]) {
   test(
-    `waiting message is clear of the recording badge on a small phone with ${fontSize} text`,
+    `recording badge covers neither the page nor the waiting message: ${label}`,
     { tag: "@both" },
     async ({ page }) => {
       await renderHoldPage(page, {
-        viewport: { width: 320, height: 568 },
+        viewport: { width, height },
         extraCss: `:root { font-size: ${fontSize}; }`
       });
-      const badgeCss = fs
-        .readFileSync(
-          path.resolve("psynet/resources/scripts/background-recording.js"),
-          "utf8"
-        )
-        .match(/indicator\.style\.cssText = "([^"]+)"/)[1];
-      const overlap = await page.evaluate((css) => {
-        // Kazakh, whose badge is among the widest.
-        const badge = document.createElement("div");
-        badge.id = "background-recording-status";
-        badge.style.cssText = css;
-        badge.textContent = "Бейнежазба түсіріліп жатыр";
-        document.body.append(badge);
-        psynet.showTimelineHoldIndicator(
-          "Жазбаңыз жүктеліп жатыр, осы бетті ашық қалдырыңыз."
-        );
-        const bubble = document.getElementById("psynet-timeline-hold-indicator");
-        const strip = document.getElementById("timeline-hold-region");
-        const locked =
-          bubble.getBoundingClientRect().bottom - badge.getBoundingClientRect().top;
-        // A usable waiting screen, such as a chat, keeps its shorter strip.
-        const height = strip.offsetHeight;
-        document.getElementById("main-body").inert = false;
-        return { locked, saved: height - strip.offsetHeight };
-      }, badgeCss);
-      expect(overlap.locked).toBeLessThanOrEqual(0);
-      expect(overlap.saved).toBeGreaterThan(0);
+      const mainTop = () =>
+        page.evaluate(() => document.getElementById("main-body").getBoundingClientRect().top);
+      const before = await mainTop();
+      await showRecordingBadge(page, text);
+      // A wide window has room for it already.
+      if (width > 720) expect(await mainTop()).toBeCloseTo(before, 0);
+      const gaps = await page.evaluate(async () => {
+        const box = (id) => document.getElementById(id).getBoundingClientRect();
+        psynet.showTimelineHoldIndicator("Uploading your recording, please keep this page open.");
+        const badge = "background-recording-status";
+        const page = box("main-body").top - box(badge).bottom;
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        return {
+          page,
+          message: box("psynet-timeline-hold-indicator").top - box(badge).bottom,
+          top: box(badge).top,
+          right: window.innerWidth - box(badge).right
+        };
+      });
+      expect(gaps.page).toBeGreaterThanOrEqual(0);
+      expect(gaps.message).toBeGreaterThanOrEqual(0);
+      expect(gaps.top).toBeGreaterThanOrEqual(0);
+      expect(gaps.right).toBeGreaterThanOrEqual(0);
     }
   );
 }
+
+test(
+  "while waiting, the recording badge shows only if something is recorded",
+  { tag: "@both" },
+  async ({ page }) => {
+    await renderHoldPage(page, { viewport: { width: 390, height: 844 } });
+    const badge = page.locator("#background-recording-status");
+    await showRecordingBadge(page, "Recording stopped", true);
+    await expect(badge).toBeVisible();
+    await page.evaluate(() => psynet.showTimelineHoldIndicator("Uploading"));
+    await expect(badge).toBeHidden();
+    await badge.evaluate((element) => element.classList.remove("stopped"));
+    await expect(badge).toBeVisible();
+  }
+);
+
+test(
+  "recording badge leaves a control reached with the keyboard in view",
+  { tag: "@both" },
+  async ({ page }) => {
+    await renderHoldPage(page, {
+      viewport: { width: 320, height: 568 },
+      extraCss: ":root { font-size: 200%; }"
+    });
+    await showRecordingBadge(page, "Бейнежазба түсіріліп жатыр");
+    const gap = await page.evaluate(() => {
+      const answer = document.getElementById("answer");
+      answer.after(document.createElement("div"));
+      answer.nextElementSibling.style.height = "2000px";
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      answer.scrollIntoView({ block: "nearest" });
+      answer.focus();
+      return (
+        answer.getBoundingClientRect().top -
+        document.getElementById("background-recording-status").getBoundingClientRect().bottom
+      );
+    });
+    expect(gap).toBeGreaterThanOrEqual(0);
+  }
+);
 
 test(
   "a wait page isn't dimmed while another replaces it",

@@ -1022,7 +1022,7 @@ textarea:focus-visible,
 }
 
 #comment-modal {
-    z-index: 1000;
+    z-index: 1050;
 }
 
 #early-exit-modal {
