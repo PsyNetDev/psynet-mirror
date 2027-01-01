@@ -1,0 +1,1 @@
+The `deploy-experiment` agent skill no longer exports to `exports/` itself, which could delete the earlier exports in `exports/latest/` and `exports/history/`. Run `psynet scripts update` to refresh it in existing experiments.

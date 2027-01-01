@@ -136,9 +136,11 @@ Export:
 ```bash
 psynet export ssh \
   --app <app-name> \
-  --server <server-name>.cap-experiments.com \
-  --path <experiment-folder>/exports
+  --server <server-name>.cap-experiments.com
 ```
+
+Run it in the experiment folder. The export is written to `exports/latest/`, and
+the previous one moves to `exports/history/`. Don't point `--path` at `exports/`.
 
 Destroy and teardown:
 
@@ -193,8 +195,8 @@ records stay behind.
 - Export exists for one app but teardown is being planned for another.
 - SSL/TLS errors during first launch can be transient cold-start issues; retry
   after a short wait before changing code.
-- Relative export paths are easy to lose track of; prefer absolute `--path`
-  values in export commands and logs.
+- Relative export paths are easy to lose track of; record the absolute path
+  that the export command prints.
 - Large asset exports may fail even when anonymized tabular exports are usable;
   record exactly which export mode succeeded or failed.
 
