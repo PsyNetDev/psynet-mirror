@@ -108,6 +108,11 @@ test("one badge shows while any recorder captures, and never afterwards @both @m
       "recorder failed": clip => clip.recorder.onerror(),
       "camera lost": clip => clip.ended(),
       "too large": () => {},
+      "stop unconfirmed": clip => {
+        clip.recorder.onstop = clip.recorder.ondataavailable = null;
+        clip.stop();
+        clip.resolve();
+      },
     };
     for (const [name, end] of Object.entries(endings)) {
       const one = clip(name === "too large" ? {maxBytes:1} : {});
@@ -134,7 +139,7 @@ test("one badge shows while any recorder captures, and never afterwards @both @m
   });
   expect(seen).toEqual({
     stopped:["Recording", ""], "page left":["Recording", ""], "recorded again":["Recording", ""], "second take":"Recording",
-    "recorder failed":["Recording", ""], "camera lost":["Recording", ""], "too large":["Recording", ""],
+    "recorder failed":["Recording", ""], "camera lost":["Recording", ""], "too large":["Recording", ""], "stop unconfirmed":["Recording", ""],
     "never started":["Recording", ""], "one of two stopped":["Recording", "Recording"], "both stopped":["Recording", ""],
   });
 });

@@ -222,7 +222,11 @@ export class RecordingClip {
   stop() {
     clearTimeout(this.timer);
     try {
-      if (this.recorder && this.recorder.state !== "inactive") this.recorder.stop();
+      if (this.recorder && this.recorder.state !== "inactive") {
+        this.recorder.stop();
+        // The browser may never confirm the stop.
+        this.showStatus();
+      }
     } catch (error) {
       console.warn("Could not stop recording", error);
       this.error = "capture_error";
