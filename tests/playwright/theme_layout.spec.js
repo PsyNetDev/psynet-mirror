@@ -413,7 +413,7 @@ async function renderHoldPage(
     extraCss: `${timelineCss(progressBar)} :root { scroll-behavior: auto; } ${extraCss}`,
     html: `
       <div id="timeline-root">
-        <div id="timeline-header" class="header"></div>
+        <div id="timeline-header" class="header">${progressBar ? '<div class="progress"></div>' : ""}</div>
         <div id="timeline-countdown-region"></div>
         <div id="main-body" class="container psynet-surface">
           ${"<p>Some text to read.</p>".repeat(12)}
@@ -552,17 +552,14 @@ for (const [label, width, height, fontSize, text] of [
         viewport: { width, height },
         extraCss: `:root { font-size: ${fontSize}; }`
       });
-      const mainTop = () =>
-        page.evaluate(() => document.getElementById("main-body").getBoundingClientRect().top);
-      const before = await mainTop();
       await showRecordingBadge(page, text);
-      // A wide window has room for it already.
-      if (width > 720) expect(await mainTop()).toBeCloseTo(before, 0);
       const gaps = await page.evaluate(async () => {
         const box = (id) => document.getElementById(id).getBoundingClientRect();
         psynet.showTimelineHoldIndicator("Uploading your recording, please keep this page open.");
         const badge = "background-recording-status";
-        const page = box("main-body").top - box(badge).bottom;
+        // The blank edge of the content's card may lie under it.
+        const page =
+          document.querySelector("#main-body p").getBoundingClientRect().top - box(badge).bottom;
         window.scrollTo(0, document.documentElement.scrollHeight);
         return {
           page,
@@ -579,23 +576,70 @@ for (const [label, width, height, fontSize, text] of [
   );
 }
 
-for (const width of [390, 1280]) {
+for (const progressBar of [true, false]) {
   test(
-    `answer page ${width} px wide stays where it is as recording starts and stops`,
+    `recording badge is level with the countdown and doesn't move the page ${progressBar ? "with" : "without"} a progress bar`,
     { tag: "@both" },
     async ({ page }) => {
-      const recordCss = fs
-        .readFileSync(path.resolve("psynet/templates/macros/control.html"), "utf8")
-        .match(/macro generic_record\(params\) %}\s*<style>([\s\S]*?)<\/style>/)[1];
-      await renderHoldPage(page, { viewport: { width, height: 844 }, extraCss: recordCss });
-      const mainTop = () =>
-        page.evaluate(() => document.getElementById("main-body").getBoundingClientRect().top);
-      const before = await mainTop();
-      await showRecordingBadge(page, "Recording");
-      expect(Math.abs((await mainTop()) - before)).toBeLessThan(0.5);
+      await renderHoldPage(page, { viewport: { width: 320, height: 568 }, progressBar });
+      for (const [width, height] of [[320, 568], [390, 844], [720, 360], [721, 360], [1280, 720]]) {
+        await page.setViewportSize({ width, height });
+        for (const fontSize of ["100%", "150%", "200%"]) {
+          await page.evaluate((fontSize) => {
+            document.documentElement.style.fontSize = fontSize;
+            document.getElementById("timeline-countdown-region").innerHTML =
+              '<div class="psynet-time-limit psynet-status-chip">24 s left</div>';
+          }, fontSize);
+          const mainTop = () =>
+            page.evaluate(() => document.getElementById("main-body").getBoundingClientRect().top);
+          const before = await mainTop();
+          await showRecordingBadge(page, "Recording");
+          const moved = (await mainTop()) - before;
+          const [badge, countdown] = await page.evaluate(() => {
+            const element = document.getElementById("background-recording-status");
+            const boxes = [element, document.querySelector(".psynet-time-limit")].map((chip) => {
+              const box = chip.getBoundingClientRect();
+              return { centre: box.top + box.height / 2, height: box.height };
+            });
+            element.remove();
+            return boxes;
+          });
+          const where = `${width} px, ${fontSize} text`;
+          expect(Math.abs(badge.centre - countdown.centre), where).toBeLessThan(1);
+          expect(Math.abs(badge.height - countdown.height), where).toBeLessThan(1);
+          expect(Math.abs(moved), where).toBeLessThan(1);
+        }
+      }
     }
   );
 }
+
+test(
+  "waiting notice stays below the recording badge",
+  { tag: "@both" },
+  async ({ page }) => {
+    const style = PSYNET_JS.match(/stack\.style\.cssText =\s*"(.*?)" \+\s*"(.*?)";/);
+    for (const [width, height] of [[320, 568], [740, 360], [1280, 720]]) {
+      await renderHoldPage(page, {
+        viewport: { width, height },
+        extraCss: ":root { font-size: 200%; }"
+      });
+      await showRecordingBadge(page, "Recording");
+      const gap = await page.evaluate((css) => {
+        const stack = document.createElement("div");
+        stack.id = "psynet-status-notices";
+        stack.style.cssText = css;
+        stack.innerHTML = '<div class="alert alert-info">Getting ready, please wait...</div>';
+        document.body.append(stack);
+        return (
+          stack.getBoundingClientRect().top -
+          document.getElementById("background-recording-status").getBoundingClientRect().bottom
+        );
+      }, style[1] + style[2]);
+      expect(gap).toBeGreaterThanOrEqual(0);
+    }
+  }
+);
 
 test(
   "while waiting, the recording badge shows only if something is recorded",

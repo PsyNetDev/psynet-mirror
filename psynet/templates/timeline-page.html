@@ -86,19 +86,19 @@
             padding: 0.65rem 1rem;
         }
 
-        /* Shown while the page records (recording-capture.js). It has a row
-           above the content, so that it covers none at the top of the page,
-           and stays in view as the page scrolls. The negative margin fits a
-           single line into the content's own top margin. Above the countdown
-           but below every dialog. */
+        /* Shown while the page records (recording-capture.js), level with the
+           countdown and the same size. The negative margin gives back a single
+           line's space, so that the page doesn't move: the badge sits over the
+           blank edge of the content's card. Further lines push the content
+           down. Above the countdown but below every dialog. */
         #background-recording-status {
-            font-size: 0.85rem;
-            line-height: 1.19rem;
-            margin: 0.25rem 0.75rem calc(-1.84rem - 2px) auto;
+            --top: {% if config.show_progress_bar %}1.5rem{% else %}0.5rem{% endif %};
+            --gap: calc(var(--top) - {% if config.show_progress_bar %}var(--psynet-progress-height){% else %}0rem{% endif %});
+            --line: 3rem;
+            margin: var(--gap) 0.75rem calc(-1 * var(--gap) - var(--line) - 2px) auto;
             max-width: calc(100% - 1.5rem);
-            padding: 0.2rem 0.7rem;
             position: sticky;
-            top: 0.25rem;
+            top: var(--top);
             width: fit-content;
             z-index: 1045;
         }
@@ -123,7 +123,12 @@
         }
 
         html:has(#background-recording-status) {
-            scroll-padding-top: 5em;
+            scroll-padding-top: 6em;
+        }
+
+        /* "Getting ready, please wait..." (psynet.showStatusNotice) */
+        body:has(#background-recording-status) #psynet-status-notices {
+            top: 4.75rem !important;
         }
 
         /* A message too tall for the window scrolls inside its bubble. */
@@ -230,9 +235,13 @@
                 padding: 0.28rem 0.8rem;
             }
 
-            /* Narrow pages have little margin, so the badge takes a row. */
             #background-recording-status {
-                margin-bottom: -0.5rem;
+                --top: 0.2rem;
+                --line: 1.84rem;
+            }
+
+            html:has(#background-recording-status) {
+                scroll-padding-top: 4em;
             }
         }
     </style>

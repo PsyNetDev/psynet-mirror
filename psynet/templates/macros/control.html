@@ -1141,16 +1141,6 @@
 {% endmacro %}
 
 {% macro generic_record(params) %}
-    <style>
-        /* Narrow pages keep the "Recording" badge's row free until it shows,
-           so that they don't move as recording starts and stops. */
-        @media (max-width: 720px) {
-            #main-body.psynet-surface:not(#background-recording-status + *) {
-                margin-top: calc(2.09rem + 2px);
-            }
-        }
-    </style>
-
     {% if params.show_meter %}
         {{ audio_meter(params.meter) }}
     {% endif %}
