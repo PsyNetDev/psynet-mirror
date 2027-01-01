@@ -1565,6 +1565,11 @@ class ChainTrialMaker(BaseChainTrialMaker):
         without them (see :ref:`sync-leaving-a-group`). See ``late_action`` in
         :class:`~psynet.sync.GroupBarrier`.
 
+    sync_group_late_after_time_outs
+        Also treats a member as late once their latest pages with a ``time_limit`` have run out this
+        many times in a row. Requires ``sync_group_late_after``. See ``late_after_time_outs`` in
+        :class:`~psynet.sync.GroupBarrier`.
+
     sync_group_also_leave
         With ``sync_group_late_action="leave_group"``, the other group types a late member also
         leaves, for example ``["cohort"]``. See ``also_leave`` in :class:`~psynet.sync.GroupBarrier`.
@@ -1674,6 +1679,7 @@ class ChainTrialMaker(BaseChainTrialMaker):
         sync_group_max_wait_action: Literal["fail", "leave_group"] = "fail",
         sync_group_late_after: Optional[float] = None,
         sync_group_late_action: Optional[LateAction] = None,
+        sync_group_late_after_time_outs: Optional[int] = None,
         sync_group_also_leave: Optional[Sequence[str]] = None,
         sync_group_waiting_message=None,
         sync_group_newcomer_max_wait: Optional[float] = None,
@@ -1842,6 +1848,7 @@ class ChainTrialMaker(BaseChainTrialMaker):
             sync_group_max_wait_action=sync_group_max_wait_action,
             sync_group_late_after=sync_group_late_after,
             sync_group_late_action=sync_group_late_action,
+            sync_group_late_after_time_outs=sync_group_late_after_time_outs,
             sync_group_also_leave=sync_group_also_leave,
             sync_group_waiting_message=sync_group_waiting_message,
             sync_group_newcomer_max_wait=sync_group_newcomer_max_wait,

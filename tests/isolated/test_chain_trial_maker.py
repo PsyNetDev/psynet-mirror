@@ -211,7 +211,9 @@ def test_sync_group_max_wait_time_with_late_after():
         sync_group_late_after=60,
         sync_group_late_action="leave_group",
     )
-    assert make_trial_maker(**late).sync_group_max_wait_time is None
+    maker = make_trial_maker(**late, sync_group_late_after_time_outs=2)
+    assert maker.sync_group_max_wait_time is None
+    assert maker._sync_group_barrier_kwargs()["late_after_time_outs"] == 2
     assert make_trial_maker(sync_group_type="group").sync_group_max_wait_time == 45
     with pytest.raises(ValueError, match="Leave sync_group_max_wait_time unset"):
         make_trial_maker(**late, sync_group_max_wait_time=80)
@@ -228,6 +230,7 @@ def test_sync_group_max_wait_time_with_late_after():
         {"sync_group_max_wait_action": "leave_group"},
         {"sync_group_late_after": 30},
         {"sync_group_late_action": "leave_group"},
+        {"sync_group_late_after_time_outs": 2},
         {"sync_group_also_leave": ["cohort"]},
         {"sync_group_waiting_message": "Waiting for your partner"},
     ],

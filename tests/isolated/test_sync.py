@@ -7299,7 +7299,7 @@ def test_make_late_now_makes_a_member_on_a_timed_page_late(
 
     make_late_now([SimpleNamespace(id=waiter_id)], "round", stop_at="round")
 
-    late = barrier._late_between_barriers(SyncGroup.query.get(group_id), {waiter_id})
+    late = barrier._late_members(SyncGroup.query.get(group_id), {waiter_id})
     assert [p.id for p in late] == [quiet_id]
     # The waiter leaves this visit of "round", and stops at its next one.
     assert advanced == {"stop_at": "round", "current_visits": {waiter_page}}

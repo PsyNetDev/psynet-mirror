@@ -1138,6 +1138,10 @@ barrier settings are described in `Timeouts`_, and the grouper's
      - ``"late"``
      - barrier ``late_after``
      - :func:`~psynet.bot.make_late_now`
+   * - Kept running out of time
+     - ``"ran_out_of_time"``
+     - barrier ``late_after_time_outs``
+     - let timed pages run out
    * - Others never arrived
      - ``"waited_too_long"``
      - barrier ``max_wait_time``
@@ -1341,10 +1345,45 @@ the maximum waiting time:
     the members who arrived on time (see
     :ref:`groups below quorum <groups_below_quorum>`).
 
+.. _sync-late-after-time-outs:
+
+``late_after_time_outs`` (default: ``None``)
+    ``late_after`` catches members who close their page. Someone who leaves
+    a timed page open, but has stopped answering, is moved on each time it
+    runs out, so they reach every barrier and are never late.
+    ``late_after_time_outs=2`` treats a member as late once two of their
+    timed pages in a row have run out, and ``1`` does so the first time::
+
+        GroupBarrier(
+            "round",
+            group_type="team",
+            late_after=20,
+            late_action="leave_group",
+            late_after_time_outs=2,
+        )
+
+    They leave when they next wait at the barrier, whether or not the others
+    have arrived, by the same ``late_action`` and ``also_leave``, and with the
+    reason ``"ran_out_of_time"``. It needs ``late_after`` too.
+
+    The count is of pages, not rounds, so a round with two timed pages can
+    add two. It counts every page with a ``time_limit`` that a member reaches
+    while in a group, and it carries on when they move to another group. An
+    answer in time sets it back to zero. Waiting pages, a trial's feedback
+    pages, pages without a time limit and notices with no button to press leave
+    it alone. A page with only a Next button counts.
+
+    .. warning::
+
+       An answer that was started but not submitted still counts as running
+       out of time. Don't use this where a page is meant to run until its time
+       is up, such as timed free writing: everyone would count.
+
 Trial makers with ``sync_group_type`` take the same settings with a
 ``sync_group_`` prefix: ``sync_group_max_wait_time``,
 ``sync_group_max_wait_action``, ``sync_group_late_after``,
-``sync_group_late_action`` and ``sync_group_also_leave``.
+``sync_group_late_action``, ``sync_group_late_after_time_outs`` and
+``sync_group_also_leave``.
 ``sync_group_max_wait_time`` defaults to 45
 seconds, or, as at a barrier, to no limit with ``sync_group_late_after``,
 and passing both raises an error. Passing any of the others, or
@@ -1870,7 +1909,9 @@ For the rest of the timeline:
   :class:`~psynet.chatroom.ChatRoom` whose ``room_id`` comes from the group
   needs another room, or none, then.
 - ``participant.sync_group_removal_reason("pair")`` says why they left:
-  ``"late"``, ``"waited_too_long"``, ``"no_group_formed"`` (a grouper found
+  ``"late"``, ``"ran_out_of_time"`` (see
+  :ref:`late_after_time_outs <sync-late-after-time-outs>`),
+  ``"waited_too_long"``, ``"no_group_formed"`` (a grouper found
   them no group in time), ``"no_show"`` or ``"left_game"`` (they didn't play
   a live game, see :ref:`live-games-absent`), ``"group_dissolved"``, ``"moved_on"`` (a
   :class:`~psynet.sync.Regrouper` took them out of their previous group, and

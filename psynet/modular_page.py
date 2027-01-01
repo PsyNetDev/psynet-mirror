@@ -2496,6 +2496,10 @@ class ModularPage(Page):
             (reason for reason, found in reasons.items() if found), None
         )
 
+    @property
+    def _only_moves_on_by_itself(self):
+        return isinstance(self.control, NullControl) and not self.buttons
+
     def _reject_impossible_answer(self, answer):
         """Delegate to the control, logging a warning when it rejects the answer."""
         rejection = self.control._reject_impossible_answer(answer)

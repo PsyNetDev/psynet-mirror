@@ -415,7 +415,7 @@ class UnsuccessfulEndLogic(EndLogic):
 def _builtin_failure_reason(failure_tags):
     """Explain why PsyNet ended a multiplayer session, from its failure tags, or return ``None``."""
     _p = get_translator(context=True)
-    if "timeout between barriers" in failure_tags:
+    if {"timeout between barriers", "ran out of time"} & set(failure_tags):
         return _p(
             "final_page_unsuccessful",
             "You took too long to reach the next step, so we ended your session.",

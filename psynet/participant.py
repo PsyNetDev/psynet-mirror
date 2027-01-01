@@ -502,6 +502,9 @@ class Participant(SQLMixinDallinger, dallinger.models.Participant):
     #: answers given when a time limit ran out, read :attr:`psynet.trial.main.Trial.time_limit_reached`
     #: or :attr:`psynet.timeline.Response.time_limit_reached` instead.
     timed_out_since_barrier = Column(Boolean, default=False)
+    # How many of their timed pages in a group have run out of time in a row;
+    # see ``GroupBarrier.late_after_time_outs``. Barriers don't clear it.
+    time_outs_in_a_row = Column(Integer, default=0)
     page_count = Column(Integer)
     live_game_data = Column(PythonDict)
     early_exited = Column(Boolean)
@@ -824,7 +827,8 @@ class Participant(SQLMixinDallinger, dallinger.models.Participant):
         type before. Otherwise returns why they left their latest group of
         that type: ``"late"`` (removed by a barrier's
         ``late_after``, with any ``late_action``, from its group or a group
-        listed in its ``also_leave``), ``"no_show"`` or ``"left_game"``
+        listed in its ``also_leave``), ``"ran_out_of_time"`` (removed by a
+        barrier's ``late_after_time_outs``, in the same way), ``"no_show"`` or ``"left_game"``
         (didn't play a :class:`~psynet.live_game.PlayLiveGame`'s game, or
         left it for good, with its ``absent_action``),
         ``"waited_too_long"`` (waited at a

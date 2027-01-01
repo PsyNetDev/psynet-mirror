@@ -1909,6 +1909,7 @@ def _validate_group_timeouts(
     late_action,
     also_leave=None,
     group_type=None,
+    late_after_time_outs=None,
     prefix="",
 ):
     """Check a GroupBarrier's time-out options, naming them with ``prefix`` (e.g. ``"sync_group_"``)."""
@@ -1933,6 +1934,17 @@ def _validate_group_timeouts(
             "'leave_group' removes them from the group so the others go on "
             "without them."
         )
+    if late_after_time_outs is not None:
+        if late_after is None:
+            raise ValueError(
+                f"{prefix}late_after_time_outs needs {prefix}late_after too, which "
+                "moves on members who close their page and so never time out."
+            )
+        if not isinstance(late_after_time_outs, int) or late_after_time_outs < 1:
+            raise ValueError(
+                f"{prefix}late_after_time_outs must be a whole number of at least "
+                f"1, got {late_after_time_outs!r}."
+            )
     if late_after is not None and max_wait_action != "fail":
         raise ValueError(
             f"{prefix}max_wait_action has no effect with {prefix}late_after, which "
@@ -1987,6 +1999,7 @@ RemovalReason = Literal[
     "removed_by_experimenter",
     "left_experiment",
     "late",
+    "ran_out_of_time",
     "no_show",
     "left_game",
     "waited_too_long",
@@ -2159,6 +2172,14 @@ class GroupBarrier(Barrier):
         removal or sees it (``participant.sync_group_removal_reason``, or, before the round's first
         release, their trial's :attr:`~psynet.trial.main.Trial.sync_group_outcome`).
 
+    late_after_time_outs
+        Also treats a member as late, as soon as they wait here, once their latest pages with a ``time_limit``
+        have run out this many times in a row: ``1`` means the first time. ``None`` (default) never does.
+        An answer in time resets the count. ``late_action`` and ``also_leave`` apply as usual, with the
+        reason ``"ran_out_of_time"``. Requires ``late_after``, which handles members who close their page.
+        Don't use it where pages are meant to run until their time is up, such as timed free writing:
+        everyone would count as running out of time. See :ref:`sync-late-after-time-outs`.
+
     also_leave
         With ``late_action="leave_group"``, the other group types a late member also leaves, with the
         reason ``"late"``, for example ``["cohort"]`` for the cohort a pair was formed in, so that the
@@ -2320,6 +2341,7 @@ class GroupBarrier(Barrier):
         max_wait_action: Literal["fail", "leave_group"] = "fail",
         late_after: Optional[float] = None,
         late_action: Optional[LateAction] = None,
+        late_after_time_outs: Optional[int] = None,
         also_leave: Optional[Sequence[str]] = None,
         expected_wait=None,
         waiting_message=None,
@@ -2332,7 +2354,12 @@ class GroupBarrier(Barrier):
         newcomer_page=None,
     ):
         _validate_group_timeouts(
-            max_wait_action, late_after, late_action, also_leave, group_type
+            max_wait_action,
+            late_after,
+            late_action,
+            also_leave,
+            group_type,
+            late_after_time_outs,
         )
         _validate_admission_options(
             admission_point,
@@ -2358,6 +2385,7 @@ class GroupBarrier(Barrier):
         self.on_arrival_message = on_arrival_message
         self.late_after = late_after
         self.late_action = late_action
+        self.late_after_time_outs = late_after_time_outs
         self.also_leave = list(also_leave or [])
         self.stop_top_ups = bool(stop_top_ups)
         self.admission_point = bool(admission_point)
@@ -2775,7 +2803,7 @@ class GroupBarrier(Barrier):
             late_ids = (
                 {
                     participant.id
-                    for participant in self._late_between_barriers(group, waiting_ids)
+                    for participant in self._late_members(group, waiting_ids)
                 }
                 if self._waiting_members(group, waiting_participants)
                 else set()
@@ -2812,7 +2840,7 @@ class GroupBarrier(Barrier):
                 # Only pending members wait here: the group hasn't reached
                 # this barrier yet, so nobody is late for it.
                 continue
-            late = self._late_between_barriers(group, waiting_ids)
+            late = self._late_members(group, waiting_ids)
             if not late:
                 continue
             # All or nothing: a late member busy in their own request must not
@@ -2872,14 +2900,20 @@ class GroupBarrier(Barrier):
         """
         fail = self.late_action == "fail"
         left = {}
+        ran_out = set()
         for group, late, _ in removals:
             for participant in late:
+                why = "late"
+                if self._participant_is_waiting(participant):
+                    why = "ran_out_of_time"
+                    ran_out.add(participant.id)
+                participant.time_outs_in_a_row = 0
                 if fail:
-                    groups = _groups_left_on_failure(participant, group, "late")
+                    groups = _groups_left_on_failure(participant, group, why)
                 else:
                     active = participant.active_sync_groups
-                    groups = [(group, "late")] + [
-                        (active[group_type], "late")
+                    groups = [(group, why)] + [
+                        (active[group_type], why)
                         for group_type in self.also_leave
                         if group_type in active
                     ]
@@ -2900,14 +2934,23 @@ class GroupBarrier(Barrier):
                         self.id,
                         participant.id,
                     )
-                    participant.fail("timeout between barriers")
+                    participant.fail(
+                        "ran out of time"
+                        if participant.id in ran_out
+                        else "timeout between barriers"
+                    )
         for left_group, leavers in left.values():
             self._dissolve_after_late_removal(left_group, leavers)
         if fail:
             return
         for group, late, group_size in removals:
             for participant in late:
-                self._tell_removed_participant(participant, group, group_size)
+                self._tell_removed_participant(
+                    participant,
+                    group,
+                    group_size,
+                    on_next_page=participant.id in ran_out,
+                )
 
     def _dissolve_after_late_removal(self, group, late):
         """Dissolve ``group`` if losing ``late`` left it below quorum, logging a warning if that fails the rest.
@@ -2937,10 +2980,13 @@ class GroupBarrier(Barrier):
                 group.id,
             )
 
-    def _tell_removed_participant(self, participant, group, group_size, kind="late"):
+    def _tell_removed_participant(
+        self, participant, group, group_size, kind="late", on_next_page=False
+    ):
         """Show a removed participant a notice that they left their group.
 
-        A ``"late"`` notice lasts until they leave their current page;
+        A ``"late"`` notice lasts until they leave their current page,
+        unless they were removed while waiting here (``on_next_page``);
         the late removal has locked their row, so their own request is not
         leaving that page meanwhile. A ``"waited_too_long"`` notice is shown on the page
         they move on to (see :meth:`psynet.timeline.Page.consume`). A failing
@@ -2965,7 +3011,7 @@ class GroupBarrier(Barrier):
             return
         if not text:
             return
-        if kind == "waited_too_long":
+        if on_next_page or kind == "waited_too_long":
             _set_next_page_notice(participant, text)
             return
         text = str(text)
@@ -2975,8 +3021,15 @@ class GroupBarrier(Barrier):
         }
         _queue_arrival_update(participant.id, notice=text, removed=True)
 
-    def _late_between_barriers(self, group: "SyncGroup", waiting_ids) -> list:
-        """Return active members past the between-barrier timeout who are not waiting.
+    def _ran_out_of_time(self, participant) -> bool:
+        """Return whether the participant's last ``late_after_time_outs`` timed pages all ran out."""
+        return (
+            self.late_after_time_outs is not None
+            and (participant.time_outs_in_a_row or 0) >= self.late_after_time_outs
+        )
+
+    def _late_members(self, group: "SyncGroup", waiting_ids) -> list:
+        """Return active members past the between-barrier timeout, and those waiting who keep running out of time.
 
         Each admitted member is timed from the group's last barrier pass or
         from when they were admitted, whichever is later, so newcomers are
@@ -2991,10 +3044,14 @@ class GroupBarrier(Barrier):
             link.participant
             for link, late_at in self._late_times(group, waiting_ids)
             if now > late_at
+        ] + [
+            participant
+            for participant in group.active_participants
+            if participant.id in waiting_ids and self._ran_out_of_time(participant)
         ]
 
     def _late_times(self, group, waiting_ids):
-        """Return ``(link, late_at)`` for each active member who is not waiting, as :meth:`_late_between_barriers` times them."""
+        """Return ``(link, late_at)`` for each active member who is not waiting, as :meth:`_late_members` times them."""
         if self.late_after is None:
             return []
         answer_arrival = timedelta(seconds=2 * TIME_LIMIT_GRACE_SECONDS)
@@ -3033,7 +3090,7 @@ class GroupBarrier(Barrier):
         arrived = {p.id for p in locked if self._participant_is_waiting(p)}
         late_ids = {
             participant.id
-            for participant in self._late_between_barriers(group, waiting_ids | arrived)
+            for participant in self._late_members(group, waiting_ids | arrived)
         }
         return [participant for participant in locked if participant.id in late_ids]
 
@@ -5800,6 +5857,8 @@ class SyncGroup(SQLBase, SQLMixin):
               ``"group_dissolved"``: they dropped out.
             - ``"late"``: a barrier removed them for being late (with any
               ``late_action``).
+            - ``"ran_out_of_time"``: a barrier removed them for running out of
+              time on too many pages in a row (``late_after_time_outs``).
             - ``"no_show"`` or ``"left_game"``: they didn't play a
               :class:`~psynet.live_game.PlayLiveGame`'s game, or left it for
               good, and its ``absent_action`` removed them, or failed them.

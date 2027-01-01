@@ -2249,6 +2249,11 @@ class Page(Elt):
             and not self._after_trial
         )
 
+    @property
+    def _only_moves_on_by_itself(self):
+        """Whether the page gives the participant nothing to press, so that it always runs out of time."""
+        return False
+
     def _reject_impossible_answer(self, answer):
         """Return a :class:`FailedValidation` for an answer the page cannot produce.
 
@@ -2259,6 +2264,16 @@ class Page(Elt):
 
     def _accept_response(self, resp, experiment, participant):
         """Save an answer that passed validation and run ``on_complete``."""
+        if (
+            self._time_limit_counts(participant)
+            and not self._only_moves_on_by_itself
+            and participant.active_sync_groups
+        ):
+            participant.time_outs_in_a_row = (
+                (participant.time_outs_in_a_row or 0) + 1
+                if resp.time_limit_reached
+                else 0
+            )
         trial = resp.trial
         if trial is not None:
             trial.response = resp

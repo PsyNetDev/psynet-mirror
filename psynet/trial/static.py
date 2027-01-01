@@ -293,7 +293,7 @@ class StaticTrialMaker(ChainTrialMaker):
         so that in every given trial the SyncGroup works on the same node together.
         The other ``sync_group_*`` options raise an error without it.
 
-    sync_group_waiting_message, sync_group_max_wait_time, sync_group_max_wait_action, sync_group_late_after, sync_group_late_action, sync_group_also_leave, sync_group_newcomer_max_wait
+    sync_group_waiting_message, sync_group_max_wait_time, sync_group_max_wait_action, sync_group_late_after, sync_group_late_action, sync_group_late_after_time_outs, sync_group_also_leave, sync_group_newcomer_max_wait
         The message and time limits of the trial maker's own sync-group
         waits; see :class:`~psynet.trial.main.TrialMaker`.
 
@@ -416,6 +416,7 @@ class StaticTrialMaker(ChainTrialMaker):
         sync_group_max_wait_action: Literal["fail", "leave_group"] = "fail",
         sync_group_late_after: Optional[float] = None,
         sync_group_late_action: Optional[LateAction] = None,
+        sync_group_late_after_time_outs: Optional[int] = None,
         sync_group_also_leave: Optional[Sequence[str]] = None,
         sync_group_waiting_message=None,
         sync_group_newcomer_max_wait: Optional[float] = None,
@@ -539,6 +540,7 @@ class StaticTrialMaker(ChainTrialMaker):
             sync_group_max_wait_action=sync_group_max_wait_action,
             sync_group_late_after=sync_group_late_after,
             sync_group_late_action=sync_group_late_action,
+            sync_group_late_after_time_outs=sync_group_late_after_time_outs,
             sync_group_also_leave=sync_group_also_leave,
             sync_group_waiting_message=sync_group_waiting_message,
             sync_group_newcomer_max_wait=sync_group_newcomer_max_wait,
