@@ -2863,7 +2863,7 @@ def test_export_local_without_id_mentions_studies_that_it_does_not_export(
     assert ("psynet export local --id gibbs" in result.output) is not live
 
 
-def _study(root, local_id="gibbs"):
+def _study(root, local_id="gibbs", reason="shutdown"):
     """Make a study with one snapshot, two of its exports and another study's export."""
     from psynet.deployment_events import record_deployment_event
     from psynet.local_deployment import create_snapshot
@@ -2871,7 +2871,7 @@ def _study(root, local_id="gibbs"):
     launch = f"{local_id}__mode=live__launch=1"
     record_deployment_event(root, "deploy.ready", local_id, deployment_id=launch)
     create_snapshot(
-        root, local_id, "shutdown", launch, exporter=lambda path: _write_archive(path)
+        root, local_id, reason, launch, exporter=lambda path: _write_archive(path)
     )
     for name, deployment_id in [
         ("latest", launch),
@@ -2921,6 +2921,7 @@ def deploy_local(tmp_path, monkeypatch):
     from psynet import command_line
 
     calls = Mock()
+    calls.refuse.side_effect = lambda: nullcontext()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("psynet.services.ensure_local_services", Mock())
     for name, value in {
@@ -2930,6 +2931,7 @@ def deploy_local(tmp_path, monkeypatch):
         "empty_local_database": calls.empty,
         "_run_local": calls.run,
         "_save_stopped_local_deployment": Mock(),
+        "_refuse_if_local_server_running": calls.refuse,
     }.items():
         monkeypatch.setattr(command_line, name, value)
 
@@ -2946,7 +2948,7 @@ def test_deploy_local_reset_saves_then_empties_then_starts(deploy_local, tmp_pat
     _study(tmp_path)
     result, calls = deploy_local("--id", "gibbs", "--reset")
     assert result.exit_code == 0, result.output
-    assert calls == ["protect", "empty", "run"]
+    assert calls == ["protect", "refuse", "empty", "run"]
     assert "gibbs-old-" in result.output
     assert list_snapshots(tmp_path, "gibbs") == []
 
@@ -2965,16 +2967,30 @@ def test_deploy_local_choosing_a_new_database_also_resets(
     assert list_snapshots(tmp_path, "gibbs") == []
 
 
-def test_deploy_local_keeps_data_that_it_has_just_adopted(deploy_local, tmp_path):
+@pytest.mark.parametrize("adopted", [True, False])
+def test_deploy_local_only_keeps_data_that_it_has_just_adopted(
+    deploy_local, tmp_path, adopted
+):
     from psynet.local_deployment import list_snapshots
 
-    _study(tmp_path)
+    _study(tmp_path, reason="adopt-existing" if adopted else "shutdown")
     result, calls = deploy_local(
         "--id", "gibbs", "--adopt-existing", "--snapshot", "none"
     )
     assert result.exit_code == 0, result.output
+    assert ("empty" in calls) is not adopted
+    assert len(list_snapshots(tmp_path, "gibbs")) == int(adopted)
+
+
+def test_an_old_run_cannot_be_reset(deploy_local, tmp_path):
+    from psynet.local_deployment import list_snapshots
+
+    old_id = "gibbs-old-2026-12-31-1432"
+    _study(tmp_path, old_id)
+    result, calls = deploy_local("--id", old_id, "--reset")
+    assert result.exit_code == 1 and "use another ID" in result.output
     assert "empty" not in calls
-    assert len(list_snapshots(tmp_path, "gibbs")) == 1
+    assert len(list_snapshots(tmp_path, old_id)) == 1
 
 
 @pytest.mark.parametrize(
@@ -3040,11 +3056,13 @@ def test_missing_asset_files_finds_missing_and_incomplete_files(tmp_path):
     assert missing_asset_files(Mock(path=archive)) == (["cut.wav", "gone.wav"], 3)
 
 
-def test_an_interrupted_reset_is_finished_by_the_next_one(tmp_path, monkeypatch):
+@pytest.mark.parametrize("exported_since", [False, True])
+def test_a_reset_works_after_an_interrupted_one(tmp_path, monkeypatch, exported_since):
     from psynet import local_deployment
     from psynet.local_deployment import list_snapshots, set_aside_local_deployment
 
     _study(tmp_path)
+    exports = tmp_path / "exports"
     rename = os.rename
 
     def interrupted(source, target):
@@ -3052,15 +3070,17 @@ def test_an_interrupted_reset_is_finished_by_the_next_one(tmp_path, monkeypatch)
             raise KeyboardInterrupt
         rename(source, target)
 
-    monkeypatch.setattr(local_deployment, "record_deployment_event", Mock())
     monkeypatch.setattr(local_deployment.os, "rename", interrupted)
     with pytest.raises(KeyboardInterrupt):
         set_aside_local_deployment(tmp_path, "gibbs")
     monkeypatch.undo()
     assert len(list_snapshots(tmp_path, "gibbs")) == 1
 
+    if exported_since:
+        shutil.copytree(next(exports.glob("gibbs-old-*/latest")), exports / "latest")
     old_id = set_aside_local_deployment(tmp_path, "gibbs")
-    assert (tmp_path / "exports" / old_id / "latest").is_dir()
+    assert not (exports / "latest").exists()
+    assert list_snapshots(tmp_path, "gibbs") == []
     assert len(list_snapshots(tmp_path, old_id)) == 1
 
 

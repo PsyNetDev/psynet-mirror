@@ -2972,16 +2972,19 @@ def deploy__local(
                     )
                 except ValueError as error:
                     raise click.ClickException(str(error)) from error
+                existing = list_snapshots(experiment_path, local_id)
+                # Data that has only just been adopted belongs under this ID.
+                adopted = (
+                    adopt_existing
+                    and existing
+                    and existing[-1].reason == "adopt-existing"
+                )
+                # Starting again always sets earlier data aside, so that it
+                # can't be mistaken for the new run's.
                 if reset or (
-                    # Starting again always sets earlier data aside, so that it
-                    # can't be mistaken for the new run's. Data that has only
-                    # just been adopted is what the user wants under this ID.
                     selected_snapshot is None
-                    and not adopt_existing
-                    and (
-                        list_snapshots(experiment_path, local_id)
-                        or snapshot_problems(experiment_path, local_id)
-                    )
+                    and not adopted
+                    and (existing or snapshot_problems(experiment_path, local_id))
                 ):
                     _reset_local_deployment(experiment_path, local_id)
                 if selected_snapshot is not None:
@@ -3071,6 +3074,11 @@ def _reset_local_deployment(experiment_path, local_id):
             f"There is no data to reset for local deployment '{local_id}'. Check the "
             "ID, or leave out --reset to start it."
         )
+    if is_set_aside(local_id):
+        raise click.ClickException(
+            f"'{local_id}' is an old run that was set aside by a reset, so it can't be "
+            "reset. To start with a new database, use another ID."
+        )
     snapshots = list_snapshots(experiment_path, local_id)
     participants = snapshots[-1].participant_count if snapshots else None
     if not user_confirms(
@@ -3080,7 +3088,11 @@ def _reset_local_deployment(experiment_path, local_id):
         + " and its exports are set aside, not deleted. Continue?"
     ):
         raise click.ClickException("Cancelled. Nothing was reset.")
-    with snapshot_export_lock(experiment_path, f"reset '{local_id}'"):
+    # The study may be running on another database.
+    with (
+        _refuse_if_local_server_running(),
+        snapshot_export_lock(experiment_path, f"reset '{local_id}'"),
+    ):
         try:
             empty_local_database()
         except DatabaseInUseError as error:

@@ -99,7 +99,8 @@ old run, use its own ID. The export goes in the old run's folder, not in
 
     psynet export local --id gibbs-old-2026-12-31-1432
 
-To carry on with the old run, use the same ID with ``psynet deploy local``.
+To carry on with the old run, use the same ID with ``psynet deploy local``. An old
+run can't be reset again.
 Participants are numbered from 1 in both runs, so keep the two exports apart
 when you analyze them.
 

@@ -197,23 +197,6 @@ def is_set_aside(local_id: str) -> bool:
     return SET_ASIDE_ID_PATTERN.search(local_id) is not None
 
 
-def _set_aside_id(root: Path, local_id: str, resets: list[dict]) -> str:
-    """Return the ID for a run to set aside: a new one, unless a reset was interrupted.
-
-    A reset moves the exports, records itself, and then moves the snapshots.
-    """
-    recorded = {event.get("set_aside_as") for event in resets}
-    for path in sorted((root / "exports").glob(f"{local_id}-old-*")):
-        if is_set_aside(path.name) and path.name not in recorded:
-            return path.name
-    stem = f"{local_id}-old-{datetime.now():%Y-%m-%d-%H%M}"
-    old_id, attempt = stem, 1
-    while old_id in recorded or snapshots_directory(root, old_id).exists():
-        attempt += 1
-        old_id = f"{stem}-{attempt}"
-    return old_id
-
-
 @contextmanager
 def snapshot_export_lock(experiment_path: Path | str, action: str):
     """Keep a reset and an export of a snapshot from overlapping.
@@ -248,9 +231,14 @@ def set_aside_local_deployment(experiment_path: Path | str, local_id: str) -> st
     launches = {event.get("deployment_id") for event in events}
     launches |= {snap.deployment_id for snap in list_snapshots(root, local_id)}
     launches.discard(None)
-    old_id = _set_aside_id(root, local_id, resets)
 
     exports = root / "exports"
+    stem = f"{local_id}-old-{datetime.now():%Y-%m-%d-%H%M}"
+    old_id, attempt = stem, 1
+    # Never reuse an ID, even if a reset was interrupted after taking it.
+    while snapshots_directory(root, old_id).exists() or (exports / old_id).exists():
+        attempt += 1
+        old_id = f"{stem}-{attempt}"
     for export in [exports / "latest", *sorted((exports / "history").glob("*"))]:
         try:
             manifest = json.loads((export / "manifest.json").read_text("utf-8"))
@@ -278,7 +266,8 @@ def _follow_reset(owner: DatabaseOwner) -> DatabaseOwner:
     """
     if not owner.managed:
         return owner
-    for event in load_deployment_events(owner.experiment_path):
+    # The latest one counts: an earlier one may have been interrupted.
+    for event in reversed(load_deployment_events(owner.experiment_path)):
         if (
             event.get("event") == "deploy.reset"
             and event.get("id") == owner.local_id
