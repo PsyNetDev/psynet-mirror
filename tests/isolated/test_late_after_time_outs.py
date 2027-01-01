@@ -9,6 +9,7 @@ from dallinger.models import timenow
 from psynet.end import UnsuccessfulEndLogic
 from psynet.experiment import get_experiment
 from psynet.modular_page import ModularPage, NullControl
+from psynet.page import WaitPage
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.sync import GroupBarrier, Regrouper, SimpleGrouper
 
@@ -54,11 +55,13 @@ def _team(exp, size=3):
     return members
 
 
-def _answer(exp, participant, *, in_time, time_limit=10, feedback=False, control=None):
+def _answer(
+    exp, participant, *, in_time, time_limit=10, feedback=False, control=None, page=None
+):
     """Answer a page, or leave it until its time runs out."""
     # Test arrivals skip the timeline step that ends a barrier's waiting.
     participant.waiting_barrier_id = None
-    page = ModularPage(
+    page = page or ModularPage(
         "choose", "Pick", control, time_limit=time_limit, time_estimate=5
     )
     page._after_trial = feedback
@@ -113,6 +116,9 @@ def test_a_member_is_removed_without_waiting_for_the_others(
     barrier = _barrier(1)
     quiet, second, third = _team(exp)
     _answer(exp, quiet, in_time=False)
+    # So they aren't given anything to do while they wait.
+    assert barrier.would_release([quiet])
+    assert not barrier.would_release([second])
     _arrive(exp, barrier, [quiet])
     assert quiet.sync_group_removal_reason("team") == "ran_out_of_time"
     assert set(second.sync_group.active_participants) == {second, third}
@@ -135,6 +141,7 @@ def test_only_an_answer_in_time_resets_the_count(in_experiment_directory, db_ses
     _answer(exp, quiet, in_time=False, feedback=True)
     _answer(exp, quiet, in_time=True, feedback=True)
     _answer(exp, quiet, in_time=True, time_limit=None)
+    _answer(exp, quiet, in_time=True, page=WaitPage(2, time_limit=10))
     assert quiet.time_outs_in_a_row == 1
     assert quiet.in_sync_group("team")
 
@@ -158,6 +165,20 @@ def test_a_member_away_after_a_time_out_is_recorded_as_late(
     db_session.commit()
     _arrive(exp, barrier, others)
     assert away.sync_group_removal_reason("team") == "late"
+    # They may still be in other groups, whose barriers go on counting.
+    assert away.time_outs_in_a_row == 1
+
+
+@in_consents_experiment
+@pytest.mark.parametrize("n", [2, None])
+def test_each_timed_page_in_a_round_counts(in_experiment_directory, db_session, n):
+    exp = get_experiment()
+    quiet, *others = members = _team(exp)
+    for _ in range(2):
+        for participant in members:
+            _answer(exp, participant, in_time=participant is not quiet)
+    _arrive(exp, _barrier(n), members)
+    assert quiet.in_sync_group("team") is (n is None)
 
 
 @in_consents_experiment
@@ -229,6 +250,10 @@ def test_the_count_survives_regrouping(in_experiment_directory, db_session):
         ({"late_after_time_outs": 1}, "needs late_after too"),
         (
             {"late_after_time_outs": 0, "late_after": 5, "late_action": "fail"},
+            "at least 1",
+        ),
+        (
+            {"late_after_time_outs": True, "late_after": 5, "late_action": "fail"},
             "at least 1",
         ),
     ],

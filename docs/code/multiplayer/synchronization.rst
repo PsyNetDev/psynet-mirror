@@ -1369,7 +1369,8 @@ the maximum waiting time:
     The count is of pages, not rounds, so a round with two timed pages can
     add two. It counts every page with a ``time_limit`` that a member reaches
     while in a group, and it carries on when they move to another group. An
-    answer in time sets it back to zero. Waiting pages, a trial's feedback
+    answer in time sets it back to zero, and so does leaving a group for this
+    reason. Waiting pages, a trial's feedback
     pages, pages without a time limit and notices with no button to press leave
     it alone. A page with only a Next button counts.
 

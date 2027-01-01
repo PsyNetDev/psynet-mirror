@@ -233,7 +233,8 @@ feedback pages leave it alone (``Page._time_limit_counts``; the feedback page
 maker marks the pages it makes with ``_after_trial``, as does
 :meth:`~psynet.trial.main.TrialMaker.show_after_trial`). The same pages add to
 or reset ``Participant.time_outs_in_a_row``, which ``late_after_time_outs``
-reads. Barriers don't clear that one, so it can't be worked out from the other.
+reads, but only while the participant is in a group, and not pages with nothing
+to press (``Page._only_moves_on_by_itself``). Barriers don't clear that one, so it can't be worked out from the other.
 Hold overlays for members who are already waiting are still sent with the
 update, so their counts can lag until the next arrival.
 

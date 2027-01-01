@@ -226,6 +226,7 @@ class WaitPage(Page):
     """
 
     content = "Please wait, the experiment should continue shortly..."
+    _only_moves_on_by_itself = True
 
     def __init__(self, wait_time: float, content=None, **kwargs):
         assert wait_time >= 0
