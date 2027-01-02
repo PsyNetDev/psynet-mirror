@@ -268,6 +268,12 @@
 /* Page and content surface                                            */
 /* ------------------------------------------------------------------ */
 
+/* Bootstrap scrolls smoothly, and Chromium would finish a scroll that is under
+   way when the page changes on the new page. */
+:root {
+    scroll-behavior: auto;
+}
+
 body {
     background-color: var(--psynet-page-bg);
     color: var(--psynet-text);
