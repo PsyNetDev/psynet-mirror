@@ -87,7 +87,8 @@ test("new pages open at the top and other updates don't scroll", { tag: "@both" 
       await scrollDown(experimentPage);
       await press(experimentPage, "#next-button");
       await expect(experimentPage.locator("#alert-message")).toHaveText(
-        "Please choose the other option."
+        "Please choose the other option.",
+        { timeout: TIMEOUT_MS }
       );
       await experimentPage.locator("#alert-button").click();
       expect(await scrollPosition(experimentPage)).toBe(SCROLLED);

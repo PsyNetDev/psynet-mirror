@@ -769,6 +769,8 @@ Key implementation and test locations
 * ``tests/isolated/test_timeline.py`` — render/fragment contracts.
 * ``tests/playwright/inplace_timeline_transitions.spec.js`` — browser lifecycle
   and failure boundaries.
+* ``tests/playwright/scroll_position.spec.js`` — which page changes scroll to
+  the top.
 * ``tests/playwright/managed_page_javascript.spec.js`` — managed JavaScript in
   both transition modes.
 * ``tests/playwright/legacy_page_javascript.spec.js`` — deprecated ``scripts``
