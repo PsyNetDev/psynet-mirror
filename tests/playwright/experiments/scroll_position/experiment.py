@@ -74,7 +74,7 @@ class Exp(psynet.experiment.Experiment):
         trial("Trial two"),
         long_page("Page before the waiting pages"),
         # As when a loop shows a waiting page again until something is ready.
-        WaitPage(3, content=long_html("Waiting page")),
-        WaitPage(3, content=long_html("Next waiting page")),
+        WaitPage(6, content=long_html("Waiting page")),
+        WaitPage(6, content=long_html("Next waiting page")),
         long_page("Last page"),
     )

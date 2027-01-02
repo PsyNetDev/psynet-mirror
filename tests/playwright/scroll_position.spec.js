@@ -2,6 +2,7 @@ const path = require("path");
 const { test, expect } = require("./fixtures");
 
 const {
+  assertExpectedTimelinePathActive,
   clickNextAndWait,
   completeInitialGateway,
   waitForAnswersSent,
@@ -20,12 +21,14 @@ async function waitForTitle(page, title) {
 
 const SCROLLED = 500;
 
+// Read at once: a smooth scroll would still be at the start, and could carry on
+// after the page changes.
 async function scrollDown(page) {
-  await page.evaluate(
-    (top) => window.scrollTo({ top, behavior: "instant" }),
-    SCROLLED
-  );
-  expect(await scrollPosition(page)).toBe(SCROLLED);
+  const position = await page.evaluate((top) => {
+    window.scrollTo(0, top);
+    return Math.round(window.scrollY);
+  }, SCROLLED);
+  expect(position).toBe(SCROLLED);
 }
 
 // Playwright's click() scrolls the button into view first, and a page's height
@@ -45,6 +48,7 @@ test("new pages open at the top and other updates don't scroll", { tag: "@both" 
   await withExperiment(page, context, experimentDir, async (experimentPage) => {
     await completeInitialGateway(experimentPage);
     await waitForTitle(experimentPage, "First page");
+    await assertExpectedTimelinePathActive(experimentPage);
     // Otherwise every new page is a reload, which opens at the top.
     const inPlace = await experimentPage.evaluate(
       () => window.psynetTemplateData.flags.inplaceTimelineTransitions
@@ -98,7 +102,6 @@ test("new pages open at the top and other updates don't scroll", { tag: "@both" 
     });
 
     await test.step("a page that shows the next trial itself stays where it is", async () => {
-      await scrollDown(experimentPage);
       await clickNextAndWait(experimentPage, TIMEOUT_MS);
       await waitForTitle(experimentPage, "Trial one");
       expect(await scrollPosition(experimentPage)).toBe(0);

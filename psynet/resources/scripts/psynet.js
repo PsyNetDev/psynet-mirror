@@ -2324,8 +2324,8 @@
       psynet.commitTimelineFragment(fragment);
       if (!stillWaiting) {
         // Start the new page at the top, as a reload would. Before its scripts
-        // run, so that they can still scroll or focus something. "instant"
-        // overrides Bootstrap's smooth scrolling.
+        // run, so that they can still scroll or focus something. "instant" is for
+        // pages whose own CSS scrolls smoothly.
         window.scrollTo({ top: 0, left: 0, behavior: "instant" });
       }
       try {
