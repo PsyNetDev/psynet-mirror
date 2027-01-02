@@ -1036,13 +1036,18 @@ See :doc:`/reference/api/async_job`.
 --------------------------------
 
 Search scripts and notes for ``--assets all``, ``--legacy``,
-``--anonymize``, ``psynet.zip``, ``database.zip``, ``extra_var``,
+``--anonymize``, ``--path``, ``psynet.zip``, ``database.zip``, ``extra_var``,
 ``claim_var``, ``export_classes_to_skip`` and ``min_group_size``.
 
 * ``psynet export`` writes one archive to ``exports/latest/`` and keeps
   earlier exports under ``exports/history/``. Table CSVs are in a flat
   ``database/`` folder, with pseudonymous participant IDs; recruiter IDs are
   in ``participant_identifiers.csv``.
+* ``--path`` replaces the whole folder instead of adding files to it. PsyNet
+  asks first if the folder already holds files. Add ``--overwrite`` to scripts
+  that export to the same folder repeatedly, because they stop if nobody can
+  answer. Point scripts that export into a folder with other files at a new
+  one.
 * ``--assets`` takes ``collected`` (the default: files created during the
   study) or ``none``. ``--assets all``, ``--legacy`` and ``--anonymize`` are
   removed, and stimuli declared in the timeline are not exported.

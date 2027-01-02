@@ -39,8 +39,11 @@ import csv
 import json
 import os
 import shutil
+import stat
 import subprocess
+import tempfile
 import zipfile
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -315,10 +318,64 @@ def _read_manifest_member(archive: zipfile.ZipFile) -> dict:
 ##############
 
 
-def staging_path_for(destination: str) -> Path:
-    """Return a staging directory beside ``destination`` on the same filesystem."""
+@contextmanager
+def private_staging(destination: str):
+    """Yield a path to build an export at, then delete whatever is still there.
+
+    It is beside ``destination``, so that publishing is a rename, but inside a
+    folder that only the current user can open, as exports hold participant data.
+    """
     destination = Path(os.path.expanduser(destination)).absolute()
-    return destination.with_name(f".{destination.name}.incoming-{os.getpid()}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    private_folder = tempfile.mkdtemp(
+        prefix=f".{destination.name}.incoming-", dir=destination.parent
+    )
+    try:
+        yield os.path.join(private_folder, "export")
+    finally:
+        _delete_folder(private_folder)
+
+
+def _delete_folder(folder) -> None:
+    """Delete ``folder`` even if it or folders in it are read-only."""
+    try:
+        for path, _, _ in os.walk(folder):
+            if not os.access(path, os.W_OK | os.X_OK):
+                with suppress(OSError):
+                    os.chmod(path, stat.S_IRWXU)
+        shutil.rmtree(folder, ignore_errors=True)
+    except KeyboardInterrupt:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    finally:
+        if os.path.exists(folder):
+            logger.warning(
+                "Could not delete all of %s. It may hold participant data, so "
+                "delete it yourself.",
+                folder,
+            )
+
+
+#: Names PsyNet writes at the top level of an export, plus macOS's ``.DS_Store``.
+_EXPORT_CONTENTS = {
+    "assets",
+    "basic_data",
+    "basic_data.json",
+    "database",
+    "logs.jsonl",
+    "lucid_entrant_identifiers.csv",
+    "manifest.json",
+    "participant_identifiers.csv",
+    ".DS_Store",
+}
+
+
+def unrecognized_export_contents(folder: str) -> list[str]:
+    """Return the names in ``folder`` that PsyNet doesn't write there itself.
+
+    Use this only to inform: scripts may add files of their own to an export.
+    """
+    return sorted(set(os.listdir(folder)) - _EXPORT_CONTENTS)
 
 
 def publish_export(
@@ -326,6 +383,7 @@ def publish_export(
     destination: str,
     *,
     rotate_history: Optional[Callable[[str], Optional[str]]] = None,
+    overwrite: bool = False,
 ) -> str:
     """Move a completed staging tree to ``destination`` without risking the old one.
 
@@ -334,9 +392,12 @@ def publish_export(
     rotate_history :
         Optional callable that archives an existing export at ``destination``
         and returns where it was moved to (see
-        :meth:`psynet.experiment.Experiment.rotate_export_history`). When
-        omitted, an existing destination is displaced to a temporary sibling and
-        removed only once the new export is in place.
+        :meth:`psynet.experiment.Experiment.rotate_export_history`).
+    overwrite :
+        Without ``rotate_history``, replace whatever is at ``destination``. It
+        is displaced to a temporary sibling and removed only once the new
+        export is in place. By default, publishing fails if ``destination``
+        exists and isn't an empty folder.
 
     Notes
     -----
@@ -354,14 +415,27 @@ def publish_export(
     displaced = None
     rotated = None
     if target.exists():
+        # Keep a private folder private, as exports hold participant data.
+        # Only remove permissions: the new folder may have another group.
+        mode = stat.S_IMODE(staging.stat().st_mode)
+        old = target.stat()
+        allowed = old.st_mode
+        if staging.stat().st_gid != old.st_gid:  # Treat the new group as others.
+            allowed &= ~stat.S_IRWXG | (allowed & stat.S_IRWXO) << 3
+        shared_mode = mode & allowed | stat.S_IRWXU
+        if shared_mode != mode:
+            staging.chmod(shared_mode)
         if rotate_history is not None:
             rotated = rotate_history(str(target))
-        else:
+        elif overwrite:
             displaced = target.with_name(f".{target.name}.superseded-{os.getpid()}")
             shutil.rmtree(displaced, ignore_errors=True)
             target.rename(displaced)
 
     try:
+        # Finder adds this file to folders that people open. Anything else in the
+        # target, or a target that is itself a file, makes os.replace fail.
+        (target / ".DS_Store").unlink(missing_ok=True)
         os.replace(str(staging), str(target))
     except (OSError, KeyboardInterrupt) as exc:
         previous = displaced or (Path(rotated) if rotated else None)
@@ -386,7 +460,7 @@ def publish_export(
             raise
         raise TransferError(f"Could not publish the export to {target}: {exc}") from exc
     if displaced is not None:
-        shutil.rmtree(displaced, ignore_errors=True)
+        _delete_folder(displaced)
     return str(target)
 
 

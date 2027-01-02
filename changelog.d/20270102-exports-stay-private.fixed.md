@@ -1,0 +1,1 @@
+`psynet export` no longer lets other users of a shared computer read an export while it is being built, and keeps a private destination folder private, including from a different group. It also deletes its temporary folders after Ctrl-C, and after replacing a read-only export, so a later deployment can't upload them.

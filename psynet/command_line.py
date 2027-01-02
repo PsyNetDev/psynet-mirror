@@ -4116,8 +4116,22 @@ def _warn_deprecated_export_options(
 
 
 def export_arguments(func):
-    args = [
-        click.option("--path", default=None, help="Path to export directory"),
+    """Add the options shared by the export commands, and check ``--path`` first."""
+    options = [
+        click.option(
+            "--path",
+            default=None,
+            help=(
+                "Folder to export into instead of exports/latest. If it already "
+                "holds files, PsyNet asks before replacing the whole folder."
+            ),
+        ),
+        click.option(
+            "--overwrite",
+            is_flag=True,
+            default=False,
+            help="Replace the whole --path folder without asking.",
+        ),
         click.option(
             "--assets",
             default="collected",
@@ -4175,9 +4189,73 @@ def export_arguments(func):
             help="Deprecated compatibility option with no effect",
         ),
     ]
-    for arg in args:
-        func = arg(func)
-    return func
+
+    @functools.wraps(func)
+    def with_checked_path(*args, path=None, overwrite=False, **kwargs):
+        if path is not None:
+            path, overwrite = _check_export_path(path, overwrite)
+        return func(*args, path=path, overwrite=overwrite, **kwargs)
+
+    for option in options:
+        with_checked_path = option(with_checked_path)
+    return with_checked_path
+
+
+def _check_export_path(path, overwrite):
+    """Settle whether ``--path`` may be replaced, before any other export work.
+
+    Returns
+    -------
+    tuple
+        ``(path, overwrite)``: the folder with symbolic links resolved, and
+        whether the user agreed to replace what is in it.
+    """
+    from .export.client import unrecognized_export_contents
+
+    path = Path(path).expanduser().resolve()
+    if not path.exists():
+        return str(path), overwrite
+    if not path.is_dir():
+        raise click.ClickException(f"{path} is a file. Choose a folder for --path.")
+    experiment = Path.cwd()
+    if any(path.samefile(folder) for folder in (experiment, *experiment.parents)):
+        raise click.ClickException(
+            f"Exporting to {path} would delete this experiment's own folder. "
+            "Choose another folder for --path."
+        )
+    if os.path.ismount(path):
+        # macOS would move the whole mount aside and export to the disk beneath it.
+        raise click.ClickException(
+            f"{path} is a mounted drive or volume, which can't be replaced. Choose a "
+            f"folder inside it, such as {path / 'export'}."
+        )
+    if set(os.listdir(path)) <= {".DS_Store"}:  # Empty, as far as Finder shows.
+        return str(path), overwrite
+
+    unrecognized = unrecognized_export_contents(path)
+    if unrecognized:
+        names = ", ".join(unrecognized[:3])
+        if len(unrecognized) > 3:
+            names += f" and {len(unrecognized) - 3} more"
+        click.echo(
+            f"WARNING: {path} contains items that PsyNet doesn't recognize as part "
+            f"of an export: {names}. Overwriting the folder deletes them.",
+            err=True,
+        )
+    if not overwrite:
+        if not (_stdin_is_interactive() and _stderr_is_interactive()):
+            raise click.ClickException(
+                f"{path} already exists. Pass --overwrite to replace the whole "
+                "folder, or choose a new or empty folder."
+            )
+        if not click.confirm(
+            f"{path} already exists. Overwrite it? This replaces the whole folder, "
+            "including any files you added.",
+            err=True,  # Visible even if the output goes to a log file.
+        ):
+            click.echo("Export cancelled.", err=True)
+            raise click.exceptions.Exit(1)
+    return str(path), True
 
 
 @psynet.group("export")
@@ -4278,6 +4356,7 @@ def export_(
     transfer="auto",
     allow_project_mismatch=False,
     pending_jobs=None,
+    overwrite=False,
     **kwargs,
 ):
     """
@@ -4322,6 +4401,9 @@ def export_(
     ``pending_jobs`` is a remote app's async job summary, taken before the
     export (see :func:`_fetch_ssh_pending_async_jobs`); local exports read their
     own. A warning about pending jobs ends the output.
+
+    ``overwrite`` allows an existing ``path`` to be replaced. The commands ask
+    the user first (see :func:`_check_export_path`); this function doesn't.
     """
     anonymize = kwargs.pop("anonymize", None)
     _warn_deprecated_export_options(
@@ -4340,7 +4422,10 @@ def export_(
 
     from .export.service import validate_asset_mode
 
-    assets = validate_asset_mode(assets)
+    try:
+        assets = validate_asset_mode(assets)
+    except ValueError as exc:
+        raise click.BadParameter(str(exc), param_hint="'--assets'") from exc
 
     experiment_class = import_local_experiment()["class"]
 
@@ -4359,33 +4444,30 @@ def export_(
     rotate_history = experiment_class.rotate_export_history if path is None else None
     path = experiment_class.export_path() if path is None else os.path.expanduser(path)
 
-    from .export.client import TransferError, publish_export, staging_path_for
+    from .export.client import TransferError, private_staging, publish_export
 
-    staging = staging_path_for(path)
-    shutil.rmtree(staging, ignore_errors=True)
     try:
-        if local:
-            pending_jobs = _build_local_export(str(staging), assets)
-        else:
-            _fetch_remote_export(
-                experiment_class,
-                str(staging),
-                app=app,
-                server=server,
-                docker_ssh=docker_ssh,
-                config=config,
-                assets=assets,
-                transfer=transfer,
-                allow_project_mismatch=allow_project_mismatch,
+        with private_staging(path) as staging:
+            if local:
+                pending_jobs = _build_local_export(staging, assets)
+            else:
+                _fetch_remote_export(
+                    experiment_class,
+                    staging,
+                    app=app,
+                    server=server,
+                    docker_ssh=docker_ssh,
+                    config=config,
+                    assets=assets,
+                    transfer=transfer,
+                    allow_project_mismatch=allow_project_mismatch,
+                )
+            published = publish_export(
+                staging, path, rotate_history=rotate_history, overwrite=overwrite
             )
-        published = publish_export(str(staging), path, rotate_history=rotate_history)
     except TransferError as exc:
-        shutil.rmtree(staging, ignore_errors=True)
         log(str(exc))
         raise click.Abort from exc
-    except Exception:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
 
     log(f"Export complete. You can find your results at: {published}")
     _warn_export_misses_pending_jobs(pending_jobs)
@@ -5115,6 +5197,11 @@ def _confirm_deployment(question):
 def _stdin_is_interactive():
     """Return whether stdin is a terminal, so the user can answer a prompt."""
     return sys.stdin.isatty()
+
+
+def _stderr_is_interactive():
+    """Return whether stderr is a terminal, so the user can see a prompt there."""
+    return sys.stderr.isatty()
 
 
 def _confirm_destroy_with_pending_jobs(
@@ -6537,9 +6624,8 @@ def _run_simulate(ctx, n_bots=None):
 
     export_path = resolve_audit_artifact_path(SIMULATED_EXPORT_PATH)
     ctx.invoke(test__local, n_bots=n_bots)
-    staging = Path(
-        tempfile.mkdtemp(prefix=".simulated_export.", dir=export_path.parent)
-    )
+    temporary = tempfile.mkdtemp(prefix=".simulated_export.", dir=export_path.parent)
+    staging = Path(temporary, "export")
     try:
         ctx.invoke(
             export__local,
@@ -6551,7 +6637,7 @@ def _run_simulate(ctx, n_bots=None):
             raise click.ClickException(f"Simulate produced no files in {staging}.")
         _replace_directory(staging, export_path)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(temporary, ignore_errors=True)
     click.echo(f"Simulated export: {export_path}")
     mark_audit_artifact_present(SIMULATED_EXPORT_PATH)
 
