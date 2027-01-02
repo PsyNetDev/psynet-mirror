@@ -275,6 +275,11 @@ PsyNet:
 
 PsyNet validates the fragment shape, preloads linked stylesheets, applies
 page-local styles, and replaces the four persistent timeline elements.
+It then scrolls to the top, before the new page's scripts run, so that they can
+still scroll or focus something. It doesn't scroll when one ``WaitPage`` replaces
+another, as a loop may do every few seconds. Timeline holds without a ``waiting_screen``,
+rejected answers, same-session updates and trials that a ``JSPage`` shows itself
+keep the page, so they don't scroll either.
 
 3. Activate the new page
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -764,6 +769,8 @@ Key implementation and test locations
 * ``tests/isolated/test_timeline.py`` — render/fragment contracts.
 * ``tests/playwright/inplace_timeline_transitions.spec.js`` — browser lifecycle
   and failure boundaries.
+* ``tests/playwright/scroll_position.spec.js`` — which page changes scroll to
+  the top.
 * ``tests/playwright/managed_page_javascript.spec.js`` — managed JavaScript in
   both transition modes.
 * ``tests/playwright/legacy_page_javascript.spec.js`` — deprecated ``scripts``
