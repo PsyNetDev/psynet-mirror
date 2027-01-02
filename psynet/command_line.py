@@ -4242,9 +4242,10 @@ def _check_export_path(path, overwrite):
                 f"{path} already exists. Pass --overwrite to replace the whole "
                 "folder, or choose a new or empty folder."
             )
-        if not user_confirms(
+        if not click.confirm(
             f"{path} already exists. Overwrite it? This replaces the whole folder, "
-            "including any files you added."
+            "including any files you added.",
+            err=True,  # Visible even if the output goes to a log file.
         ):
             click.echo("Export cancelled.", err=True)
             raise click.exceptions.Exit(1)
@@ -4437,11 +4438,7 @@ def export_(
     rotate_history = experiment_class.rotate_export_history if path is None else None
     path = experiment_class.export_path() if path is None else os.path.expanduser(path)
 
-    from .export.client import (
-        TransferError,
-        publish_export,
-        staging_path_for,
-    )
+    from .export.client import TransferError, publish_export, staging_path_for
 
     staging = staging_path_for(path)
     shutil.rmtree(staging, ignore_errors=True)
@@ -4460,9 +4457,6 @@ def export_(
                 transfer=transfer,
                 allow_project_mismatch=allow_project_mismatch,
             )
-        published = publish_export(
-            str(staging), path, rotate_history=rotate_history, overwrite=overwrite
-        )
     except TransferError as exc:
         shutil.rmtree(staging, ignore_errors=True)
         log(str(exc))
@@ -4470,6 +4464,15 @@ def export_(
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+
+    try:
+        published = publish_export(
+            str(staging), path, rotate_history=rotate_history, overwrite=overwrite
+        )
+    except (TransferError, OSError) as exc:
+        raise click.ClickException(
+            f"{exc}\nThe new export is complete, and was kept at {staging}."
+        ) from exc
 
     log(f"Export complete. You can find your results at: {published}")
     _warn_export_misses_pending_jobs(pending_jobs)

@@ -44,7 +44,8 @@ A new export is assembled in a temporary directory and moved into place only
 once it is complete and validated. The previous ``exports/latest/`` then
 moves to ``exports/history/<timestamp>/``. With ``--path``, the whole
 folder is replaced, not moved to history, so any files you added to it are
-deleted. PsyNet warns you if the folder holds files it doesn't recognize, and
+deleted. If the path is a symbolic link, the folder it points to is replaced.
+PsyNet warns you if the folder holds files it doesn't recognize, and
 never replaces the experiment folder or a folder containing it. To export to
 a mounted drive or volume, name a folder inside it. A failed or
 interrupted export leaves the previous export intact; if both publishing the

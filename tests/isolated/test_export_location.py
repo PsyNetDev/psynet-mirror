@@ -237,9 +237,15 @@ def test_export_warns_about_files_it_does_not_recognize(run_export, full_folder)
     for name in ("a.txt", "b.txt", "c.txt", "d.txt", "e.txt"):
         (full_folder / name).write_text("mine")
 
-    for args, answer in ([], "n\n"), ([], None), (["--overwrite"], None):
-        result, _ = run_export("--path", full_folder, *args, answer=answer)
+    for args, answer, exports in [
+        ([], "n\n", False),
+        ([], None, False),
+        ([], "y\n", True),
+        (["--overwrite"], None, True),
+    ]:
+        result, export = run_export("--path", full_folder, *args, answer=answer)
         assert "part of an export: a.txt, b.txt, c.txt and 2 more." in result.output
+        assert bool(export) is exports
 
 
 def test_export_never_replaces_the_experiment_folder_or_a_file(tmp_path, run_export):
@@ -267,6 +273,22 @@ def test_export_through_a_link_replaces_the_linked_folder(
     _, export = run_export("--path", link, "--overwrite")
 
     assert export["path"] == str(full_folder.resolve())
+
+
+def test_a_finished_export_is_kept_if_the_folder_filled_up_meanwhile(
+    tmp_path, monkeypatch, full_folder
+):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(click.ClickException, match="was kept at") as error:
+        _run_remote_export(
+            Mock(), _StreamedResponse(content=_export_zip()), path=str(full_folder)
+        )
+
+    assert (full_folder / "manifest.json").read_text() == "old"
+    (finished,) = tmp_path.glob(".data.incoming-*")
+    assert str(finished) in str(error.value)
+    assert (finished / "database").is_dir()
 
 
 @pytest.mark.parametrize("status_code", [200, 500])
