@@ -2,6 +2,7 @@ import os
 import shutil
 import tempfile
 
+import click
 import pytest
 from click import Context
 from dallinger import db
@@ -16,6 +17,7 @@ from psynet.asset import (
 )
 from psynet.bot import BotDriver
 from psynet.command_line import export__local
+from psynet.export.client import unrecognized_export_contents
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.utils import generate_text_file
 
@@ -115,10 +117,10 @@ class TestAssetExport:
         bot_driver.take_experiment()
 
         with tempfile.TemporaryDirectory() as tempdir:
-            with pytest.raises(ValueError, match="must be one of"):
+            with pytest.raises(click.BadParameter, match="must be one of"):
                 ctx.invoke(export__local, path=tempdir, assets="asdasdoj")
             with pytest.raises(
-                ValueError, match="asset selection 'all' has been removed"
+                click.BadParameter, match="asset selection 'all' has been removed"
             ):
                 ctx.invoke(export__local, path=tempdir, assets="all")
 
@@ -148,6 +150,7 @@ class TestAssetExport:
         with tempfile.TemporaryDirectory() as tempdir:
             ctx.invoke(export__local, path=tempdir, assets="collected")
 
+            assert unrecognized_export_contents(tempdir) == []
             path = os.path.join(tempdir, "assets")
             assert os.path.exists(path) and os.path.isdir(path)
             assert os.path.exists(os.path.join(path, "manifest.csv"))

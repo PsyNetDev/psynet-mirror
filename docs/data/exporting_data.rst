@@ -34,14 +34,20 @@ Useful options:
   ``dlgr-d8f9f2c4``. You can leave out
   ``--app`` when only one app is running on the server.
 - ``--path`` writes the export somewhere else, for example
-  ``--path ~/Documents/my-experiment-data``.
+  ``--path ~/Documents/my-experiment-data``. If that folder already holds
+  files, PsyNet asks before replacing it. Add ``--overwrite`` to skip the
+  question, for example in a script.
 - ``--assets none`` skips asset files, which makes exports of experiments
   with many recordings faster (see :ref:`export_assets`).
 
-A new export is assembled in a temporary directory and moved into place only
+A new export is assembled in a private temporary directory and moved into place only
 once it is complete and validated. The previous ``exports/latest/`` then
-moves to ``exports/history/<timestamp>/``. With ``--path``, the previous
-export at that path is replaced, not moved to history. A failed or
+moves to ``exports/history/<timestamp>/``. With ``--path``, the whole
+folder is replaced, not moved to history, so any files you added to it are
+deleted. If the path is a symbolic link, the folder it points to is replaced.
+PsyNet warns you if the folder holds files it doesn't recognize, and
+never replaces the experiment folder, a folder containing it, or a mounted
+drive or volume itself; name a folder inside the drive instead. A failed or
 interrupted export leaves the previous export intact; if both publishing the
 new export and restoring the old one fail, the previous export stays at its
 recovery path and the error names both locations. ``exports/`` is
