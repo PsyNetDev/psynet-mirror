@@ -4223,6 +4223,12 @@ def _check_export_path(path, overwrite):
             f"Exporting to {path} would delete this experiment's own folder. "
             "Choose another folder for --path."
         )
+    if os.path.ismount(path):
+        # macOS would move the whole mount aside and export to the disk beneath it.
+        raise click.ClickException(
+            f"{path} is a mounted drive or volume, which can't be replaced. Choose a "
+            f"folder inside it, such as {path / 'export'}."
+        )
     if not any(path.iterdir()):
         return str(path), overwrite
 

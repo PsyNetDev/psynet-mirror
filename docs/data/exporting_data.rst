@@ -46,8 +46,8 @@ moves to ``exports/history/<timestamp>/``. With ``--path``, the whole
 folder is replaced, not moved to history, so any files you added to it are
 deleted. If the path is a symbolic link, the folder it points to is replaced.
 PsyNet warns you if the folder holds files it doesn't recognize, and
-never replaces the experiment folder or a folder containing it. To export to
-a mounted drive or volume, name a folder inside it. A failed or
+never replaces the experiment folder, a folder containing it, or a mounted
+drive or volume itself; name a folder inside the drive instead. A failed or
 interrupted export leaves the previous export intact; if both publishing the
 new export and restoring the old one fail, the previous export stays at its
 recovery path and the error names both locations. ``exports/`` is

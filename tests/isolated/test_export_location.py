@@ -264,6 +264,25 @@ def test_export_never_replaces_the_experiment_folder_or_a_file(tmp_path, run_exp
     assert export is None
 
 
+def test_export_to_a_mounted_drive_needs_a_folder_inside_it(
+    tmp_path, monkeypatch, run_export, full_folder
+):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    drives = (full_folder.resolve(), empty.resolve())
+    monkeypatch.setattr("os.path.ismount", lambda path: Path(path) in drives)
+
+    for drive in drives:
+        result, export = run_export("--path", drive, "--overwrite")
+        assert f"Choose a folder inside it, such as {drive / 'export'}." in (
+            result.output
+        )
+        assert export is None
+
+    _, export = run_export("--path", empty / "export")
+    assert export
+
+
 def test_export_through_a_link_replaces_the_linked_folder(
     tmp_path, run_export, full_folder
 ):
