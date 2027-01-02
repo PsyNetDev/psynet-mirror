@@ -4116,14 +4116,21 @@ def _warn_deprecated_export_options(
 
 
 def export_arguments(func):
-    args = [
+    """Add the options shared by the export commands, and check ``--path`` first."""
+    options = [
         click.option(
             "--path",
             default=None,
             help=(
-                "Folder to export into instead of exports/latest. It must be new, "
-                "empty or a previous export, which is replaced."
+                "Folder to export into instead of exports/latest. If it already "
+                "holds files, PsyNet asks before replacing the whole folder."
             ),
+        ),
+        click.option(
+            "--overwrite",
+            is_flag=True,
+            default=False,
+            help="Replace the whole --path folder without asking.",
         ),
         click.option(
             "--assets",
@@ -4182,9 +4189,66 @@ def export_arguments(func):
             help="Deprecated compatibility option with no effect",
         ),
     ]
-    for arg in args:
-        func = arg(func)
-    return func
+
+    @functools.wraps(func)
+    def with_checked_path(*args, path=None, overwrite=False, **kwargs):
+        if path is not None:
+            path, overwrite = _check_export_path(path, overwrite)
+        return func(*args, path=path, overwrite=overwrite, **kwargs)
+
+    for option in options:
+        with_checked_path = option(with_checked_path)
+    return with_checked_path
+
+
+def _check_export_path(path, overwrite):
+    """Settle whether ``--path`` may be replaced, before any other export work.
+
+    Returns
+    -------
+    tuple
+        ``(path, overwrite)``: the folder with symbolic links resolved, and
+        whether the user agreed to replace what is in it.
+    """
+    from .export.client import unrecognized_export_contents
+
+    path = Path(path).expanduser().resolve()
+    if not path.exists():
+        return str(path), overwrite
+    if not path.is_dir():
+        raise click.ClickException(f"{path} is a file. Choose a folder for --path.")
+    experiment = Path.cwd()
+    if any(path.samefile(folder) for folder in (experiment, *experiment.parents)):
+        raise click.ClickException(
+            f"Exporting to {path} would delete this experiment's own folder. "
+            "Choose another folder for --path."
+        )
+    if not any(path.iterdir()):
+        return str(path), overwrite
+
+    unrecognized = unrecognized_export_contents(path)
+    if unrecognized:
+        names = ", ".join(unrecognized[:3])
+        if len(unrecognized) > 3:
+            names += f" and {len(unrecognized) - 3} more"
+        click.echo(
+            f"WARNING: {path} contains items that PsyNet doesn't recognize as part "
+            f"of an export: {names}. Overwriting the folder deletes them.",
+            err=True,
+        )
+    if not overwrite:
+        if not _stdin_is_interactive():
+            raise click.ClickException(
+                f"{path} already exists. Pass --overwrite to replace the whole "
+                "folder, or choose a new or empty folder."
+            )
+        if not user_confirms(
+            f"{path} already exists. Overwrite it? This replaces the whole folder, "
+            "including any files you added."
+        ):
+            click.echo("Export cancelled.", err=True)
+            raise click.exceptions.Exit(1)
+    return str(path), True
 
 
 @psynet.group("export")
@@ -4285,6 +4349,7 @@ def export_(
     transfer="auto",
     allow_project_mismatch=False,
     pending_jobs=None,
+    overwrite=False,
     **kwargs,
 ):
     """
@@ -4329,6 +4394,9 @@ def export_(
     ``pending_jobs`` is a remote app's async job summary, taken before the
     export (see :func:`_fetch_ssh_pending_async_jobs`); local exports read their
     own. A warning about pending jobs ends the output.
+
+    ``overwrite`` allows an existing ``path`` to be replaced. The commands ask
+    the user first (see :func:`_check_export_path`); this function doesn't.
     """
     anonymize = kwargs.pop("anonymize", None)
     _warn_deprecated_export_options(
@@ -4371,16 +4439,9 @@ def export_(
 
     from .export.client import (
         TransferError,
-        check_export_destination,
         publish_export,
         staging_path_for,
     )
-
-    if rotate_history is None:
-        try:
-            check_export_destination(path)
-        except TransferError as exc:
-            raise click.ClickException(str(exc)) from exc
 
     staging = staging_path_for(path)
     shutil.rmtree(staging, ignore_errors=True)
@@ -4399,7 +4460,9 @@ def export_(
                 transfer=transfer,
                 allow_project_mismatch=allow_project_mismatch,
             )
-        published = publish_export(str(staging), path, rotate_history=rotate_history)
+        published = publish_export(
+            str(staging), path, rotate_history=rotate_history, overwrite=overwrite
+        )
     except TransferError as exc:
         shutil.rmtree(staging, ignore_errors=True)
         log(str(exc))

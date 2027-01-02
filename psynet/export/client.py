@@ -321,25 +321,26 @@ def staging_path_for(destination: str) -> Path:
     return destination.with_name(f".{destination.name}.incoming-{os.getpid()}")
 
 
-def check_export_destination(destination: str) -> None:
-    """Refuse a destination that holds anything other than a previous PsyNet export.
+#: Names PsyNet writes at the top level of an export, plus macOS's ``.DS_Store``.
+_EXPORT_CONTENTS = {
+    "assets",
+    "basic_data",
+    "basic_data.json",
+    "database",
+    "logs.jsonl",
+    "lucid_entrant_identifiers.csv",
+    "manifest.json",
+    "participant_identifiers.csv",
+    ".DS_Store",
+}
 
-    Publishing replaces the destination as a whole, so whatever else is there
-    would be deleted.
+
+def unrecognized_export_contents(folder: str) -> list[str]:
+    """Return the names in ``folder`` that PsyNet doesn't write there itself.
+
+    Use this only to inform: scripts may add files of their own to an export.
     """
-    target = Path(os.path.expanduser(destination)).absolute()
-    if not target.exists():
-        return
-    if target.is_dir():
-        is_export = (target / "manifest.json").is_file() and (
-            target / "database"
-        ).is_dir()
-        if is_export or not any(target.iterdir()):
-            return
-    raise TransferError(
-        f"{target} already exists and is not a PsyNet export, so exporting there "
-        "would delete it. Choose a new or empty folder."
-    )
+    return sorted(set(os.listdir(folder)) - _EXPORT_CONTENTS)
 
 
 def publish_export(
@@ -347,6 +348,7 @@ def publish_export(
     destination: str,
     *,
     rotate_history: Optional[Callable[[str], Optional[str]]] = None,
+    overwrite: bool = False,
 ) -> str:
     """Move a completed staging tree to ``destination`` without risking the old one.
 
@@ -355,10 +357,12 @@ def publish_export(
     rotate_history :
         Optional callable that archives an existing export at ``destination``
         and returns where it was moved to (see
-        :meth:`psynet.experiment.Experiment.rotate_export_history`). When
-        omitted, an existing destination is displaced to a temporary sibling and
-        removed only once the new export is in place; a destination that is
-        not a previous export is refused (see :func:`check_export_destination`).
+        :meth:`psynet.experiment.Experiment.rotate_export_history`).
+    overwrite :
+        Without ``rotate_history``, replace whatever is at ``destination``. It
+        is displaced to a temporary sibling and removed only once the new
+        export is in place. By default, publishing fails if ``destination``
+        exists and isn't an empty folder.
 
     Notes
     -----
@@ -378,13 +382,13 @@ def publish_export(
     if target.exists():
         if rotate_history is not None:
             rotated = rotate_history(str(target))
-        else:
-            check_export_destination(str(target))
+        elif overwrite:
             displaced = target.with_name(f".{target.name}.superseded-{os.getpid()}")
             shutil.rmtree(displaced, ignore_errors=True)
             target.rename(displaced)
 
     try:
+        # This fails if the target is a file or a folder that isn't empty.
         os.replace(str(staging), str(target))
     except (OSError, KeyboardInterrupt) as exc:
         previous = displaced or (Path(rotated) if rotated else None)

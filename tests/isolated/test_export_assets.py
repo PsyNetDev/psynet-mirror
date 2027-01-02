@@ -17,6 +17,7 @@ from psynet.asset import (
 )
 from psynet.bot import BotDriver
 from psynet.command_line import export__local
+from psynet.export.client import unrecognized_export_contents
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.utils import generate_text_file
 
@@ -149,6 +150,7 @@ class TestAssetExport:
         with tempfile.TemporaryDirectory() as tempdir:
             ctx.invoke(export__local, path=tempdir, assets="collected")
 
+            assert unrecognized_export_contents(tempdir) == []
             path = os.path.join(tempdir, "assets")
             assert os.path.exists(path) and os.path.isdir(path)
             assert os.path.exists(os.path.join(path, "manifest.csv"))

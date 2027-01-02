@@ -1,0 +1,1 @@
+`psynet export --path <folder>` now asks before replacing a folder that already holds files, and warns if it holds files that PsyNet doesn't recognize as part of an export. Pass the new `--overwrite` option to skip the question; scripts that export to the same folder repeatedly now need it. PsyNet never replaces the experiment folder or a folder containing it.

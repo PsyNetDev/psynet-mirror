@@ -1043,10 +1043,11 @@ Search scripts and notes for ``--assets all``, ``--legacy``,
   earlier exports under ``exports/history/``. Table CSVs are in a flat
   ``database/`` folder, with pseudonymous participant IDs; recruiter IDs are
   in ``participant_identifiers.csv``.
-* ``--path`` must name a new folder, an empty folder or a previous PsyNet 14
-  export, which is replaced. PsyNet refuses any other existing file or
-  folder, including one holding a PsyNet 13 export, so point scripts that
-  export into a shared folder at a new one.
+* ``--path`` replaces the whole folder instead of adding files to it. PsyNet
+  asks first if the folder already holds files. Add ``--overwrite`` to scripts
+  that export to the same folder repeatedly, because they stop if nobody can
+  answer. Point scripts that export into a folder with other files at a new
+  one.
 * ``--assets`` takes ``collected`` (the default: files created during the
   study) or ``none``. ``--assets all``, ``--legacy`` and ``--anonymize`` are
   removed, and stimuli declared in the timeline are not exported.

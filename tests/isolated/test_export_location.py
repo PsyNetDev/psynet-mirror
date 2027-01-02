@@ -1,18 +1,26 @@
 """Tests for export transport, publication, and export directory rotation."""
 
+import importlib
 import io
 import json
 import zipfile
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlparse
 
 import click
 import pytest
+from click.testing import CliRunner
 from flask import Flask
 from werkzeug.http import parse_options_header
 
-from psynet.command_line import export_
+from psynet.command_line import (
+    export_,
+    export__docker_ssh,
+    export__heroku,
+    export__local,
+)
 from psynet.experiment import Experiment
 
 
@@ -95,6 +103,7 @@ def _run_remote_export(
     preflight=None,
     assets="none",
     path=None,
+    overwrite=False,
 ):
     """Run a server-built SSH export against stubbed dashboard responses."""
     experiment_class = Mock(
@@ -137,22 +146,144 @@ def _run_remote_export(
             docker_ssh=True,
             assets=assets,
             path=path,
+            overwrite=overwrite,
         )
 
 
-def test_export_refuses_a_path_holding_other_files(tmp_path, monkeypatch):
+@pytest.fixture
+def run_export(tmp_path, monkeypatch):
+    """Run an export command from an experiment folder, recording the export itself."""
+    experiment = tmp_path / "study" / "experiment"
+    experiment.mkdir(parents=True)
+    monkeypatch.chdir(experiment)
+    started = Mock()
+    monkeypatch.setattr("psynet.command_line.export_", started.export)
+    monkeypatch.setattr("psynet.command_line._awaken_ssh_app", started.wake_app)
+    # The package attribute of this name is a Click group, not the module.
+    docker_ssh = importlib.import_module("dallinger.command_line.docker_ssh")
+    monkeypatch.setattr(docker_ssh, "get_configured_hosts", lambda: {"musix": {}})
+    monkeypatch.setattr("psynet.command_line._require_ssh_apps_exist", Mock())
+    monkeypatch.setattr(
+        "psynet.command_line._fetch_ssh_pending_async_jobs_for_export", Mock()
+    )
+
+    def run(*args, command=export__local, answer=None):
+        started.reset_mock()
+        monkeypatch.setattr(
+            "psynet.command_line._stdin_is_interactive", lambda: answer is not None
+        )
+        result = CliRunner().invoke(command, [str(arg) for arg in args], input=answer)
+        # "--path" settles whether the export may start, so nothing precedes it.
+        exported = started.export.call_args
+        assert exported or not started.mock_calls
+        return result, exported and exported.kwargs
+
+    return run
+
+
+@pytest.fixture
+def full_folder(tmp_path):
+    folder = tmp_path / "data"
+    (folder / "database").mkdir(parents=True)
+    (folder / "manifest.json").write_text("old")
+    return folder
+
+
+def test_export_path_needs_no_question_if_new_or_empty(tmp_path, run_export):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    for path in (tmp_path / "new", empty):
+        result, export = run_export("--path", path)
+        assert result.output == ""
+        assert export["path"] == str(path.resolve())
+        assert export["overwrite"] is False
+
+
+@pytest.mark.parametrize(
+    "command, args",
+    [
+        (export__local, []),
+        (export__heroku, ["--app", "demo"]),
+        (export__docker_ssh, ["--app", "demo"]),
+    ],
+)
+def test_export_asks_before_overwriting_a_folder(
+    command, args, run_export, full_folder
+):
+    args = [*args, "--path", full_folder]
+
+    for answer in ("\n", "n\n"):
+        result, export = run_export(*args, command=command, answer=answer)
+        assert result.exit_code == 1
+        assert "already exists. Overwrite it?" in result.output
+        assert "WARNING" not in result.output
+        assert export is None
+
+    _, export = run_export(*args, command=command, answer="y\n")
+    assert export["overwrite"] is True
+
+    result, export = run_export(*args, "--overwrite", command=command)
+    assert result.output == ""
+    assert export["overwrite"] is True
+
+    result, export = run_export(*args, command=command)
+    assert result.exit_code == 1
+    assert "Pass --overwrite" in result.output
+    assert export is None
+
+
+def test_export_warns_about_files_it_does_not_recognize(run_export, full_folder):
+    for name in ("a.txt", "b.txt", "c.txt", "d.txt", "e.txt"):
+        (full_folder / name).write_text("mine")
+
+    for args, answer in ([], "n\n"), ([], None), (["--overwrite"], None):
+        result, _ = run_export("--path", full_folder, *args, answer=answer)
+        assert "part of an export: a.txt, b.txt, c.txt and 2 more." in result.output
+
+
+def test_export_never_replaces_the_experiment_folder_or_a_file(tmp_path, run_export):
+    link = tmp_path / "link"
+    link.symlink_to(Path.cwd())
+    file = tmp_path / "notes.txt"
+    file.write_text("mine")
+
+    for path in (".", "..", tmp_path, link):
+        result, export = run_export("--path", path, "--overwrite", answer="y\n")
+        assert "delete this experiment's own folder" in result.output
+        assert export is None
+
+    result, export = run_export("--path", file, "--overwrite", answer="y\n")
+    assert "is a file" in result.output
+    assert export is None
+
+
+def test_export_through_a_link_replaces_the_linked_folder(
+    tmp_path, run_export, full_folder
+):
+    link = tmp_path / "link"
+    link.symlink_to(full_folder)
+
+    _, export = run_export("--path", link, "--overwrite")
+
+    assert export["path"] == str(full_folder.resolve())
+
+
+@pytest.mark.parametrize("status_code", [200, 500])
+def test_overwriting_replaces_the_folder_only_if_the_export_succeeds(
+    status_code, tmp_path, monkeypatch, full_folder
+):
     monkeypatch.chdir(tmp_path)
-    folder = tmp_path / "thesis"
-    folder.mkdir()
-    (folder / "notes.txt").write_text("mine")
+    (full_folder / "notes.txt").write_text("mine")
+    response = _StreamedResponse(status_code=status_code, content=_export_zip())
 
-    with pytest.raises(click.ClickException, match="not a PsyNet export"):
-        _run_remote_export(
-            Mock(), _StreamedResponse(content=_export_zip()), path=str(folder)
-        )
+    with nullcontext() if status_code == 200 else pytest.raises(click.Abort):
+        _run_remote_export(Mock(), response, path=str(full_folder), overwrite=True)
 
-    assert [p.name for p in tmp_path.iterdir()] == ["thesis"]
-    assert (folder / "notes.txt").read_text() == "mine"
+    kept = status_code != 200
+    assert (full_folder / "notes.txt").exists() is kept
+    assert ((full_folder / "manifest.json").read_text() == "old") is kept
+    assert list(tmp_path.iterdir()) == [full_folder]
 
 
 def test_export_reports_a_removed_asset_selection_as_a_usage_error(
