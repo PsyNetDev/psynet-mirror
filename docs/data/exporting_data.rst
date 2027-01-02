@@ -40,7 +40,7 @@ Useful options:
 - ``--assets none`` skips asset files, which makes exports of experiments
   with many recordings faster (see :ref:`export_assets`).
 
-A new export is assembled in a temporary directory and moved into place only
+A new export is assembled in a private temporary directory and moved into place only
 once it is complete and validated. The previous ``exports/latest/`` then
 moves to ``exports/history/<timestamp>/``. With ``--path``, the whole
 folder is replaced, not moved to history, so any files you added to it are

@@ -4444,35 +4444,30 @@ def export_(
     rotate_history = experiment_class.rotate_export_history if path is None else None
     path = experiment_class.export_path() if path is None else os.path.expanduser(path)
 
-    from .export.client import TransferError, publish_export, staging_path_for
+    from .export.client import TransferError, private_staging, publish_export
 
-    staging = staging_path_for(path)
-    shutil.rmtree(staging, ignore_errors=True)
     try:
-        if local:
-            pending_jobs = _build_local_export(str(staging), assets)
-        else:
-            _fetch_remote_export(
-                experiment_class,
-                str(staging),
-                app=app,
-                server=server,
-                docker_ssh=docker_ssh,
-                config=config,
-                assets=assets,
-                transfer=transfer,
-                allow_project_mismatch=allow_project_mismatch,
+        with private_staging(path) as staging:
+            if local:
+                pending_jobs = _build_local_export(staging, assets)
+            else:
+                _fetch_remote_export(
+                    experiment_class,
+                    staging,
+                    app=app,
+                    server=server,
+                    docker_ssh=docker_ssh,
+                    config=config,
+                    assets=assets,
+                    transfer=transfer,
+                    allow_project_mismatch=allow_project_mismatch,
+                )
+            published = publish_export(
+                staging, path, rotate_history=rotate_history, overwrite=overwrite
             )
-        published = publish_export(
-            str(staging), path, rotate_history=rotate_history, overwrite=overwrite
-        )
     except TransferError as exc:
-        shutil.rmtree(staging, ignore_errors=True)
         log(str(exc))
         raise click.Abort from exc
-    except Exception:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
 
     log(f"Export complete. You can find your results at: {published}")
     _warn_export_misses_pending_jobs(pending_jobs)

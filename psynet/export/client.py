@@ -41,7 +41,9 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -316,10 +318,38 @@ def _read_manifest_member(archive: zipfile.ZipFile) -> dict:
 ##############
 
 
-def staging_path_for(destination: str) -> Path:
-    """Return a staging directory beside ``destination`` on the same filesystem."""
+@contextmanager
+def private_staging(destination: str):
+    """Yield a path to build an export at, then delete whatever is still there.
+
+    It is beside ``destination``, so that publishing is a rename, but inside a
+    folder that only the current user can open, as exports hold participant data.
+    """
     destination = Path(os.path.expanduser(destination)).absolute()
-    return destination.with_name(f".{destination.name}.incoming-{os.getpid()}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    private_folder = tempfile.mkdtemp(
+        prefix=f".{destination.name}.incoming-", dir=destination.parent
+    )
+    try:
+        yield os.path.join(private_folder, "export")
+    finally:
+        _delete_folder(private_folder)
+
+
+def _delete_folder(folder) -> None:
+    """Delete ``folder`` even if it or folders in it are read-only."""
+    try:
+        for path, _, _ in os.walk(folder):
+            if not os.access(path, os.W_OK | os.X_OK):
+                os.chmod(path, stat.S_IRWXU)
+        shutil.rmtree(folder)
+    except OSError as exc:
+        logger.warning(
+            "Could not delete %s (%s). It may hold participant data, so delete it "
+            "yourself.",
+            folder,
+            exc,
+        )
 
 
 #: Names PsyNet writes at the top level of an export, plus macOS's ``.DS_Store``.
@@ -381,13 +411,15 @@ def publish_export(
     displaced = None
     rotated = None
     if target.exists():
+        # Keep a private folder private, as exports hold participant data.
+        # Only remove permissions: the new folder may have another group.
+        mode = stat.S_IMODE(staging.stat().st_mode)
+        shared_mode = mode & target.stat().st_mode | stat.S_IRWXU
+        if shared_mode != mode:
+            staging.chmod(shared_mode)
         if rotate_history is not None:
             rotated = rotate_history(str(target))
         elif overwrite:
-            # Keep a private folder private, as exports hold participant data.
-            # Only remove permissions: the new folder may have another group.
-            shared_mode = staging.stat().st_mode & target.stat().st_mode
-            staging.chmod(stat.S_IMODE(shared_mode) | stat.S_IRWXU)
             displaced = target.with_name(f".{target.name}.superseded-{os.getpid()}")
             shutil.rmtree(displaced, ignore_errors=True)
             target.rename(displaced)
@@ -420,7 +452,7 @@ def publish_export(
             raise
         raise TransferError(f"Could not publish the export to {target}: {exc}") from exc
     if displaced is not None:
-        shutil.rmtree(displaced, ignore_errors=True)
+        _delete_folder(displaced)
     return str(target)
 
 

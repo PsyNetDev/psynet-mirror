@@ -18,6 +18,7 @@ from psynet.export.client import (
     fetch_preflight,
     hydrate_assets,
     plan_asset_transfer,
+    private_staging,
     publish_export,
 )
 from psynet.export.identity import (
@@ -320,6 +321,51 @@ def test_hydration_refuses_an_ineligible_plan(tmp_path):
 ################
 
 
+def test_staging_is_private_and_always_deleted(tmp_path):
+    with pytest.raises(KeyboardInterrupt):
+        with private_staging(str(tmp_path / "data")) as staging:
+            (private_folder,) = tmp_path.iterdir()
+            assert private_folder.stat().st_mode & 0o777 == 0o700
+            assert Path(staging).parent == private_folder
+            read_only = Path(staging, "assets", "recordings")
+            read_only.mkdir(parents=True)
+            (read_only / "1.wav").touch()
+            read_only.chmod(0o500)
+            raise KeyboardInterrupt
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_publishing_deletes_a_read_only_previous_export(tmp_path):
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    destination = tmp_path / "data"
+    (destination / "database").mkdir(parents=True)
+    (destination / "database" / "participant.csv").touch()
+    (destination / "database").chmod(0o500)
+    destination.chmod(0o500)
+
+    publish_export(str(staging), str(destination), overwrite=True)
+
+    assert list(tmp_path.iterdir()) == [destination]
+    assert list(destination.iterdir()) == []
+
+
+def test_a_previous_export_that_cannot_be_deleted_is_reported(tmp_path, caplog):
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    destination = tmp_path / "data"
+    destination.mkdir()
+
+    with patch(
+        "psynet.export.client.shutil.rmtree", side_effect=[None, PermissionError]
+    ):
+        publish_export(str(staging), str(destination), overwrite=True)
+
+    (displaced,) = tmp_path.glob(".data.superseded-*")
+    assert f"Could not delete {displaced}" in caplog.text
+
+
 def test_publishing_replaces_the_destination_atomically(tmp_path):
     staging = tmp_path / "staging"
     staging.mkdir()
@@ -361,12 +407,13 @@ def test_publishing_fills_an_empty_destination_folder(tmp_path):
     staging.mkdir()
     (staging / "manifest.json").write_text("new")
     destination = tmp_path / "empty"
-    destination.mkdir()
+    destination.mkdir(mode=0o700)
     (destination / ".DS_Store").touch()
 
     publish_export(str(staging), str(destination))
 
     assert (destination / "manifest.json").read_text() == "new"
+    assert destination.stat().st_mode & 0o777 == 0o700
 
 
 def test_publishing_uses_the_history_rotation_hook_when_provided(tmp_path):

@@ -16,6 +16,7 @@ from flask import Flask
 from werkzeug.http import parse_options_header
 
 from psynet.command_line import (
+    _check_export_path,
     export_,
     export__docker_ssh,
     export__heroku,
@@ -287,14 +288,47 @@ def test_export_to_a_mounted_drive_needs_a_folder_inside_it(
 
 
 def test_export_through_a_link_replaces_the_linked_folder(
-    tmp_path, run_export, full_folder
+    tmp_path, monkeypatch, full_folder
 ):
-    link = tmp_path / "link"
+    monkeypatch.chdir(tmp_path)
+    link = tmp_path / "links" / "data"
+    link.parent.mkdir()
     link.symlink_to(full_folder)
 
-    _, export = run_export("--path", link, "--overwrite")
+    path, overwrite = _check_export_path(str(link), overwrite=True)
+    _run_remote_export(
+        Mock(),
+        _StreamedResponse(content=_export_zip()),
+        path=path,
+        overwrite=overwrite,
+    )
 
-    assert export["path"] == str(full_folder.resolve())
+    assert link.is_symlink()
+    assert "timeline-demo" in (full_folder / "manifest.json").read_text()
+
+
+def test_export_path_expands_the_home_folder(tmp_path, monkeypatch, run_export):
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    _, export = run_export("--path=~/data")
+
+    assert export["path"] == str(tmp_path.resolve() / "data")
+
+
+def test_interrupted_export_leaves_nothing_behind(tmp_path, monkeypatch, full_folder):
+    monkeypatch.chdir(tmp_path)
+
+    with patch("psynet.export.client.publish_export", side_effect=KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            _run_remote_export(
+                Mock(),
+                _StreamedResponse(content=_export_zip()),
+                path=str(full_folder),
+                overwrite=True,
+            )
+
+    assert list(tmp_path.iterdir()) == [full_folder]
+    assert (full_folder / "manifest.json").read_text() == "old"
 
 
 def test_files_that_appear_in_the_folder_during_an_export_are_kept(
@@ -487,7 +521,7 @@ def test_remote_export_refuses_an_unreadable_export_format(tmp_path, monkeypatch
             },
         )
 
-    assert not (tmp_path / "exports").exists()
+    assert list((tmp_path / "exports").iterdir()) == []
 
 
 def test_successful_remote_export_rotates_the_previous_export(tmp_path, monkeypatch):
