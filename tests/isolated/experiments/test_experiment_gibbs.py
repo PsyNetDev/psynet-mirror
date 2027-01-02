@@ -58,12 +58,10 @@ class TestExp:
                 assert p.trial is not None
                 assert p.trial_maker_id == "gibbs_demo"
 
-            post_grow_network_jobs = [
-                p for p in async_jobs if p.label == "post_grow_network"
-            ]
-            for p in post_grow_network_jobs:
+            post_grow_chain_jobs = [p for p in async_jobs if p.label == "post_grow"]
+            for p in post_grow_chain_jobs:
                 assert p.trial is None
-                assert p.network is not None
+                assert p.chain is not None
                 assert p.trial_maker_id == "gibbs_demo"
 
             # This variable is set in a code block within the trial

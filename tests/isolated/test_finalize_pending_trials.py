@@ -1,4 +1,5 @@
 import uuid
+from pathlib import Path
 
 import pytest
 from dallinger import db
@@ -7,8 +8,9 @@ from psynet.error import ErrorRecord
 from psynet.experiment import get_experiment
 from psynet.participant import Participant
 from psynet.pytest_psynet import path_to_test_experiment
-from psynet.trial.chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from psynet.trial.chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 from psynet.trial.main import Trial
+from psynet.trial.record import RecordTrial
 
 
 def _reserve_trial_recording(trial, directory, *, background=False, required=True):
@@ -88,7 +90,6 @@ def test_while_loop_budget_is_fixed_and_a_cleared_condition_exits_normally(
 
     timeline = Timeline(
         while_loop(
-            "bounded_wait",
             lambda: pending,
             WaitPage(wait_time=1),
             expected_repetitions=0,
@@ -131,7 +132,6 @@ def test_a_timed_out_while_loop_finishes_its_pass(db_session, participant, monke
     monkeypatch.setattr(timeline_module, "datetime", SimpleNamespace(now=lambda: now))
     timeline = Timeline(
         while_loop(
-            "kicked",
             lambda: True,
             [InfoPage("First", time_estimate=1), InfoPage("Second", time_estimate=1)],
             expected_repetitions=1,
@@ -170,7 +170,6 @@ def test_while_loop_timer_restarts_after_extend_while_clears(
     extending = True
     timeline = Timeline(
         while_loop(
-            "extended_wait",
             lambda: True,
             WaitPage(wait_time=1),
             expected_repetitions=0,
@@ -201,6 +200,165 @@ def test_while_loop_timer_restarts_after_extend_while_clears(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
 @pytest.mark.usefixtures("in_experiment_directory")
+def test_while_loop_in_for_loop_times_each_iteration(
+    db_session, participant, monkeypatch
+):
+    """Loop state survives the page maker rebuilding the loop on each request."""
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+
+    import psynet.timeline as timeline_module
+    from psynet.page import InfoPage, WaitPage
+    from psynet.timeline import Timeline, for_loop, while_loop
+
+    now = datetime.now()
+    monkeypatch.setattr(timeline_module, "datetime", SimpleNamespace(now=lambda: now))
+    timeouts = []
+    timeline = Timeline(
+        for_loop(
+            iterate_over=[1, 2],
+            logic=lambda x: while_loop(
+                lambda: True,
+                WaitPage(wait_time=1),
+                expected_repetitions=0,
+                max_loop_time=10,
+                fail_on_timeout=False,
+                on_timeout=lambda: timeouts.append(x),
+            ),
+            time_estimate_per_iteration=1,
+        ),
+        InfoPage("Continue", time_estimate=0),
+    )
+    exp = get_experiment()
+    monkeypatch.setattr(exp, "timeline", timeline)
+    participant.elt_id = ["main", -1]
+
+    def advance(seconds):
+        nonlocal now
+        now += timedelta(seconds=seconds)
+        timeline.advance_page(exp, participant)
+        return isinstance(timeline.get_current_elt(exp, participant), WaitPage)
+
+    assert advance(0)
+    assert advance(5)
+    assert advance(6) and timeouts == [1]
+    assert advance(5)
+    assert not advance(6)
+    assert timeouts == [1, 2]
+    assert timeline.get_current_elt(exp, participant).content == "Continue"
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_loops_inside_a_while_loop_keep_their_state(
+    db_session, participant, monkeypatch
+):
+    """A while loop places copies of its logic in the timeline; nested loops still find their state."""
+    from psynet.page import InfoPage
+    from psynet.timeline import CodeBlock, Timeline, for_loop, join, while_loop
+
+    rounds = []
+    timeline = Timeline(
+        while_loop(
+            lambda: len(rounds) < 2,
+            join(
+                CodeBlock(lambda: rounds.append(1)),
+                for_loop(
+                    iterate_over=["a", "b"],
+                    logic=lambda letter: InfoPage(letter, time_estimate=1),
+                    time_estimate_per_iteration=1,
+                ),
+            ),
+            expected_repetitions=2,
+        ),
+        InfoPage("Continue", time_estimate=0),
+    )
+    exp = get_experiment()
+    monkeypatch.setattr(exp, "timeline", timeline)
+    participant.elt_id = ["main", -1]
+
+    contents = []
+    for _ in range(5):
+        timeline.advance_page(exp, participant)
+        contents.append(timeline.get_current_elt(exp, participant).content)
+    assert contents == ["a", "b", "a", "b", "Continue"]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_a_loop_reused_in_two_page_makers_keys_each_by_its_own_place(
+    db_session, participant, monkeypatch
+):
+    """Every request uses a fresh timeline, as after a restart or on another worker."""
+    from psynet.page import InfoPage
+    from psynet.timeline import (
+        CodeBlock,
+        PageMaker,
+        Timeline,
+        for_loop,
+        join,
+        while_loop,
+    )
+
+    def build_timeline():
+        letters = for_loop(
+            iterate_over=["a", "b"],
+            logic=lambda letter: InfoPage(letter, time_estimate=1),
+            time_estimate_per_iteration=1,
+        )
+
+        def once(name):
+            return PageMaker(
+                lambda participant: while_loop(
+                    lambda: participant.var.get(name, True),
+                    join(letters, CodeBlock(lambda: participant.var.set(name, False))),
+                    expected_repetitions=1,
+                ),
+                time_estimate=2,
+            )
+
+        return Timeline(once("first"), once("second"), InfoPage("end", time_estimate=0))
+
+    exp = get_experiment()
+    participant.elt_id = ["main", -1]
+    contents = []
+    for _ in range(5):
+        monkeypatch.setattr(exp, "timeline", build_timeline())
+        exp.timeline.advance_page(exp, participant)
+        contents.append(exp.timeline.get_current_elt(exp, participant).content)
+    assert contents == ["a", "b", "a", "b", "end"]
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
+def test_a_page_maker_does_not_keep_the_loops_it_makes(db_session, participant):
+    import gc
+    import weakref
+
+    from psynet.page import InfoPage
+    from psynet.timeline import PageMaker, Timeline, while_loop
+
+    page = InfoPage("wait", time_estimate=1)
+    maker = PageMaker(
+        lambda: while_loop(lambda: True, page, expected_repetitions=1),
+        time_estimate=1,
+    )
+    Timeline(maker)
+    made = weakref.WeakSet(maker.resolve(get_experiment(), participant, maker.id))
+    gc.collect()
+    assert not made
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+@pytest.mark.usefixtures("in_experiment_directory")
 @pytest.mark.parametrize("expiry_source", ["clock", "poll", "late_poll"])
 @pytest.mark.parametrize("upload_state", ["pending", "processing"])
 def test_feedback_honors_recording_deadline_and_releases_a_resumed_tab(
@@ -219,8 +377,8 @@ def test_feedback_honors_recording_deadline_and_releases_a_resumed_tab(
     monkeypatch.setattr(uploads, "_utcnow", lambda: now)
     monkeypatch.setattr("psynet.timeline_hold.timenow", lambda: now)
     exp = get_experiment()
-    network = _create_network(_chain_trial_maker(), exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(_chain_trial_maker(), exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     participant.current_trial = trial
     asset, _ = _reserve_trial_recording(trial, tmp_path)
     # The ordinary 20 s, the lifetime cap a renewed lease could reach, then the
@@ -332,8 +490,8 @@ def test_trial_selection_refreshes_before_timing_out_a_resumed_tab(
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_failed_trial_does_not_run_late_analysis(db_session, participant, monkeypatch):
     exp = get_experiment()
-    network = _create_network(_chain_trial_maker(), exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(_chain_trial_maker(), exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     calls = []
     monkeypatch.setattr(
         FinalizeBackstopTrial, "async_post_trial", lambda self: calls.append(self.id)
@@ -363,8 +521,8 @@ def test_recording_failure_exits_feedback_wait(
     from psynet.timeline_hold import _ConditionHoldPage
 
     exp = get_experiment()
-    network = _create_network(_chain_trial_maker(), exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(_chain_trial_maker(), exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     asset = FileAsset(
         local_key="pending",
         input_path=None,
@@ -430,8 +588,8 @@ def test_failed_recording_releases_end_wait_without_bypassing_performance_check(
     maker.give_end_feedback_passed = False
     maker.end_performance_check_waits = True
     participant.module_state = maker.state_class(maker, participant)
-    network = _create_network(maker, exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(maker, exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     asset = FileAsset(
         local_key="pending",
         input_path=None,
@@ -494,9 +652,9 @@ def _chain_trial_maker():
     )
 
 
-def _create_network(trial_maker, experiment):
+def _create_chain(trial_maker, experiment):
     start_node = trial_maker.node_class(definition={"x": 0})
-    network = ChainNetwork(
+    chain = Chain(
         trial_maker_id=trial_maker.id,
         start_node=start_node,
         experiment=experiment,
@@ -504,9 +662,9 @@ def _create_network(trial_maker, experiment):
         trials_per_node=trial_maker.trials_per_node,
         target_n_nodes=trial_maker.max_nodes_per_chain,
     )
-    db.session.add(network)
+    db.session.add(chain)
     db.session.flush()
-    return network
+    return chain
 
 
 def _add_complete_unfinalized_trial(node, participant, **kwargs):
@@ -534,8 +692,8 @@ def _add_complete_unfinalized_trial(node, participant, **kwargs):
 def test_finalize_pending_trials_recovers_missed_callback(db_session, participant):
     exp = get_experiment()
     trial_maker = _chain_trial_maker()
-    network = _create_network(trial_maker, exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(trial_maker, exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     db.session.commit()
 
     assert trial.finalized is False
@@ -549,13 +707,37 @@ def test_finalize_pending_trials_recovers_missed_callback(db_session, participan
 @pytest.mark.parametrize(
     "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
 )
+def test_idle_hibernation_waits_for_ready_trials(db_session, participant):
+    exp = get_experiment()
+    participant.status = "approved"
+    chain = _create_chain(_chain_trial_maker(), exp)
+    trial = _add_complete_unfinalized_trial(
+        chain.head, participant, async_post_trial_requested=True
+    )
+    db_session.commit()
+    # Still blocked on async work; no job is enqueued.
+    assert exp.reason_to_stay_awake() is None
+
+    # The job completed, but its finalization callback never ran.
+    trial.async_post_trial_complete = True
+    db_session.commit()
+    assert exp.reason_to_stay_awake() == "trials are ready to finalize"
+
+    assert Trial.finalize_pending_trials() == 1
+    db_session.commit()
+    assert exp.reason_to_stay_awake() is None
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_finalize_pending_trials_skips_blocked_trials(db_session, participant):
     exp = get_experiment()
     trial_maker = _chain_trial_maker()
-    network = _create_network(trial_maker, exp)
+    chain = _create_chain(trial_maker, exp)
     trial = _add_complete_unfinalized_trial(
-        network.head,
+        chain.head,
         participant,
         async_post_trial_requested=True,
         async_post_trial_complete=False,
@@ -578,8 +760,8 @@ def test_finalize_pending_trials_skips_asset_deposit_pending(
 
     exp = get_experiment()
     trial_maker = _chain_trial_maker()
-    network = _create_network(trial_maker, exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(trial_maker, exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
 
     asset_path = tmp_path / "pending.txt"
     asset_path.write_text("pending")
@@ -619,8 +801,8 @@ def test_optional_recording_can_expire_after_trial_finalization(
     from psynet.trial.record import Recording
 
     exp = get_experiment()
-    network = _create_network(_chain_trial_maker(), exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(_chain_trial_maker(), exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     asset, _ = _reserve_trial_recording(
         trial, tmp_path, background=True, required=False
     )
@@ -657,9 +839,9 @@ def test_failed_async_blocks_finalization_even_if_not_pending(db_session, partic
     """Failed async is not 'pending' but must still block finalize."""
     exp = get_experiment()
     trial_maker = _chain_trial_maker()
-    network = _create_network(trial_maker, exp)
+    chain = _create_chain(trial_maker, exp)
     trial = _add_complete_unfinalized_trial(
-        network.head,
+        chain.head,
         participant,
         async_post_trial_requested=True,
         async_post_trial_complete=False,
@@ -676,6 +858,7 @@ def test_failed_async_blocks_finalization_even_if_not_pending(db_session, partic
 
 class FailingAsyncTrial(FinalizeBackstopTrial):
     run_async_post_trial = True
+    async_post_trial_cpu_heavy = False
 
     def async_post_trial(self):
         raise RuntimeError("intentional async_post_trial failure")
@@ -688,10 +871,10 @@ class FailingAsyncTrial(FinalizeBackstopTrial):
 def test_call_async_post_trial_failure_fails_trial(db_session, participant):
     exp = get_experiment()
     trial_maker = _chain_trial_maker()
-    network = _create_network(trial_maker, exp)
+    chain = _create_chain(trial_maker, exp)
     trial = FailingAsyncTrial(
         experiment=exp,
-        node=network.head,
+        node=chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -716,6 +899,7 @@ def test_call_async_post_trial_failure_fails_trial(db_session, participant):
 
 class ConcurrentResponseAsyncTrial(FinalizeBackstopTrial):
     run_async_post_trial = True
+    async_post_trial_cpu_heavy = False
 
     def async_post_trial(self):
         # Simulate the participant's response committing from another process
@@ -737,10 +921,10 @@ def test_async_post_trial_finalizes_trial_completed_concurrently(
     from psynet.async_job import WorkerAsyncJob
 
     exp = get_experiment()
-    network = _create_network(_chain_trial_maker(), exp)
+    chain = _create_chain(_chain_trial_maker(), exp)
     trial = ConcurrentResponseAsyncTrial(
         experiment=exp,
-        node=network.head,
+        node=chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -750,7 +934,7 @@ def test_async_post_trial_finalizes_trial_completed_concurrently(
     db.session.add(trial)
     db.session.flush()
     # Saved without enqueue() so that the test runs the job itself.
-    job = WorkerAsyncJob(trial.call_async_post_trial, trial=trial)
+    job = WorkerAsyncJob(trial.call_async_post_trial, trial=trial, cpu_heavy=False)
     db.session.add(job)
     db.session.flush()
     async_job_id, trial_id = job.id, trial.id
@@ -766,6 +950,61 @@ def test_async_post_trial_finalizes_trial_completed_concurrently(
     assert trial.finalized is True
 
 
+class PlottedRecordingTrial(RecordTrial, FinalizeBackstopTrial):
+    def analyze_recording(self, audio_file, output_plot):
+        Path(output_plot).write_text("analysis plot")
+        return {"failed": False}
+
+
+@pytest.mark.parametrize(
+    "experiment_directory", [path_to_test_experiment("timeline")], indirect=True
+)
+def test_recording_analysis_worker_deposits_plot_before_returning(
+    db_session, deployment_info, participant, monkeypatch, tmp_path
+):
+    """A CPU worker must finish the plot deposit before its process exits."""
+    from psynet.asset import LocalStorage
+    from psynet.async_job import LocalAsyncJob, WorkerAsyncJob
+    from psynet.trial.record import Recording
+
+    exp = get_experiment()
+    monkeypatch.setattr(exp.assets, "storage", LocalStorage(str(tmp_path / "assets")))
+    monkeypatch.setattr(LocalStorage, "on_deployed_server", lambda self: True)
+    # Model the RQ work horse's exit: nested threads cannot finish their work.
+    monkeypatch.setattr(LocalAsyncJob, "launch", classmethod(lambda cls, spec: None))
+    chain = _create_chain(_chain_trial_maker(), exp)
+    trial = PlottedRecordingTrial(
+        experiment=exp,
+        node=chain.head,
+        participant=participant,
+        propagate_failure=False,
+        is_repeat_trial=False,
+    )
+    trial.async_post_trial_requested = True
+    recording_path = tmp_path / "recording.wav"
+    recording_path.write_bytes(b"recording")
+    Recording(
+        input_path=str(recording_path), local_key="recording", parent=trial
+    ).deposit()
+    trial.complete = True
+    job = WorkerAsyncJob(trial.call_async_post_trial, trial=trial, cpu_heavy=True)
+    # Execute the post-trial job directly without launching an RQ worker.
+    db.session.add(job)
+    db.session.flush()
+    job_id, trial_id = job.id, trial.id
+    db.session.commit()
+
+    WorkerAsyncJob.call_function(job_id)
+
+    assert db.session.get(WorkerAsyncJob, job_id).finished
+    trial = db.session.get(Trial, trial_id)
+    plot = trial.recording_analysis_plot
+    assert plot is not None
+    assert plot.deposited and not plot.used_cache
+    assert plot.read_text() == "analysis plot"
+    assert trial.finalized
+
+
 class CommittingFinalizeTrial(FinalizeBackstopTrial):
     def on_finalized(self):
         db.session.commit()
@@ -773,6 +1012,7 @@ class CommittingFinalizeTrial(FinalizeBackstopTrial):
 
 class CommittingFinalizeAsyncTrial(CommittingFinalizeTrial):
     run_async_post_trial = True
+    async_post_trial_cpu_heavy = False
 
     def async_post_trial(self):
         pass
@@ -797,7 +1037,7 @@ def test_on_finalized_commit_after_a_worker_is_forbidden_and_fails_the_trial(
         "log_to_notifier",
         classmethod(lambda cls, *args, **kwargs: None),
     )
-    network = _create_network(_chain_trial_maker(), exp)
+    chain = _create_chain(_chain_trial_maker(), exp)
     trial_class = (
         CommittingFinalizeAsyncTrial
         if path == "async_post_trial"
@@ -805,7 +1045,7 @@ def test_on_finalized_commit_after_a_worker_is_forbidden_and_fails_the_trial(
     )
     trial = trial_class(
         experiment=exp,
-        node=network.head,
+        node=chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -816,7 +1056,7 @@ def test_on_finalized_commit_after_a_worker_is_forbidden_and_fails_the_trial(
     db.session.flush()
     if path == "async_post_trial":
         trial.async_post_trial_requested = True
-        job = WorkerAsyncJob(trial.call_async_post_trial, trial=trial)
+        job = WorkerAsyncJob(trial.call_async_post_trial, trial=trial, cpu_heavy=False)
     else:
         asset_path = tmp_path / "recording.txt"
         asset_path.write_text("recording")
@@ -867,13 +1107,13 @@ def test_finalize_pending_trials_isolates_per_trial_errors(
 
     exp = get_experiment()
     trial_maker = _chain_trial_maker()
-    good_network = _create_network(trial_maker, exp)
-    bad_network = _create_network(trial_maker, exp)
+    good_chain = _create_chain(trial_maker, exp)
+    bad_chain = _create_chain(trial_maker, exp)
 
-    good_trial = _add_complete_unfinalized_trial(good_network.head, participant)
+    good_trial = _add_complete_unfinalized_trial(good_chain.head, participant)
     bad_trial = ExplodingFinalizeTrial(
         experiment=exp,
-        node=bad_network.head,
+        node=bad_chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -911,12 +1151,12 @@ def test_finalize_pending_trials_fails_every_bad_trial(
 
     exp = get_experiment()
     trial_maker = _chain_trial_maker()
-    first_network = _create_network(trial_maker, exp)
-    second_network = _create_network(trial_maker, exp)
+    first_chain = _create_chain(trial_maker, exp)
+    second_chain = _create_chain(trial_maker, exp)
 
     first_bad = ExplodingFinalizeTrial(
         experiment=exp,
-        node=first_network.head,
+        node=first_chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -926,7 +1166,7 @@ def test_finalize_pending_trials_fails_every_bad_trial(
     first_bad.finalized = False
     second_bad = ExplodingFinalizeTrial(
         experiment=exp,
-        node=second_network.head,
+        node=second_chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -969,8 +1209,8 @@ def test_required_background_deposit_releases_finalization(
         "is_ssh_deployment": False,
     }
     monkeypatch.setattr("psynet.deployment_info.read", deployment.__getitem__)
-    network = _create_network(_chain_trial_maker(), exp)
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(_chain_trial_maker(), exp)
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     asset, receipt = _reserve_trial_recording(trial, tmp_path, background=True)
     trial_id, asset_id, answer = trial.id, asset.id, trial.answer
     db.session.commit()
@@ -1032,10 +1272,10 @@ def test_recheck_finalization_leaves_failing_trial_to_backstop(
     from psynet.async_job import WorkerAsyncJob
 
     exp = get_experiment()
-    network = _create_network(_chain_trial_maker(), exp)
+    chain = _create_chain(_chain_trial_maker(), exp)
     trial = ExplodingFinalizeTrial(
         experiment=exp,
-        node=network.head,
+        node=chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -1045,7 +1285,7 @@ def test_recheck_finalization_leaves_failing_trial_to_backstop(
     trial.finalized = False
     db.session.add(trial)
     db.session.flush()
-    job = WorkerAsyncJob(_do_nothing, trial=trial)
+    job = WorkerAsyncJob(_do_nothing, trial=trial, cpu_heavy=False)
     db.session.add(job)
     db.session.flush()
     async_job_id, trial_id = job.id, trial.id
@@ -1075,9 +1315,9 @@ def test_recheck_finalization_leaves_failing_trial_to_backstop(
 @pytest.mark.usefixtures("in_experiment_directory")
 def test_feedback_waits_until_the_trial_is_finalized(db_session, participant):
     """After async_post_trial commits, feedback waits for the re-check to finalize the trial."""
-    network = _create_network(_chain_trial_maker(), get_experiment())
+    chain = _create_chain(_chain_trial_maker(), get_experiment())
     trial = _add_complete_unfinalized_trial(
-        network.head,
+        chain.head,
         participant,
         async_post_trial_requested=True,
         async_post_trial_complete=True,
@@ -1109,8 +1349,8 @@ def test_finalize_skips_or_waits_for_a_locked_participant(db_session, participan
     from sqlalchemy import text
     from sqlalchemy.exc import OperationalError
 
-    network = _create_network(_chain_trial_maker(), get_experiment())
-    trial = _add_complete_unfinalized_trial(network.head, participant)
+    chain = _create_chain(_chain_trial_maker(), get_experiment())
+    trial = _add_complete_unfinalized_trial(chain.head, participant)
     trial_id, participant_id = trial.id, participant.id
     db.session.commit()
 
@@ -1143,6 +1383,7 @@ def test_finalize_skips_or_waits_for_a_locked_participant(db_session, participan
 
 class AnalyzedRecordingTrial(FinalizeBackstopTrial):
     run_async_post_trial = True
+    async_post_trial_cpu_heavy = False
 
     def async_post_trial(self):
         pass
@@ -1165,7 +1406,6 @@ def test_deposit_callbacks_in_a_worker_never_expose_a_finalizable_trial(
     queued analysis. A failing hook's changes are discarded and the hook is
     retried; only a persistent failure fails the trial."""
     import io
-    from pathlib import Path
 
     from sqlalchemy import text
     from sqlalchemy.orm import Session
@@ -1187,10 +1427,10 @@ def test_deposit_callbacks_in_a_worker_never_expose_a_finalizable_trial(
     monkeypatch.setattr("psynet.deployment_info.read", deployment.__getitem__)
     monkeypatch.setattr(LocalStorage, "on_deployed_server", lambda self: True)
     exp = get_experiment()
-    network = _create_network(_chain_trial_maker(), exp)
+    chain = _create_chain(_chain_trial_maker(), exp)
     trial = AnalyzedRecordingTrial(
         experiment=exp,
-        node=network.head,
+        node=chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,
@@ -1232,7 +1472,9 @@ def test_deposit_callbacks_in_a_worker_never_expose_a_finalizable_trial(
         raise RuntimeError("intentional deposit callback failure")
 
     monkeypatch.setattr(Recording, "after_deposit", flaky_after_deposit)
-    job = WorkerAsyncJob(_process_recording, arguments={"recording_id": recording_id})
+    job = WorkerAsyncJob(
+        _process_recording, arguments={"recording_id": recording_id}, cpu_heavy=False
+    )
     db.session.add(job)
     db.session.flush()
     job_id = job.id
@@ -1259,6 +1501,7 @@ def test_deposit_callbacks_in_a_worker_never_expose_a_finalizable_trial(
 
 class CountingAnalysisTrial(FinalizeBackstopTrial):
     run_async_post_trial = True
+    async_post_trial_cpu_heavy = False
     queued = []
 
     def async_post_trial(self):
@@ -1281,10 +1524,10 @@ def test_async_post_trial_is_not_queued_twice_from_a_stale_trial(
     from sqlalchemy import update
     from sqlalchemy.orm import Session
 
-    network = _create_network(_chain_trial_maker(), get_experiment())
+    chain = _create_chain(_chain_trial_maker(), get_experiment())
     trial = CountingAnalysisTrial(
         experiment=get_experiment(),
-        node=network.head,
+        node=chain.head,
         participant=participant,
         propagate_failure=False,
         is_repeat_trial=False,

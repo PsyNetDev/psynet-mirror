@@ -1,14 +1,18 @@
-const { spawn } = require("child_process");
+const { execFileSync, spawn } = require("child_process");
 const fs = require("fs");
 const net = require("net");
 const path = require("path");
 const readline = require("readline");
-const { expect } = require("@playwright/test");
+const { errors, expect } = require("@playwright/test");
 
 const URL_IN_TEXT_RE = /https?:\/\/[^\s"'<>]+/g;
 
 const PSYNET_ERROR_SELECTORS = ["#error-text"];
 let latestBackendLogPath = null;
+// Servers started by startExperiment and not yet stopped. A test that times
+// out never reaches its own stopExperiment, so a fixture stops these.
+const runningExperiments = new Set();
+const stopPromises = new WeakMap();
 const DEBUG_PORT = Number(
   process.env.PSYNET_DEBUG_PORT || process.env.base_port || 5000
 );
@@ -109,16 +113,96 @@ async function waitForPortToBeFree(port, timeoutMs = 15000) {
   return !(await isPortInUse(port));
 }
 
-function killProcessTree(proc, signal) {
-  if (!proc || !proc.pid) {
-    return;
-  }
+function signalProcess(target, signal) {
   try {
-    process.kill(-proc.pid, signal);
+    process.kill(target, signal);
   } catch (error) {
-    if (!error || error.code !== "ESRCH") {
+    // macOS can report EPERM for a group containing only zombies.
+    if (error.code !== "ESRCH" && error.code !== "EPERM") {
       throw error;
     }
+  }
+}
+
+function readProcessTable() {
+  let output;
+  try {
+    output = execFileSync("ps", ["-eo", "pid=,ppid=,pgid=,lstart="], {
+      encoding: "utf8",
+      timeout: 3000
+    });
+  } catch (error) {
+    console.warn("Could not read the process table for Playwright server teardown:", error);
+    return null;
+  }
+
+  const processes = new Map();
+  for (const line of output.split(/\r?\n/)) {
+    const [pidText, ppidText, pgidText, ...started] = line.trim().split(/\s+/);
+    const [pid, ppid, pgid] = [pidText, ppidText, pgidText].map(Number);
+    if (
+      Number.isInteger(pid) &&
+      Number.isInteger(ppid) &&
+      Number.isInteger(pgid) &&
+      started.length
+    ) {
+      processes.set(pid, { pid, ppid, pgid, started: started.join(" ") });
+    }
+  }
+  return processes;
+}
+
+function rememberProcessTree(rootPid, processes, targets) {
+  const root = processes?.get(rootPid);
+  // The debug server is spawned as a process-group leader. Do not follow a
+  // reused root PID into another process tree.
+  if (
+    !root ||
+    root.pgid !== rootPid ||
+    (targets.has(rootPid) && targets.get(rootPid) !== root.started)
+  ) {
+    return;
+  }
+
+  const childrenByPpid = new Map();
+  for (const entry of processes.values()) {
+    if (!childrenByPpid.has(entry.ppid)) {
+      childrenByPpid.set(entry.ppid, []);
+    }
+    childrenByPpid.get(entry.ppid).push(entry);
+  }
+
+  const pending = [root];
+  const visited = new Set();
+  while (pending.length) {
+    const { pid, started } = pending.pop();
+    if (visited.has(pid)) {
+      continue;
+    }
+    visited.add(pid);
+    targets.set(pid, started);
+    pending.push(...(childrenByPpid.get(pid) || []));
+  }
+}
+
+function killRememberedProcesses(rootPgid, processes, targets) {
+  const selfPgid = processes.get(process.pid)?.pgid;
+  const groups = new Set();
+  for (const [pid, started] of targets) {
+    const entry = processes.get(pid);
+    // A group is eligible only while it has a member observed in our tree
+    // whose start time still matches. Never trust a stale numeric PID/PGID.
+    if (entry?.started !== started || entry.pgid === rootPgid || pid <= 1 || pid === process.pid) {
+      continue;
+    }
+    if (selfPgid !== undefined && entry.pgid > 1 && entry.pgid !== selfPgid) {
+      groups.add(entry.pgid);
+    } else {
+      signalProcess(pid, "SIGKILL");
+    }
+  }
+  for (const pgid of groups) {
+    signalProcess(-pgid, "SIGKILL");
   }
 }
 
@@ -214,6 +298,7 @@ function startExperiment(experimentDir, options = {}) {
     },
     stdio: ["ignore", "pipe", "pipe"]
   });
+  runningExperiments.add(proc);
 
   const outputLines = [];
   let resolveUrl;
@@ -268,7 +353,8 @@ function startExperiment(experimentDir, options = {}) {
     );
   }, timeoutMs);
 
-  urlPromise.finally(() => clearTimeout(timeoutHandle));
+  const clearStartupTimeout = () => clearTimeout(timeoutHandle);
+  urlPromise.then(clearStartupTimeout, clearStartupTimeout);
 
   proc.on("exit", (code) => {
     logStream.end();
@@ -291,14 +377,37 @@ function startExperiment(experimentDir, options = {}) {
   };
 }
 
-async function stopExperiment(proc) {
+/**
+ * Stop a server that startExperiment started. Calls that overlap, such as
+ * a timed-out test's own cleanup and the leftover-server fixture, share one stop.
+ */
+function stopExperiment(proc) {
   if (!proc) {
+    return Promise.resolve();
+  }
+  if (!stopPromises.has(proc)) {
+    stopPromises.set(
+      proc,
+      stopProcess(proc).finally(() => runningExperiments.delete(proc))
+    );
+  }
+  return stopPromises.get(proc);
+}
+
+async function stopProcess(proc, options = {}) {
+  if (!proc.pid) {
     return;
   }
-
+  const {
+    graceMs = 15000,
+    killWaitMs = 3000,
+    port = DEBUG_PORT,
+    portWaitMs = 10000
+  } = options;
+  const hasExited = () => proc.exitCode !== null || proc.signalCode !== null;
   const waitForExit = (timeoutMs) =>
     new Promise((resolve) => {
-      if (proc.exitCode !== null || proc.signalCode !== null) {
+      if (hasExited()) {
         resolve(true);
         return;
       }
@@ -321,22 +430,53 @@ async function stopExperiment(proc) {
       proc.once("exit", onExit);
     });
 
-  let exited = proc.exitCode !== null || proc.signalCode !== null;
-  if (!exited) {
-    killProcessTree(proc, "SIGINT");
-    exited = await waitForExit(3000);
-  }
+  const targets = new Map();
+  const forceKill = () => {
+    const processes = readProcessTable();
+    if (!hasExited()) {
+      rememberProcessTree(proc.pid, processes, targets);
+    }
+    // Keep cleaning up the launcher's own group even after its leader exits.
+    // If a leader is visible, skip it when the PID no longer identifies ours.
+    const root = processes?.get(proc.pid);
+    if (!root || targets.get(proc.pid) === root.started) {
+      signalProcess(-proc.pid, "SIGKILL");
+    }
+    if (processes) {
+      killRememberedProcesses(proc.pid, processes, targets);
+    }
+  };
 
-  if (!exited) {
-    killProcessTree(proc, "SIGKILL");
-    await waitForExit(3000);
+  if (!hasExited()) {
+    // Remember detached honcho groups before SIGINT can reparent them.
+    rememberProcessTree(proc.pid, readProcessTable(), targets);
+    signalProcess(-proc.pid, "SIGINT");
+    if (!(await waitForExit(graceMs))) {
+      forceKill();
+      await waitForExit(killWaitMs);
+    }
   }
 
   // Detached child processes can outlive the parent; ensure the port is actually free.
-  await waitForPortToBeFree(DEBUG_PORT, 10000);
-  if (await isPortInUse(DEBUG_PORT)) {
-    killProcessTree(proc, "SIGKILL");
-    await waitForPortToBeFree(DEBUG_PORT, 10000);
+  if (!(await waitForPortToBeFree(port, portWaitMs))) {
+    forceKill();
+    const freed = await waitForPortToBeFree(port, portWaitMs);
+    if (!freed) {
+      console.warn(
+        `Port ${port} is still in use after stopping PID ${proc.pid}.`
+      );
+    }
+  }
+}
+
+/** Stop every server that startExperiment started and nothing has stopped yet. */
+async function stopRunningExperiments() {
+  for (const proc of [...runningExperiments]) {
+    try {
+      await stopExperiment(proc);
+    } catch (error) {
+      console.warn(`Could not stop the leftover server (PID ${proc.pid}):`, error);
+    }
   }
 }
 
@@ -570,6 +710,15 @@ async function clickNext(page, timeoutMs) {
   const oldUuid = await getPageUuid(page);
   await page.click("#next-button");
   await waitForPageChange(page, oldUuid, timeoutMs);
+  await waitForAnswersSent(page, timeoutMs);
+}
+
+// A page rendered in advance appears before the answer to the previous page
+// reaches the server, which sends it in the background.
+async function waitForAnswersSent(page, timeoutMs) {
+  await page.waitForFunction(() => !window.psynet?.answers?.queue?.length, null, {
+    timeout: timeoutMs
+  });
 }
 
 async function clickNextAndWait(page, timeoutMs = 60000) {
@@ -581,11 +730,17 @@ async function waitForNextEnabled(page, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     await assertNoBackendError(page);
-    // Pages that use audio ask to turn on sound when the browser blocks it;
-    // click as a participant would.
+    // Audio can resume on its own between isVisible() and click(). Recheck
+    // the page instead of waiting for a dismissed prompt to reappear.
     const soundButton = page.locator("#resume-button");
     if (await soundButton.isVisible().catch(() => false)) {
-      await soundButton.click().catch(() => {});
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      try {
+        await soundButton.click({ timeout: Math.min(1000, remaining) });
+      } catch (error) {
+        if (!(error instanceof errors.TimeoutError)) throw error;
+      }
       continue;
     }
     const isEnabled = await page
@@ -841,10 +996,16 @@ async function withExperiment(page, context, experimentDir, runTest) {
     experimentPage = await beginExperiment(page, context, runUrl);
     return await runTest(experimentPage);
   } finally {
-    if (experimentPage && !experimentPage.isClosed()) {
-      await experimentPage.goto("about:blank").catch(() => {});
-    }
-    if (!usingExistingBackend) {
+    try {
+      if (experimentPage && !experimentPage.isClosed()) {
+        // A canceled navigation can hang in Firefox or leave the participant
+        // page open. Close it without running beforeunload before server shutdown.
+        await experimentPage.goto("about:blank", { timeout: 5000 }).catch(() => {});
+        if (!experimentPage.isClosed() && experimentPage.url() !== "about:blank") {
+          await experimentPage.close();
+        }
+      }
+    } finally {
       await stopExperiment(proc);
     }
   }
@@ -1452,28 +1613,39 @@ async function wrapTimelineHoldResumeProbe(page) {
   });
 }
 
-async function silenceTimelineHoldSafetyPoll(page) {
+async function silenceTimelineHoldSafetyPollState(page) {
   return evaluateOnLivePage(page, () => {
     const controller = window.psynet && window.psynet.timelineHold;
-    if (!controller) {
-      return false;
-    }
-    clearTimeout(controller.safetyTimer);
-    controller.safetyTimer = null;
-    if (controller.hold) {
-      controller.hold.safety_poll_ms = 60000;
-    }
-    // Keep deferred wake retries. A later beginTimelineHold would otherwise
-    // schedule a fresh 2s poll while a concurrent last arriver is still in
-    // serialized POST /participant (often >2s).
-    psynet.scheduleTimelineHoldCheck = function (target) {
-      if (target && target.resumeRequested) {
-        target.resumeRequested = false;
-        setTimeout(() => psynet.resumeTimelineHold("queued hold wake"), 0);
+    if (controller) {
+      clearTimeout(controller.safetyTimer);
+      controller.safetyTimer = null;
+      if (controller.hold) {
+        controller.hold.safety_poll_ms = 60000;
       }
-    };
-    return true;
+      // Keep deferred wake retries. A later beginTimelineHold would otherwise
+      // schedule a fresh 2s poll while a concurrent last arriver is still in
+      // serialized POST /participant (often >2s).
+      psynet.scheduleTimelineHoldCheck = function (target) {
+        if (target && target.resumeRequested) {
+          target.resumeRequested = false;
+          setTimeout(() => psynet.resumeTimelineHold("queued hold wake"), 0);
+        }
+      };
+      return {
+        state: "silenced",
+        wakeToken: controller.hold?.wake_token || null
+      };
+    }
+    if (!document.getElementById("psynet-timeline-hold-indicator")) {
+      return { state: "cleared", wakeToken: null };
+    }
+    return { state: "waiting", wakeToken: null };
   });
+}
+
+async function silenceTimelineHoldSafetyPoll(page) {
+  const result = await silenceTimelineHoldSafetyPollState(page);
+  return result.state === "silenced";
 }
 
 function resumeReasonsSince(probe, startedAtMs) {
@@ -1562,6 +1734,9 @@ async function clickConsentButton(page, timeout = 120000) {
   await expect(consentButton).toBeVisible({ timeout });
   await expect(consentButton).toBeEnabled({ timeout });
   await waitForPageLoaded(page, timeout);
+  // PsyNet enables the button before the page is ready, and answers a click
+  // before then with a "Please wait" alert.
+  await waitForTimelinePageReady(page, timeout);
   await consentButton.click();
 }
 
@@ -1766,6 +1941,7 @@ module.exports = {
   readTimelineHoldReleaseProbe,
   waitForHeldParticipantToResume,
   silenceTimelineHoldSafetyPoll,
+  silenceTimelineHoldSafetyPollState,
   wrapTimelineHoldResumeProbe,
   evaluateOnLivePage,
   isDestroyedExecutionContext,
@@ -1784,6 +1960,9 @@ module.exports = {
   startParticipantsTogether,
   startResponseSubmitTracker,
   stopExperiment,
+  stopProcess,
+  stopRunningExperiments,
+  isPortInUse,
   waitForResponseSubmitIncrement,
   waitForMainBodyContains,
   waitForPromptContains,

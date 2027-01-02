@@ -6,15 +6,16 @@ from sqlalchemy.orm import declared_attr, deferred
 
 from psynet.field import _PythonList
 
+from ..renames import renamed_classes
 from ..utils import get_logger
-from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 
 logger = get_logger()
 
 
-class GibbsNetwork(ChainNetwork):
+class GibbsChain(Chain):
     """
-    A Network class for Gibbs sampler chains.
+    The class of Gibbs sampler chains.
     """
 
     def __init__(self, *args, **kwargs):
@@ -22,7 +23,7 @@ class GibbsNetwork(ChainNetwork):
         trial_maker = self.trial_maker
         vector_length = trial_maker.node_class.vector_length
         dimension_order = list(range(vector_length))
-        if trial_maker.randomize_dimension_order_per_network:
+        if trial_maker.randomize_dimension_order_per_chain:
             random.shuffle(dimension_order)
         self.dimension_order = dimension_order
 
@@ -364,7 +365,7 @@ class GibbsNode(ChainNode):
         """
         Generates the seed for the :class:`~psynet.trial.gibbs.GibbsSource`.
         By default the method samples the vector of parameters by repeatedly
-        applying :meth:`~psynet.trial.gibbs.GibbsNetwork.random_sample`,
+        applying :meth:`~psynet.trial.gibbs.GibbsChain.random_sample`,
         and randomly chooses one of these parameters to be the initial free parameter (``"initial_index"``).
         Note that the source itself doesn't receive trials, and the first proper node in the chain will actually have
         the free parameter after this one, see GibbsNode.create_definition_from_seed for the implementation.
@@ -416,7 +417,7 @@ class GibbsTrialMaker(ChainTrialMaker):
     for usage instructions.
     """
 
-    randomize_dimension_order_per_network = False
+    randomize_dimension_order_per_chain = False
     performance_check_type = "consistency"
 
     def check_initialization(self):
@@ -426,17 +427,22 @@ class GibbsTrialMaker(ChainTrialMaker):
                 "The GibbsNode class is missing a random_sample method, "
                 "which tells the Gibbs process how to resample free parameters. "
                 "If you are migrating from a previous version of PsyNet (< 10.0.0), "
-                "you probably need to copy this method over from your custom network class "
+                "you probably need to copy this method over from your custom chain class "
                 "to your custom node class."
             )
         if self.node_class.vector_length is None:
             raise NotImplementedError(
                 "The GibbsNode class is missing a vector_length attribute. "
                 "If you are migrating from a previous version of PsyNet (< 10.0.0), "
-                "you probably need to copy this method over from your custom network class "
+                "you probably need to copy this method over from your custom chain class "
                 "to your custom node class."
             )
 
     @property
-    def default_network_class(self):
-        return GibbsNetwork
+    def default_chain_class(self):
+        return GibbsChain
+
+
+__getattr__ = renamed_classes(
+    __name__, {"GibbsNetwork": "GibbsChain", "ChainNetwork": "Chain"}
+)

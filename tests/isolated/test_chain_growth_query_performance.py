@@ -9,11 +9,11 @@ from psynet.experiment import get_experiment
 from psynet.participant import Participant
 from psynet.pytest_psynet import path_to_test_experiment
 from psynet.sqlalchemy_profiling import sqlalchemy_profile
-from psynet.trial.chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
-from psynet.trial.graph import GraphChainNetwork, GraphChainNode, GraphChainTrialMaker
-from psynet.trial.static import StaticNetwork
+from psynet.trial.chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
+from psynet.trial.graph import GraphChain, GraphChainNode, GraphChainTrialMaker
+from psynet.trial.static import StaticChain
 
-N_NETWORKS = 1000
+N_CHAINS = 1000
 N_REPEATS = 3
 HANG_CAP_MS = 30_000
 
@@ -57,12 +57,12 @@ def make_participant():
     return participant
 
 
-def make_chain_trial_maker(id_, *, network_class=ChainNetwork):
+def make_chain_trial_maker(id_, *, chain_class=Chain):
     return ChainTrialMaker(
         id_=id_,
         node_class=BenchmarkNode,
         trial_class=BenchmarkTrial,
-        network_class=network_class,
+        chain_class=chain_class,
         chain_type="across",
         expected_trials_per_participant=1,
         max_trials_per_participant=1,
@@ -74,14 +74,14 @@ def make_chain_trial_maker(id_, *, network_class=ChainNetwork):
 
 
 def make_graph_trial_maker(id_):
-    vertices = list(range(N_NETWORKS))
+    vertices = list(range(N_CHAINS))
     return GraphChainTrialMaker(
         id_=id_,
         node_class=BenchmarkGraphNode,
         trial_class=BenchmarkTrial,
         network_structure={
             "vertices": vertices,
-            "edges": [{"origin": i, "target": (i + 1) % N_NETWORKS} for i in vertices],
+            "edges": [{"origin": i, "target": (i + 1) % N_CHAINS} for i in vertices],
         },
         chain_type="across",
         expected_trials_per_participant=1,
@@ -96,9 +96,9 @@ def make_graph_trial_maker(id_):
     )
 
 
-def create_chain_network(trial_maker, experiment, *, network_class=ChainNetwork):
+def create_chain_chain(trial_maker, experiment, *, chain_class=Chain):
     start_node = trial_maker.node_class(definition={"x": 0})
-    network = network_class(
+    chain = chain_class(
         trial_maker_id=trial_maker.id,
         start_node=start_node,
         experiment=experiment,
@@ -106,8 +106,8 @@ def create_chain_network(trial_maker, experiment, *, network_class=ChainNetwork)
         trials_per_node=trial_maker.trials_per_node,
         target_n_nodes=trial_maker.max_nodes_per_chain,
     )
-    db.session.add(network)
-    return network
+    db.session.add(chain)
+    return chain
 
 
 def add_trial(node, participant, *, finalized):
@@ -126,31 +126,31 @@ def add_trial(node, participant, *, finalized):
     return trial
 
 
-def create_chain_scenario(trial_maker, participant, *, finalized, network_class):
+def create_chain_scenario(trial_maker, participant, *, finalized, chain_class):
     exp = get_experiment()
-    for _ in range(N_NETWORKS):
-        network = create_chain_network(trial_maker, exp, network_class=network_class)
-        add_trial(network.head, participant, finalized=finalized)
+    for _ in range(N_CHAINS):
+        chain = create_chain_chain(trial_maker, exp, chain_class=chain_class)
+        add_trial(chain.head, participant, finalized=finalized)
     db.session.commit()
 
 
 def create_graph_scenario(trial_maker, participant):
-    trial_maker.create_networks_across(get_experiment())
-    for network in GraphChainNetwork.query.filter_by(trial_maker_id=trial_maker.id):
-        add_trial(network.head, participant, finalized=True)
+    trial_maker.create_chains_across(get_experiment())
+    for chain in GraphChain.query.filter_by(trial_maker_id=trial_maker.id):
+        add_trial(chain.head, participant, finalized=True)
     db.session.commit()
 
 
 def time_ready_query(trial_maker):
     """Return the ready count, statement count, and median and max call times in ms."""
     with sqlalchemy_profile(db.engine) as profiler:
-        trial_maker.get_networks_ready_to_grow()
+        trial_maker.get_chains_ready_to_grow()
     n_statements = profiler.total_count
     timings = []
     ready_count = None
     for _ in range(N_REPEATS):
         start = time.perf_counter()
-        ready = trial_maker.get_networks_ready_to_grow()
+        ready = trial_maker.get_chains_ready_to_grow()
         timings.append((time.perf_counter() - start) * 1000)
         ready_count = len(ready)
     return ready_count, n_statements, statistics.median(timings), max(timings)
@@ -168,16 +168,16 @@ def test_growth_readiness_query_performance(db_session):
             "name": "ordinary_ready",
             "trial_maker": make_chain_trial_maker("ordinary_ready"),
             "setup": lambda tm: create_chain_scenario(
-                tm, participant, finalized=True, network_class=ChainNetwork
+                tm, participant, finalized=True, chain_class=Chain
             ),
-            "expected_ready": N_NETWORKS,
+            "expected_ready": N_CHAINS,
             "n_edges": 0,
         },
         {
             "name": "ordinary_pending",
             "trial_maker": make_chain_trial_maker("ordinary_pending"),
             "setup": lambda tm: create_chain_scenario(
-                tm, participant, finalized=False, network_class=ChainNetwork
+                tm, participant, finalized=False, chain_class=Chain
             ),
             "expected_ready": 0,
             "n_edges": 0,
@@ -185,10 +185,10 @@ def test_growth_readiness_query_performance(db_session):
         {
             "name": "static_excluded",
             "trial_maker": make_chain_trial_maker(
-                "static_excluded", network_class=StaticNetwork
+                "static_excluded", chain_class=StaticChain
             ),
             "setup": lambda tm: create_chain_scenario(
-                tm, participant, finalized=True, network_class=StaticNetwork
+                tm, participant, finalized=True, chain_class=StaticChain
             ),
             "expected_ready": 0,
             "n_edges": 0,
@@ -197,8 +197,8 @@ def test_growth_readiness_query_performance(db_session):
             "name": "graph_sparse",
             "trial_maker": make_graph_trial_maker("graph_sparse"),
             "setup": lambda tm: create_graph_scenario(tm, participant),
-            "expected_ready": N_NETWORKS,
-            "n_edges": N_NETWORKS,
+            "expected_ready": N_CHAINS,
+            "n_edges": N_CHAINS,
         },
     ]
 
@@ -210,7 +210,7 @@ def test_growth_readiness_query_performance(db_session):
         rows.append(
             {
                 "scenario": scenario["name"],
-                "networks": N_NETWORKS,
+                "chains": N_CHAINS,
                 "edges": scenario["n_edges"],
                 "ready": ready_count,
                 "expected_ready": scenario["expected_ready"],
@@ -221,11 +221,11 @@ def test_growth_readiness_query_performance(db_session):
         )
 
     print("\ngrowth readiness query benchmark")
-    print("scenario             networks  edges  ready  statements  median_ms  max_ms")
+    print("scenario             chains  edges  ready  statements  median_ms  max_ms")
     for row in rows:
         print(
             f"{row['scenario']:<20} "
-            f"{row['networks']:>8} "
+            f"{row['chains']:>8} "
             f"{row['edges']:>6} "
             f"{row['ready']:>6} "
             f"{row['statements']:>11} "
@@ -235,7 +235,7 @@ def test_growth_readiness_query_performance(db_session):
 
     for row in rows:
         assert row["ready"] == row["expected_ready"], row
-        # One locking ID query, plus one load when any network is ready.
+        # One locking ID query, plus one load when any chain is ready.
         assert row["statements"] == (2 if row["ready"] else 1), row
         # Timings vary too much under CI load for a budget; only catch hangs.
         assert row["max_ms"] < HANG_CAP_MS, row

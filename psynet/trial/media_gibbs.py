@@ -19,25 +19,26 @@ from ..modular_page import (
     ModularPage,
     VideoSliderControl,
 )
+from ..renames import renamed_classes
 from ..timeline import MediaSpec
 from ..utils import get_logger, linspace
-from .gibbs import GibbsNetwork, GibbsNode, GibbsTrial, GibbsTrialMaker
+from .gibbs import GibbsChain, GibbsNode, GibbsTrial, GibbsTrialMaker
 
 logger = get_logger()
 
 
-class MediaGibbsNetwork(GibbsNetwork):
+class MediaGibbsChain(GibbsChain):
     """
-    A Network class for Media Gibbs Sampler chains.
+    The class of Media Gibbs Sampler chains.
     The user should customise this by overriding the attributes
-    :attr:`~psynet.trial.media_gibbs.MediaGibbsNetwork.synth_function_location`,
-    :attr:`~psynet.trial.media_gibbs.MediaGibbsNetwork.vector_length`,
-    :attr:`~psynet.trial.media_gibbs.MediaGibbsNetwork.vector_ranges`,
+    :attr:`~psynet.trial.media_gibbs.MediaGibbsChain.synth_function_location`,
+    :attr:`~psynet.trial.media_gibbs.MediaGibbsChain.vector_length`,
+    :attr:`~psynet.trial.media_gibbs.MediaGibbsChain.vector_ranges`,
     and optionally
-    :attr:`~psynet.trial.media_gibbs.MediaGibbsNetwork.granularity`,
-    :attr:`~psynet.trial.media_gibbs.MediaGibbsNetwork.n_jobs`.
+    :attr:`~psynet.trial.media_gibbs.MediaGibbsChain.granularity`,
+    :attr:`~psynet.trial.media_gibbs.MediaGibbsChain.n_jobs`.
     The user is also invited to override the
-    :meth:`psynet.trial.chain.ChainNetwork.make_definition` method
+    :meth:`psynet.trial.chain.Chain.make_definition` method
     in situations where different chains are to have different properties
     (e.g. different prompts).
 
@@ -70,12 +71,12 @@ class MediaGibbsNetwork(GibbsNetwork):
 
     vector_ranges : list
         Must be overridden with a list with length equal to
-        :attr:`~psynet.trial.media_gibbs.MediaGibbsNetwork.vector_length`.
+        :attr:`~psynet.trial.media_gibbs.MediaGibbsChain.vector_length`.
 
     n_jobs : int
         Integer indicating how many parallel processes should be used by an individual worker node
         when generating the stimuli. Note that the final number of parallel processes may
-        be considerably more than this; suppose 4 networks are generating stimuli at the same time,
+        be considerably more than this; suppose 4 chains are generating stimuli at the same time,
         and we have 3 worker nodes, then the effective number of parallel processes will be 3 x 3 = 9.
         Default is 1, corresponding to no parallelization.
 
@@ -86,7 +87,7 @@ class MediaGibbsNetwork(GibbsNetwork):
         If ``granularity`` is an integer, then this integer sets the number
         of stimuli that are generated, and the stimuli will be spaced evenly
         across the closed interval defined by the corresponding element of
-        :attr:`~psynet.trial.media_gibbs.MediaGibbsNetwork.vector_ranges`.
+        :attr:`~psynet.trial.media_gibbs.MediaGibbsChain.vector_ranges`.
         If ``granularity`` is equal to ``"custom"``, then the spacing of the
         stimuli is instead determined by the media generation function.
     """
@@ -321,6 +322,8 @@ class MediaGibbsNode(GibbsNode):
     def random_sample(self, i):
         return random.uniform(self.vector_ranges[i][0], self.vector_ranges[i][1])
 
+    async_on_deploy_cpu_heavy = True
+
     def async_on_deploy(self):
         self.make_stimuli()
 
@@ -432,7 +435,7 @@ class MediaGibbsTrialMaker(GibbsTrialMaker):
     pass
 
 
-class AudioGibbsNetwork(MediaGibbsNetwork):
+class AudioGibbsChain(MediaGibbsChain):
     modality = "audio"
     pass
 
@@ -477,11 +480,11 @@ class AudioGibbsNode(MediaGibbsNode):
 
 class AudioGibbsTrialMaker(MediaGibbsTrialMaker):
     @property
-    def default_network_class(self):
-        return AudioGibbsNetwork
+    def default_chain_class(self):
+        return AudioGibbsChain
 
 
-class ImageGibbsNetwork(MediaGibbsNetwork):
+class ImageGibbsChain(MediaGibbsChain):
     modality = "image"
 
 
@@ -536,11 +539,11 @@ class ImageGibbsNode(MediaGibbsNode):
 
 class ImageGibbsTrialMaker(MediaGibbsTrialMaker):
     @property
-    def default_network_class(self):
-        return ImageGibbsNetwork
+    def default_chain_class(self):
+        return ImageGibbsChain
 
 
-class HtmlGibbsNetwork(MediaGibbsNetwork):
+class HtmlGibbsChain(MediaGibbsChain):
     modality = "html"
 
 
@@ -595,11 +598,11 @@ class HtmlGibbsNode(MediaGibbsNode):
 
 class HtmlGibbsTrialMaker(MediaGibbsTrialMaker):
     @property
-    def default_network_class(self):
-        return HtmlGibbsNetwork
+    def default_chain_class(self):
+        return HtmlGibbsChain
 
 
-class VideoGibbsNetwork(MediaGibbsNetwork):
+class VideoGibbsChain(MediaGibbsChain):
     modality = "video"
 
 
@@ -649,5 +652,18 @@ class VideoGibbsNode(MediaGibbsNode):
 
 class VideoGibbsTrialMaker(MediaGibbsTrialMaker):
     @property
-    def default_network_class(self):
-        return VideoGibbsNetwork
+    def default_chain_class(self):
+        return VideoGibbsChain
+
+
+__getattr__ = renamed_classes(
+    __name__,
+    {
+        "GibbsNetwork": "GibbsChain",
+        "MediaGibbsNetwork": "MediaGibbsChain",
+        "AudioGibbsNetwork": "AudioGibbsChain",
+        "ImageGibbsNetwork": "ImageGibbsChain",
+        "HtmlGibbsNetwork": "HtmlGibbsChain",
+        "VideoGibbsNetwork": "VideoGibbsChain",
+    },
+)

@@ -15,9 +15,9 @@ import traceback
 import uuid
 import zipfile
 from collections import Counter, OrderedDict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
-from functools import cache, partial
+from functools import cache, lru_cache, partial
 from importlib import resources
 from os.path import abspath, dirname, exists
 from os.path import join as join_path
@@ -99,7 +99,7 @@ from .capacity import (
     refuse_new_participant_if_full,
     usable_participant_limit,
 )
-from .command_line import export_launch_data
+from .command_line import DEFAULT_DEVELOP_PARENT, export_launch_data
 from .data import SQLBase, SQLMixin, ingest_zip, register_table
 from .db import (
     _call_after_commit,
@@ -153,6 +153,7 @@ from .recruiters import (  # noqa: F401
     named_recruiter_class,
 )
 from .redis import redis_vars
+from .renames import bridge_renamed_members, renamed_arguments, renamed_classes
 from .serialize import serialize, unserialize
 from .server_logs import recorded_dozzle_url
 from .static_resources import (
@@ -164,6 +165,7 @@ from .timeline import (
     DatabaseCheck,
     FailedValidation,
     ModuleState,
+    Page,
     ParticipantFailRoutine,
     PreDeployRoutine,
     RecruitmentCriterion,
@@ -175,12 +177,12 @@ from .timeline import (
     _is_timeline_hold,
     _timeline_step_name,
     _trial_owning_page,
-    new_page_uuid,
+    make_page_uuid,
 )
 from .translation.check import check_translations
 from .translation.translate import create_pot
 from .translation.utils import compile_mo, load_po
-from .trial.main import Trial, TrialMaker, TrialNetwork
+from .trial.main import BaseChain, Trial, TrialMaker
 from .trial.record import (  # noqa -- this is to make sure the SQLAlchemy class is registered
     Recording,
 )
@@ -361,6 +363,318 @@ def is_experiment_launched():
     Useful as a guard in scheduled tasks that should not run before launch.
     """
     return redis_vars.get("launch_finished", default=False)
+
+
+_PARTICIPANT_ACTIVITY_REDIS_KEY = "psynet:last_participant_activity"
+_BARRIER_WORK_REDIS_KEY = "psynet:clock_feature:barriers"
+_FAST_FINALIZE_REDIS_KEY = "psynet:fast_finalize"
+_PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS = 10.0
+_CLOCK_HINT_WRITE_TIMEOUT_SECONDS = 0.1
+_CLOCK_IDLE_THRESHOLD_SECONDS = 300.0
+_CLOCK_IDLE_POLL_INTERVAL_SECONDS = 30.0
+_CLOCK_FEATURE_PROBE_INTERVAL_SECONDS = 2.0
+_CLOCK_FEATURE_IDLE_PROBE_INTERVAL_SECONDS = 60.0
+_CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS = 10.0
+_FINALIZE_BACKSTOP_INTERVAL_SECONDS = 5.0
+_BARRIER_ACTIVATION_TTL_SECONDS = 30
+_FAST_FINALIZE_WINDOW_SECONDS = 30
+_REDIS_READ_ERROR = object()
+_PARTICIPANT_ACTIVITY_EXACT_PATHS = frozenset(
+    {
+        "/ad",
+        "/consent",
+        "/start",
+        "/timeline",
+        "/response",
+        "/error-page",
+        "/terminate_participant",
+    }
+)
+_PARTICIPANT_ACTIVITY_PATH_PREFIXES = (
+    "/timeline/",
+    "/media-upload/",
+    "/asset/",
+    "/live_game/",
+    "/api/",
+    "/prepare_early_exit_plan/",
+    "/execute_early_exit_plan/",
+    "/participant_status/",
+    "/log/",
+)
+# Per-process monotonic times of throttled clock actions, keyed by action.
+_clock_last = {}
+_clock_feature_enabled = set()
+_barriers_had_pending_work = False
+_running_live_games = False
+
+
+def _clock_redis_get(key, label):
+    """Read a UTF-8 Redis string, returning ``None`` if absent or ``_REDIS_READ_ERROR`` on failure."""
+    try:
+        raw = db.redis_conn.get(key)
+        return raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    except Exception:
+        logger.warning("Could not read %s from Redis.", label, exc_info=True)
+        return _REDIS_READ_ERROR
+
+
+def _clock_redis_set(key, value, label, **kwargs):
+    """Write a best-effort clock hint without waiting on the shared Redis pool."""
+    try:
+        _clock_hint_client(db.redis_conn).set(key, value, **kwargs)
+    except Exception:
+        logger.warning("Could not write %s in Redis.", label, exc_info=True)
+
+
+def _seconds_since(action):
+    """Return seconds since *action* was last recorded in this process."""
+    return time.monotonic() - _clock_last.get(action, float("-inf"))
+
+
+def _clock_throttle(action, interval, force=False):
+    """Return True and record *action* unless it was recorded in the last *interval* seconds.
+
+    Recording happens before the caller's I/O, so concurrent callers coalesce
+    and a Redis outage stays rate-limited.
+    """
+    if not force and _seconds_since(action) < interval:
+        return False
+    _clock_last[action] = time.monotonic()
+    return True
+
+
+def _is_participant_activity_path(path):
+    """Return True if *path* represents participant traffic rather than health/admin checks."""
+    return bool(path) and (
+        path in _PARTICIPANT_ACTIVITY_EXACT_PATHS
+        or path.startswith(_PARTICIPANT_ACTIVITY_PATH_PREFIXES)
+    )
+
+
+@lru_cache(maxsize=1)
+def _clock_hint_client(shared_client):
+    """Keep optional writes from requests and callbacks off Dallinger's waiting pool."""
+    from redis import ConnectionPool, Redis
+    from redis.backoff import NoBackoff
+    from redis.retry import Retry
+
+    shared_pool = shared_client.connection_pool
+    options = {
+        **shared_pool.connection_kwargs,
+        "socket_connect_timeout": _CLOCK_HINT_WRITE_TIMEOUT_SECONDS,
+        "socket_timeout": _CLOCK_HINT_WRITE_TIMEOUT_SECONDS,
+        "retry": Retry(NoBackoff(), 0),
+    }
+    return Redis.from_pool(
+        ConnectionPool(
+            connection_class=shared_pool.connection_class, max_connections=4, **options
+        )
+    )
+
+
+def _record_participant_activity(force=False):
+    """Record a throttled last-activity wall-clock timestamp in Redis."""
+    if not _clock_throttle(
+        "activity", _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS, force
+    ):
+        return
+    _clock_redis_set(
+        _PARTICIPANT_ACTIVITY_REDIS_KEY,
+        str(time.time()),
+        "participant activity timestamp",
+    )
+
+
+def _has_running_live_games():
+    """Return True if any LiveGame or listed RealtimeGame session is currently running.
+
+    Live-game frames bypass ``Experiment.handle_websocket_message``. Check the
+    same Redis set the runner reads: a stale PostgreSQL row may still say
+    ``running`` after the runner has no session to play.
+    """
+    global _running_live_games
+    from .live_game import live_game_classes
+
+    if not (getattr(get_experiment(), "realtime_games", None) or live_game_classes()):
+        return False
+    if _clock_throttle("live_games", _CLOCK_LIVE_GAME_CHECK_INTERVAL_SECONDS):
+        from dallinger.realtime.store import running_sessions
+
+        try:
+            _running_live_games = bool(running_sessions())
+        except Exception:
+            _running_live_games = True
+            logger.warning(
+                "Could not read running game sessions from Redis.", exc_info=True
+            )
+    return _running_live_games
+
+
+def _is_clock_idle():
+    """Return True when the experiment has had no participant traffic past the idle threshold."""
+    label = "participant activity timestamp"
+    raw = _clock_redis_get(_PARTICIPANT_ACTIVITY_REDIS_KEY, label)
+    if raw is _REDIS_READ_ERROR:
+        return False
+    if raw is None:
+        # In-place --update skips on_launch(); seed NX so the app backs off after the threshold.
+        _clock_redis_set(
+            _PARTICIPANT_ACTIVITY_REDIS_KEY, str(time.time()), label, nx=True
+        )
+        return False
+    try:
+        last_activity = float(raw)
+    except ValueError:
+        logger.warning("Invalid participant activity timestamp in Redis: %r", raw)
+        return False
+    if (time.time() - last_activity) < _CLOCK_IDLE_THRESHOLD_SECONDS:
+        return False
+    return not _has_running_live_games()
+
+
+def _should_run_clock_poller(name, interval=0.0):
+    """Return whether poller *name* is due: every *interval* seconds, or every 30 s when idle."""
+    elapsed = _seconds_since(name)
+    if elapsed < interval or (
+        elapsed < _CLOCK_IDLE_POLL_INTERVAL_SECONDS and _is_clock_idle()
+    ):
+        return False
+    _clock_last[name] = time.monotonic()
+    return True
+
+
+def _open_fast_finalize_window():
+    """Run the finalize backstop every tick for a while, after a finalize re-check gave up."""
+    _clock_redis_set(
+        _FAST_FINALIZE_REDIS_KEY,
+        "1",
+        "fast finalize window",
+        ex=_FAST_FINALIZE_WINDOW_SECONDS,
+    )
+
+
+def _signal_clock_barrier_arrival():
+    """Let the clock discover the first committed arrival without waiting for a probe."""
+    if _clock_throttle("barrier_arrival", _PARTICIPANT_ACTIVITY_WRITE_INTERVAL_SECONDS):
+        # Only the clock needs to remember activation once it has seen the hint.
+        _clock_redis_set(
+            _BARRIER_WORK_REDIS_KEY,
+            "1",
+            "clock barrier activation",
+            ex=_BARRIER_ACTIVATION_TTL_SECONDS,
+        )
+
+
+def _has_used_clock_feature(feature_name, static_present, db_probe):
+    """Return True if *feature_name* is declared in the timeline or has been used at runtime.
+
+    Runtime use (for example a grouper inside a ``for_loop``) is found by
+    *db_probe*, run at most every 2 s (60 s while idle). Once found, the
+    feature stays enabled for the life of the clock process.
+    """
+    if static_present or feature_name in _clock_feature_enabled:
+        return True
+    interval = (
+        _CLOCK_FEATURE_IDLE_PROBE_INTERVAL_SECONDS
+        if _is_clock_idle()
+        else _CLOCK_FEATURE_PROBE_INTERVAL_SECONDS
+    )
+    if not _clock_throttle(f"probe:{feature_name}", interval) or not db_probe():
+        return False
+    _clock_feature_enabled.add(feature_name)
+    return True
+
+
+def _has_active_barrier_work():
+    """Return True if any working barrier waiter or active sync group exists."""
+    from .sync import ParticipantLinkBarrier
+
+    with transaction(commit=False):
+        has_waiter = (
+            db.session.query(ParticipantLinkBarrier.id)
+            .join(Participant, Participant.id == ParticipantLinkBarrier.participant_id)
+            .filter(
+                ~ParticipantLinkBarrier.released,
+                ~Participant.failed,
+                Participant.status == "working",
+            )
+            .first()
+            is not None
+        )
+        return has_waiter or _has_active_sync_groups()
+
+
+def _has_active_sync_groups():
+    """Return True if any active SyncGroup exists."""
+    from .sync import SyncGroup
+
+    with transaction(commit=False):
+        return db.session.query(SyncGroup.id).filter_by(active=True).first() is not None
+
+
+def _has_active_recording_uploads():
+    """Return True if any in-flight Recording upload or receipt file exists."""
+    from .media_upload import _upload_directory
+
+    directory = _upload_directory()
+    if directory.exists() and any(directory.glob("psynet-upload-*")):
+        return True
+    with transaction(commit=False):
+        return (
+            db.session.query(Recording.id)
+            .filter(
+                Recording.upload_status.in_(
+                    ("pending", "received", "queued", "processing")
+                )
+            )
+            .first()
+            is not None
+        )
+
+
+def _reset_clock_poller_state():
+    """Clear in-process clock poller and activity-throttle state (used in tests)."""
+    global _barriers_had_pending_work, _running_live_games
+    _barriers_had_pending_work = _running_live_games = False
+    _clock_last.clear()
+    _clock_feature_enabled.clear()
+
+
+def _should_poll_grow_chains(exp):
+    """Return True if *exp* needs periodic chain growth polling."""
+    return (
+        not isinstance(exp, Experiment)
+        or type(exp).grow_chains is not Experiment.grow_chains
+        or exp.timeline.has_growable_trial_makers
+    )
+
+
+def _should_poll_barriers(exp):
+    """Return True if *exp* defines or has created any barriers or dissolving groups."""
+    if not isinstance(exp, Experiment) or exp.timeline.has_barriers:
+        return True
+    if "barriers" not in _clock_feature_enabled and (
+        _clock_redis_get(_BARRIER_WORK_REDIS_KEY, "clock barrier activation") == "1"
+    ):
+        _clock_feature_enabled.add("barriers")
+    return _has_used_clock_feature("barriers", False, _has_active_barrier_work)
+
+
+def _should_poll_sync_groups(exp):
+    """Return True if *exp* needs periodic sync-group maintenance polling."""
+    if (
+        not isinstance(exp, Experiment)
+        or type(exp).check_sync_groups is not Experiment.check_sync_groups
+    ):
+        return True
+    return _has_used_clock_feature(
+        "sync_groups", exp.timeline.has_sync_groups, _has_active_sync_groups
+    )
+
+
+def _should_poll_recording_uploads():
+    """Return True if any recording upload has been created or is pending."""
+    return _has_used_clock_feature("recordings", False, _has_active_recording_uploads)
 
 
 def json_serial(obj):
@@ -751,6 +1065,13 @@ dallinger.experiment.Experiment.experiment_routes.record_once(_keep_json_key_ord
 _PLACEHOLDER_TIMELINE = Timeline(InfoPage("Placeholder timeline", time_estimate=5))
 
 
+_RENAMED_EXPERIMENT_MEMBERS = {
+    "grow_networks": "grow_chains",
+    "grow_network": "grow_chain",
+    "call_async_post_grow_network": "call_async_post_grow",
+}
+
+
 class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     """
     The main experiment class from which to inherit when building experiments.
@@ -1004,6 +1325,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         The experiment's connection to the database.
     """
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        bridge_renamed_members(cls, _RENAMED_EXPERIMENT_MEMBERS)
+
     # Introduced this as a hotfix for a compatibility problem with macOS 10.13:
     # http://sealiesoftware.com/blog/archive/2017/6/5/Objective-C_and_fork_in_macOS_1013.html
     os.environ["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"
@@ -1197,7 +1522,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             if key in route_names:
                 tabs[route_names.index(key)].title = title
 
-        _rename("monitoring", "Networks")
+        _rename("monitoring", "Chains")
         return tabs
 
     @classmethod
@@ -1369,6 +1694,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         if not deployment_info.read("redeploying_from_archive"):
             self.on_first_launch()
         self.on_every_launch()
+        if deployment_info.read("redeploying_from_archive"):
+            self._adjust_initial_recruitment_size_for_archive()
 
         if self._websocket_message_handlers:
             from dallinger.experiment_server import sockets
@@ -1378,6 +1705,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         db.session.commit()
         redis_vars.set("launch_finished", True)
+        _record_participant_activity(force=True)
         self.notifier.on_launch()
 
         # This log message is used by the testing logic to identify when the experiment has been launched
@@ -1451,6 +1779,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @staticmethod
     def before_request():
         flask_app_globals.request_start_time = time.monotonic()
+        if _is_participant_activity_path(request.path):
+            _record_participant_activity()
         return (
             _refuse_cross_site_dashboard_request() or refuse_new_participant_if_full()
         )
@@ -1553,7 +1883,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @staticmethod
     def notify_recruiter_status_change(current_recruitment_status):
-        if current_recruitment_status is not None:
+        # The status is empty when no study or survey was opened.
+        if current_recruitment_status:
             old_recruitment_status = redis_vars.get("recruitment_study_status", None)
             if old_recruitment_status != current_recruitment_status:
                 redis_vars.set("recruitment_study_status", current_recruitment_status)
@@ -2070,7 +2401,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 n_bots=self.test_n_bots,
                 time_factor=self.test_time_factor,
                 stagger_interval_s=self.test_parallel_stagger_interval_s,
-                check_bots=self.test_check_bots,
+                check_bots=self._check_bots,
             )
         else:
             raise ValueError(f"Invalid test mode: {self.test_mode}")
@@ -2148,7 +2479,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     def _report_async_job_cpu_time(self):
         """Log the CPU and wall time of the async jobs that ran.
 
-        Rows are grouped by where the jobs ran, label and priority.
+        Rows are grouped by where the jobs ran, label, priority and ``cpu_heavy``
+        declaration.
         """
         from .async_job import _format_cpu_time_summary
 
@@ -2166,11 +2498,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         return _get_cpu_time_summary()
 
     def reason_to_stay_awake(self):
-        """Keep a docker-ssh app awake while async jobs are pending.
+        """Keep a docker-ssh app awake while jobs are pending or trials can finalize.
 
-        Idle hibernation stops the workers and the web process, so pending
+        Idle hibernation stops the clock, workers and web process, so pending
         :class:`~psynet.async_job.WorkerAsyncJob` and
-        :class:`~psynet.async_job.LocalAsyncJob` jobs would not finish.
+        :class:`~psynet.async_job.LocalAsyncJob` jobs and trials waiting for
+        the finalization backstop would not finish.
 
         Returns
         -------
@@ -2184,9 +2517,17 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         from .async_job import _describe_pending_jobs, _get_pending_job_summary
 
         summary = _get_pending_job_summary()
-        return (
-            _describe_pending_jobs(summary, precise=False) if summary["total"] else None
+        if summary["total"]:
+            return _describe_pending_jobs(summary, precise=False)
+
+        # Match the backstop's candidates without locking rows. An unowned
+        # trial cannot be finalized by the backstop.
+        ready = Trial.ready_to_finalize_id_select().where(
+            Trial.participant_id.is_not(None)
         )
+        if db.session.query(ready.exists()).scalar():
+            return "trials are ready to finalize"
+        return None
 
     def _test_experiment_serial(self):
         logger.info(f"Testing experiment with {self.test_n_bots} serial bot(s)...")
@@ -2198,7 +2539,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         # rather than the BotDriver instances.
         with transaction():
             bots = Bot.query.all()
-            self.test_check_bots(bots)
+            self._check_bots(bots)
 
     def test_serial_run_bots(self, bots: List[BotDriver]):
         """
@@ -2232,6 +2573,14 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             bot = BotDriver()
 
         bot.take_experiment(render_pages, time_factor)
+
+    def _check_bots(self, bots: List[Bot]):
+        """Run the experiment's bot checks, then PsyNet's own, which can't be overridden."""
+        self.test_check_bots(bots)
+        for trial_maker in self.timeline.trial_makers.values():
+            if getattr(trial_maker, "prepare_trials_in_advance", False):
+                for bot in bots:
+                    trial_maker._check_trials_shown_in_advance(bot)
 
     def test_check_bots(self, bots: List[Bot]):
         for b in bots:
@@ -2428,59 +2777,67 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @scheduled_task("interval", seconds=2, max_instances=1)
     @log_time_taken
     @staticmethod
-    @with_transaction
-    def _grow_networks():
+    def _grow_chains():
         if not is_experiment_launched():
             return
         exp = get_experiment()
-        exp.grow_networks()
+        if not _should_poll_grow_chains(exp):
+            return
+        if not _should_run_clock_poller("grow_chains"):
+            return
+        with transaction():
+            exp.grow_chains()
 
     @staticmethod
-    def _fail_grown_network(network):
-        """Mark a network's head (or degree-0 trials) failed after a grow error."""
-        if network.head is not None and network.head.degree > 0:
-            network.head.fail()
-        elif network.head is not None and network.head.degree == 0:
-            for trial in network.head.all_trials:
+    def _fail_grown_chain(chain):
+        """Mark a chain's head (or degree-0 trials) failed after a grow error."""
+        if chain.head is not None and chain.head.degree > 0:
+            chain.head.fail()
+        elif chain.head is not None and chain.head.degree == 0:
+            for trial in chain.head.all_trials:
                 trial.fail()
 
     @staticmethod
-    def grow_networks():
-        from psynet.trial.chain import ChainTrialMaker
+    def grow_chains():
+        from psynet.timeline import _is_growable_trial_maker
 
         # The poller is the authoritative growth backstop for both across- and
-        # within-chain networks. Within-chain trial finalization still attempts
+        # within-participant chains. Within-chain trial finalization still attempts
         # immediate growth to reduce participant latency, but correctness does
         # not depend on that callback running. The readiness helpers use
-        # ``skip_locked=True`` so maintenance can grow other networks rather
+        # ``skip_locked=True`` so maintenance can grow other chains rather
         # than waiting behind rows locked by participant requests or manual
         # grow calls.
-        networks = []
+        chains = []
         exp = get_experiment()
         for trial_maker in exp.timeline.trial_makers.values():
-            if isinstance(trial_maker, ChainTrialMaker):
-                networks.extend(trial_maker.get_networks_ready_to_grow())
+            if _is_growable_trial_maker(trial_maker):
+                chains.extend(trial_maker.get_chains_ready_to_grow())
 
-        if len(networks) > 0:
-            logger.info("Growing %i networks...", len(networks))
-            for network in networks:
+        if len(chains) > 0:
+            logger.info("Growing %i chains...", len(chains))
+            for chain in chains:
                 exp._run_batch_item(
                     partial(
-                        network.trial_maker.call_grow_network,
-                        network,
+                        chain.trial_maker.call_grow_chain,
+                        chain,
                         check_readiness=False,
                     ),
-                    fail=partial(Experiment._fail_grown_network, network),
-                    network=network,
+                    fail=partial(Experiment._fail_grown_chain, chain),
+                    chain=chain,
                 )
 
-            logger.info("Finished growing networks.")
+            logger.info("Finished growing chains.")
 
     @scheduled_task("interval", seconds=2, max_instances=1)
     @staticmethod
     def _check_recording_uploads():
         """Resolve received and missing recordings without relying on the browser."""
         if not is_experiment_launched():
+            return
+        if not _should_poll_recording_uploads():
+            return
+        if not _should_run_clock_poller("check_recording_uploads"):
             return
         from .media_upload import _expire_recordings, _queue_received_recordings
 
@@ -2490,23 +2847,42 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @scheduled_task("interval", seconds=0.5, max_instances=1)
     @log_time_taken
     @staticmethod
-    @with_transaction
     def _finalize_pending_trials():
         if not is_experiment_launched():
             return
         # Event-driven finalize checks remain the fast path. This poller only
-        # recovers trials that became ready without those callbacks running.
-        Trial.finalize_pending_trials()
+        # recovers trials that became ready without those callbacks running:
+        # every 5 s, or every tick while a re-check that gave up has opened
+        # the fast window.
+        fast = _clock_redis_get(_FAST_FINALIZE_REDIS_KEY, "fast finalize window")
+        if fast is None and not _should_run_clock_poller(
+            "finalize_pending_trials", _FINALIZE_BACKSTOP_INTERVAL_SECONDS
+        ):
+            return
+        with transaction():
+            Trial.finalize_pending_trials()
 
     @scheduled_task("interval", seconds=0.5, max_instances=1)
     @log_time_taken
     @staticmethod
     def _check_barriers():
+        global _barriers_had_pending_work
         if not is_experiment_launched():
+            return
+        exp = get_experiment()
+        was_enabled = "barriers" in _clock_feature_enabled
+        if not _should_poll_barriers(exp):
+            return
+        newly_activated = not was_enabled and "barriers" in _clock_feature_enabled
+        if (
+            not _barriers_had_pending_work
+            and not newly_activated
+            and not _should_run_clock_poller("check_barriers")
+        ):
             return
         from .sync import check_barriers
 
-        check_barriers()
+        _barriers_had_pending_work = bool(check_barriers())
 
     @scheduled_task("interval", seconds=2.5, max_instances=1)
     @log_time_taken
@@ -2514,7 +2890,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     def _check_sync_groups():
         if not is_experiment_launched():
             return
-        get_experiment().check_sync_groups()
+        exp = get_experiment()
+        if not _should_poll_sync_groups(exp):
+            return
+        if not _should_run_clock_poller("check_sync_groups"):
+            return
+        exp.check_sync_groups()
 
     @staticmethod
     def check_sync_groups():
@@ -2624,8 +3005,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     def setup_experiment_config(self):
         if self.experiment_config is None:
             logger.info("Setting up ExperimentConfig.")
-            network = ExperimentConfig()
-            db.session.add(network)
+            db.session.add(ExperimentConfig())
             db.session.commit()
 
     @classproperty
@@ -2669,7 +3049,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "check_dallinger_version": False,
             "clock_on": True,
             "color_mode": "light",
+            # Recording analyses run there; see WorkerAsyncJob's cpu_heavy.
+            "cpu_processes_per_worker": 1,
             "currency": "$",
+            # Not Dallinger's /tmp/dallinger_develop: Flask's reloader watches
+            # every .py file in the development folder's parent.
+            "dallinger_develop_directory": f"{DEFAULT_DEVELOP_PARENT}/dallinger_develop",
             "default_translator": "chat_gpt",
             "disable_browser_autotranslate": True,
             "disable_when_duration_exceeded": False,
@@ -2846,18 +3231,11 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         )
 
     def setup_experiment_variables(self):
-        # Note: the experiment network must be setup first before we can set these variables.
+        # Note: the ExperimentConfig must be set up first before we can set these variables.
         for key, value in self.variables_initial_values.items():
             self.var.set(key, value)
 
         db.session.commit()
-
-    # def prepare_generic_trial_network(self):
-    #     network = GenericTrialNetwork(experiment=self)
-    #     source = GenericTrialNode(network=network)
-    #     db.session.add(network)
-    #     db.session.add(source)
-    #     db.session.commit()
 
     def process_timeline(self):
         for elt in self.timeline.all_elts:
@@ -2880,6 +3258,25 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 self._websocket_message_handlers.setdefault(elt.channel, []).append(
                     elt.handle_message
                 )
+
+    def send(self, raw_message):
+        """Relay ``/chat`` WebSocket frames and record participant activity."""
+        if isinstance(raw_message, str) and ":" in raw_message:
+            _, message_string = raw_message.split(":", 1)
+            try:
+                payload = json.loads(message_string)
+            except Exception:
+                payload = None
+            if isinstance(payload, dict) and (
+                payload.get("sender")
+                or payload.get("participant_id")
+                or (
+                    isinstance(payload.get("client"), dict)
+                    and payload["client"].get("participant_id")
+                )
+            ):
+                _record_participant_activity()
+        return super().send(raw_message)
 
     def receive_message(
         self, message, channel_name=None, participant=None, node=None, receive_time=None
@@ -2960,7 +3357,12 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         token, dot, name = scope.partition(".")
         if dot and not re.fullmatch(r"[A-Za-z0-9.]{1,64}", name):
             return False
-        return hmac.compare_digest(token.encode(), participant.websocket_scope.encode())
+        accepted = hmac.compare_digest(
+            token.encode(), participant.websocket_scope.encode()
+        )
+        if accepted:
+            _record_participant_activity()
+        return accepted
 
     def handle_websocket_message(
         self,
@@ -2979,6 +3381,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         don't receive ``/experiment-socket`` messages. Messages on other
         channels go to ``receive_message`` as Dallinger's default does.
         """
+        _record_participant_activity()
         handlers = [
             handler
             for handler in self._websocket_message_handlers.get(channel_name, [])
@@ -3016,7 +3419,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             Skip asset deposits and the database snapshot.
         update : bool
             Prepare only the image for an in-place SSH update. The running app
-            keeps its database and assets, so networks, pre-deploy routines,
+            keeps its database and assets, so chains, pre-deploy routines,
             asset deposits and the snapshot are skipped.
         """
         from .asset import _preparing_for_deployment
@@ -3111,7 +3514,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         cls.check_max_concurrent_participants_support(config)
 
         if not config.get("clock_on"):
-            # We force the clock to be on because it's necessary for the check_networks functionality.
+            # We force the clock to be on because it grows the chains.
             raise RuntimeError(
                 "PsyNet requires the clock process to be enabled; please set clock_on = true in the "
                 + "'[Server]' section of the config.txt."
@@ -3537,6 +3940,105 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             if res:
                 need_more = True
         return need_more
+
+    @staticmethod
+    def _is_standard_trial_maker_criterion(owner, fn) -> bool:
+        """Return whether ``fn`` is an unmodified built-in ``TrialMaker`` criterion."""
+        from .trial.main import TrialMaker
+
+        if not isinstance(owner, TrialMaker):
+            return False
+        if getattr(fn, "__name__", None) != "selected_recruit_criterion":
+            return False
+        if (
+            type(owner).selected_recruit_criterion
+            is not TrialMaker.selected_recruit_criterion
+        ):
+            return False
+        mode = getattr(owner, "recruit_mode", None)
+        if mode not in TrialMaker.recruit_criteria:
+            return False
+        return owner.recruit_criteria.get(mode) is TrialMaker.recruit_criteria[mode]
+
+    def _archive_remaining_participants_needed(self) -> int | None:
+        """Return how many participants an archive redeploy still needs, if certain.
+
+        Returns ``0`` when the restored database satisfies all recruitment
+        criteria or has reached ``soft_max_experiment_payment``. Returns
+        ``None`` when more participants may be needed but it isn't certain how
+        many. That includes timelines with barriers, where a batch that is too
+        small could leave participants waiting for partners.
+
+        Restored ``working`` participants are not counted, because they were
+        mid-session on the previous deployment and typically cannot finish on
+        the new one.
+        """
+        if self.amount_spent() >= self.var.soft_max_experiment_payment:
+            self.ensure_soft_max_experiment_payment_email_sent()
+            return 0
+
+        if type(self).need_more_participants is not Experiment.need_more_participants:
+            # The override decides, so don't run criteria it may bypass.
+            return None if self.need_more_participants else 0
+
+        needed = []
+        for criterion in self.recruitment_criteria:
+            owner = getattr(criterion.function, "__self__", None)
+            if self._is_standard_trial_maker_criterion(owner, criterion.function):
+                if owner.recruit_mode is not None:
+                    needed.append(owner._n_participants_needed())
+            else:
+                need_more = call_function(criterion.function, experiment=self)
+                assert isinstance(need_more, bool)
+                needed.append(None if need_more else 0)
+
+        if not needed:
+            return None
+        if set(needed) == {0}:
+            return 0
+        if None in needed or self.timeline.has_barriers:
+            return None
+        return max(needed)
+
+    def _archive_initial_recruitment_size(self) -> int:
+        """Return the first batch size for an archive redeploy.
+
+        This is ``initial_recruitment_size``, or the remaining need if that is
+        certain and smaller. It is ``0`` when nobody is needed.
+        """
+        configured = self.initial_recruitment_size
+        if configured <= 0:
+            return 0
+
+        remaining = self._archive_remaining_participants_needed()
+        if remaining is None:
+            return configured
+
+        return min(configured, remaining)
+
+    def _adjust_initial_recruitment_size_for_archive(self) -> None:
+        """Adjust ``initial_recruitment_size`` on this launch after an archive restore."""
+        configured = self.initial_recruitment_size
+        adjusted = self._archive_initial_recruitment_size()
+        self.initial_recruitment_size = adjusted
+        if adjusted == 0 and configured > 0:
+            logger.info(
+                "Redeploying from archive: experiment needs no more participants; "
+                "skipping initial recruitment (configured initial_recruitment_size=%i).",
+                configured,
+            )
+        elif adjusted < configured:
+            logger.info(
+                "Redeploying from archive: reducing initial_recruitment_size from %i to %i "
+                "based on restored database state.",
+                configured,
+                adjusted,
+            )
+        else:
+            logger.info(
+                "Redeploying from archive: keeping initial_recruitment_size=%i.",
+                configured,
+            )
 
     def ensure_hard_max_experiment_payment_email_sent(self):
         if not self.var.hard_max_experiment_payment_email_sent:
@@ -4275,6 +4777,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         _p = get_translator(context=True)
         return {
             "submission": "rejected",
+            "stale_page": True,
             "message": _p(
                 "timeline_problem",
                 "Synchronization problem detected. "
@@ -4295,11 +4798,17 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         *,
         timeline_hold_resume=False,
         interrupted=False,
+        back=False,
     ):
         """Advance the participant after one ``/response`` write.
 
         Parameters
         ----------
+        back : bool
+            Set by the Back button: instead of answering the page, the
+            participant goes back to the page before it (see
+            ``show_back_button`` on :class:`~psynet.timeline.Page`).
+            Keyword-only.
         interrupted : bool
             Set by a barrier's waiting page that ends because the participant
             was released (see ``release_grace`` on
@@ -4426,6 +4935,13 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                         page=page,
                     )
                 return ResponseResult(payload=self._stale_page_payload())
+            if back:
+                if self.timeline._page_to_go_back_to(participant, event) is None:
+                    return ResponseResult(payload=self._stale_page_payload())
+                page = self.timeline.go_back(self, participant)
+                return ResponseResult(
+                    payload=self._approved_payload(participant, page), page=page
+                )
             if _is_timeline_hold(event):
                 should_resume = event.prepare_resume_if_ready(self, participant)
                 event.account_wait(participant, settle=should_resume)
@@ -4554,6 +5070,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                         event, response, participant, self, page_uuid
                     )
                 event._accept_response(response, self, participant)
+            self.timeline._record_back_restore_point(participant, event)
             participant.inc_time_credit(event.time_estimate)
             participant.inc_progress(event.time_estimate)
 
@@ -4778,8 +5295,8 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         still-waiting overlay check does not lock the row); ``GET /timeline``
         uses it only after ``_skip_ready_hold_on_get`` takes blocking
         ``FOR UPDATE``. A hold consumed immediately after skipping a released
-        wait is marked silent so the overlay stays a spinner until partners
-        catch up.
+        wait is marked silent so the overlay stays a spinner for the first
+        ``CATCH_UP_SPINNER_SECONDS``.
 
         ``page`` must be ``get_current_elt`` read after taking that row lock.
         Hold checks find their record through ``participant.page_uuid``, and
@@ -5087,6 +5604,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 (
                     resources.files("psynet") / "resources/scripts/live-game.js",
                     "/static/scripts/live-game.js",
+                ),
+                (
+                    resources.files("psynet") / "resources/scripts/vocabtest.js",
+                    "/static/scripts/vocabtest.js",
                 ),
                 (
                     resources.files("psynet")
@@ -5652,21 +6173,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             participant_id,
             sync_group_id,
             fail_reason=request.form.get("fail_reason"),
-        )
-
-    @dashboard.route(
-        "/sync-groups/<int:sync_group_id>/participant/<int:participant_id>/kick",
-        methods=["POST"],
-    )
-    @login_required
-    @with_transaction
-    def manual_kick_sync_group_participant(sync_group_id, participant_id):  # noqa F811
-        from .dashboard.sync_groups import manual_kick_sync_group_participant
-
-        return manual_kick_sync_group_participant(
-            participant_id,
-            sync_group_id,
-            kick_reason=request.form.get("kick_reason"),
         )
 
     def table_columns(self, table="participant", polymorphic_identity=None):
@@ -6452,40 +6958,50 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         trial.fail(reason="http_fail_route_called")
         return success_response()
 
-    @experiment_route("/network/<int:network_id>/grow", methods=["POST"])
+    @experiment_route("/chain/<int:chain_id>/grow", methods=["POST"])
+    @experiment_route(  # until PsyNet 16
+        "/network/<int:chain_id>/grow",
+        methods=["POST"],
+    )
     @classmethod
     @login_required
     @with_transaction
-    def grow_network(cls, network_id):
+    @renamed_arguments(network_id="chain_id")
+    def grow_chain(cls, chain_id):
         exp = get_experiment()
 
-        network = (
-            TrialNetwork.query.with_for_update(of=[TrialNetwork])
+        chain = (
+            BaseChain.query.with_for_update(of=[BaseChain])
             .populate_existing()
-            .get(network_id)
+            .get(chain_id)
         )
-        trial_maker = exp.timeline.get_trial_maker(network.trial_maker_id)
-        trial_maker.call_grow_network(network)
+        trial_maker = exp.timeline.get_trial_maker(chain.trial_maker_id)
+        trial_maker.call_grow_chain(chain)
         return success_response()
 
     @experiment_route(
-        "/network/<int:network_id>/call_async_post_grow_network",
+        "/chain/<int:chain_id>/call_async_post_grow",
+        methods=["POST"],
+    )
+    @experiment_route(  # until PsyNet 16
+        "/network/<int:chain_id>/call_async_post_grow_network",
         methods=["POST"],
     )
     @staticmethod
     @login_required
     @with_transaction
-    def call_async_post_grow_network(network_id):
-        from .trial.main import NetworkTrialMaker
+    @renamed_arguments(network_id="chain_id")
+    def call_async_post_grow(chain_id):
+        from .trial.main import BaseChainTrialMaker
 
-        network = (
-            TrialNetwork.query.with_for_update(of=TrialNetwork)
+        chain = (
+            BaseChain.query.with_for_update(of=BaseChain)
             .populate_existing()
-            .get(network_id)
+            .get(chain_id)
         )
-        trial_maker = get_trial_maker(network.trial_maker_id)
-        assert isinstance(trial_maker, NetworkTrialMaker)
-        trial_maker.queue_async_post_grow_network(network)
+        trial_maker = get_trial_maker(chain.trial_maker_id)
+        assert isinstance(trial_maker, BaseChainTrialMaker)
+        trial_maker.queue_async_post_grow(chain)
         return success_response()
 
     # Lucid recruitment specific route
@@ -6641,7 +7157,10 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         committed = plan.mark_committed()
         participant.exit_plan = committed.to_dict()
         if Experiment._skips_error_recovery_ui(recruiter, committed):
-            participant.page_uuid = new_page_uuid()
+            participant.page_count += 1
+            participant.page_uuid = make_page_uuid(
+                participant, participant.page_count, "skipped"
+            )
         return committed
 
     @staticmethod
@@ -6708,6 +7227,63 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             error_text=error_text,
             external_submit_url=external_submit_url,
             locale=get_locale() if locale is None else locale,
+        )
+
+    @experiment_route("/prepare_early_exit_plan/<assignment_id>", methods=["POST"])
+    @classmethod
+    @with_transaction
+    def route_prepare_early_exit_plan(cls, assignment_id):
+        """Prepare the Leave offer for the page on screen and return its confirmation.
+
+        The browser asks once the participant clicks Leave, rather than each
+        page carrying an offer from when it was rendered, as pages can be
+        rendered before the server serves them. The page UUID can't be
+        guessed without the participant's ``unique_id``, so only the
+        participant's browser receives the offer.
+        """
+        try:
+            participant = cls.get_participant_from_assignment_id(
+                assignment_id, for_update=True
+            )
+        except (
+            ValueError,
+            sqlalchemy.orm.exc.NoResultFound,
+            sqlalchemy.orm.exc.MultipleResultsFound,
+        ):
+            return error_response(
+                error_text="No participant matches this assignment.",
+                status=404,
+                simple=True,
+            )
+        payload = request.get_json(silent=True) or {}
+        page_uuid = payload.get("page_uuid") if isinstance(payload, dict) else None
+        stored = exit_domain._stored_exit_plan(participant)
+        if (
+            not isinstance(page_uuid, str)
+            or not participant.page_uuid
+            or not hmac.compare_digest(
+                page_uuid.encode(), participant.page_uuid.encode()
+            )
+            or participant.failed
+            # An error-recovery offer or a committed exit must not be replaced.
+            or (
+                stored is not None
+                and (
+                    stored.context is exit_domain.ExitContext.ERROR_RECOVERY
+                    or stored.status is exit_domain.ExitPlanStatus.COMMITTED
+                )
+            )
+        ):
+            return cls._stale_early_exit_response()
+        experiment = get_experiment()
+        page = experiment.timeline.get_current_elt(experiment, participant)
+        if not isinstance(page, Page) or not page.early_exit_available(
+            experiment, participant
+        ):
+            return cls._stale_early_exit_response()
+        plan = experiment.prepare_voluntary_exit_plan(participant)
+        return success_response(
+            offer_id=plan.plan_id, confirmation=asdict(plan.confirmation)
         )
 
     @experiment_route("/execute_early_exit_plan/<assignment_id>", methods=["POST"])
@@ -6857,7 +7433,13 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         - status.json: the status
         - bot_response_files/: the files that the participant would upload as
           a response to the page
+
+        With ``?release_poll=1``, a bot that is awaiting its barrier's
+        release gets only ``status``, ``page_uuid`` and
+        ``page.awaiting_release``, so polling skips building the bot response.
         """
+        from .sync import _waiting_visit_would_release
+
         participant = Bot.query.get(participant_id)
         at_page_maker_start = participant.elt_id[1:] == [-1]
         if at_page_maker_start or cls._pending_redirect_replaces_open_page(participant):
@@ -6870,6 +7452,11 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
         if participant.status == "working":
             current_page = participant.get_current_page()
+            awaiting_release = _waiting_visit_would_release(current_page, participant)
+            if awaiting_release and request.args.get("release_poll") == "1":
+                status["page"] = {"awaiting_release": True}
+                status["page_uuid"] = participant.page_uuid
+                return jsonify(status)
             bot_response = current_page.call__get_bot_response(experiment, participant)
 
             if not isinstance(bot_response, BotResponse):
@@ -6891,6 +7478,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 "min_duration": current_page.min_duration,
                 "is_timeline_hold": _is_timeline_hold(current_page),
                 "is_wait_page": isinstance(current_page, WaitPage),
+                "awaiting_release": awaiting_release,
                 "barrier_id": getattr(current_page, "barrier_id", None),
                 "bot_response": bot_response.__json__(),
             }
@@ -6916,19 +7504,19 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
 
     @classmethod
     def _error_trial_context(cls, participant):
-        """Return the trial, node and network for an error report.
+        """Return the trial, node and chain for an error report.
 
         The participant can be detached from the session after a rollback,
         in which case its current trial cannot be loaded. The error is then
         reported without trial context rather than failing again.
         """
-        context = {"trial": None, "node": None, "network": None}
+        context = {"trial": None, "node": None, "chain": None}
         if participant is None:
             return context
         try:
             trial = participant.current_trial
             if trial is not None:
-                context = {"trial": trial, "node": trial.node, "network": trial.network}
+                context = {"trial": trial, "node": trial.node, "chain": trial.network}
         except DetachedInstanceError:
             identity = getattr(
                 sqlalchemy_inspect(participant, raiseerr=False), "identity", None
@@ -7090,8 +7678,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             if not isinstance(participant, Bot):
                 participant.client_ip_address = cls.get_client_ip_address()
             page = cls.get_current_page(experiment, participant)
-            if page.early_exit_available(experiment, participant):
-                experiment.prepare_voluntary_exit_plan(participant)
             participant_id = participant.id
             unique_id = participant.unique_id
             db.session.commit()
@@ -7202,7 +7788,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         """Run one item of a poller batch in a savepoint.
 
         Used by pollers that process many candidates in one transaction
-        (network growth, finalize backstop). If ``function`` raises, only its
+        (chain growth, finalize backstop). If ``function`` raises, only its
         own changes are rolled back; the error is recorded in the batch's
         transaction, ``fail()`` marks the item failed, and the researcher is
         notified once the batch commits. If ``fail()`` itself raises, the
@@ -7325,19 +7911,20 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             "response",
             "trial",
             "node",
-            "network",
+            "chain",
             "participant",
         ]
         for i, parent_type in enumerate(types):
             if parent_type in parents:
                 parent = parents[parent_type]
                 for grandparent_type in types[(i + 1) :]:
-                    if (
-                        grandparent_type not in parents
-                        and hasattr(parent, grandparent_type)
-                        and getattr(parent, grandparent_type) is not None
-                    ):
-                        parents[grandparent_type] = getattr(parent, grandparent_type)
+                    attribute = grandparent_type
+                    if attribute == "chain" and parent_type in ("trial", "node"):
+                        # Those of cued trials belong to a container, not a chain.
+                        attribute = "network"
+                    grandparent = getattr(parent, attribute, None)
+                    if grandparent_type not in parents and grandparent is not None:
+                        parents[grandparent_type] = grandparent
         return {f"{key}_id": value.id for key, value in parents.items()}
 
     class HandledError(Exception):
@@ -7467,8 +8054,13 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
     @staticmethod
     def _pre_render(page, participant):
         """Run ``pre_render`` for the page and, on a timeline hold, its waiting screen."""
-        with forbid_commits(f"{type(page).__name__}.pre_render"):
-            page.pre_render()
+        if getattr(page, "_pre_rendered", False):
+            # Already pre-rendered for this request, to compare it with the
+            # trials prepared in advance.
+            page._pre_rendered = False
+        else:
+            with forbid_commits(f"{type(page).__name__}.pre_render"):
+                page.pre_render()
         if _is_timeline_hold(page):
             page.waiting_screen_page(participant)
 
@@ -7478,9 +8070,6 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         if page is None:
             return page
         cls._pre_render(page, participant)
-        available = getattr(page, "early_exit_available", None)
-        if callable(available) and available(experiment, participant):
-            experiment.prepare_voluntary_exit_plan(participant)
         return page
 
     @staticmethod
@@ -7823,13 +8412,25 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
         Render a prepared page as the internal inplace fragment payload.
 
         ``pre_render()`` must already have run in the committed write phase.
-        Leave-button plans are also stored in that write phase so this helper
-        can stay read-only.
         """
-        return {
-            "html": page.render(experiment, participant, partial_mode=True),
-            "page_uuid": participant.page_uuid,
-        }
+        html = page.render(experiment, participant, partial_mode=True)
+        payload = {"html": html, "page_uuid": participant.page_uuid}
+        upcoming = page._upcoming_pages_payload(experiment, participant)
+        if (
+            upcoming is not None
+            or page._cannot_be_rendered_early_because() is None
+            or page._module_shows_the_next_trials()
+        ):
+            # Tells the browser whether its page modules can show this page, or
+            # whether a page it swapped in, rendered earlier, still shows what
+            # the server shows now.
+            payload["layout_key"] = page.layout_key(html, experiment, participant)
+        if upcoming is not None:
+            payload["upcoming_pages"] = upcoming
+        previous = page._previous_page_payload(experiment, participant)
+        if previous is not None:
+            payload["previous_page"] = previous
+        return payload
 
     @experiment_route("/timeline/arrival_notice", methods=["GET"])
     @classmethod
@@ -8073,15 +8674,14 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 json_data, "timeline_hold_resume", use_default=True, default=False
             )
         )
-        interrupted = bool(
-            get_arg_from_dict(json_data, "interrupted", use_default=True, default=False)
-        )
         client_ip_address = cls.get_client_ip_address()
-        # ``interrupted`` is only passed when true, so process_response
-        # overrides written before that keyword existed keep working.
-        flags = {}
-        if interrupted:
-            flags["interrupted"] = True
+        # These are only passed when true, so process_response overrides
+        # written before the keywords existed keep working.
+        flags = {
+            flag: True
+            for flag in ("interrupted", "back")
+            if get_arg_from_dict(json_data, flag, use_default=True, default=False)
+        }
 
         try:
             result = exp.process_response(
@@ -8209,27 +8809,18 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
                 )
             clock.close("render")
             if fragment is None:
-                _p = get_translator(context=True)
+                payload = exp._stale_page_payload()
                 submission = "rejected"
-                return finish(
-                    exp.response_rejected(
-                        message=_p(
-                            "timeline_problem",
-                            "Synchronization problem detected. "
-                            "Are you running the same experiment in multiple browser tabs? "
-                            "Please close all other tabs and refresh the page.",
-                        )
-                    )
-                )
-            payload["timeline_fragment"] = fragment
-            return finish(success_response(**payload))
+            else:
+                payload["timeline_fragment"] = fragment
+                return finish(success_response(**payload))
 
         clock.close("render")
         if payload.get("submission") == "rejected":
-            if "retry_after" in payload:
+            if "retry_after" in payload or payload.get("stale_page"):
                 # Not the participant's to correct, so response_rejected
-                # isn't told: the page resends the response by itself.
-                logger.info("The response was refused for now: %r.", payload["message"])
+                # isn't told: the page resends the response or reloads.
+                logger.info("The response was refused: %r.", payload["message"])
                 return finish(success_response(**payload))
             return finish(exp.response_rejected(payload["message"]))
         return finish(success_response(**payload))
@@ -8455,6 +9046,7 @@ class Experiment(dallinger.experiment.Experiment, metaclass=ExperimentMeta):
             ) from None
 
 
+bridge_renamed_members(Experiment, _RENAMED_EXPERIMENT_MEMBERS)
 Experiment.SuccessfulEndLogic = SuccessfulEndLogic
 Experiment.UnsuccessfulEndLogic = UnsuccessfulEndLogic
 Experiment.RejectedConsentLogic = RejectedConsentLogic
@@ -8756,3 +9348,6 @@ def _dashboard_pseudonym_name(participant):
             "Participant %s has an unknown pseudonym.", participant.id, exc_info=True
         )
         return None
+
+
+__getattr__ = renamed_classes(__name__, {"TrialNetwork": "BaseChain"})

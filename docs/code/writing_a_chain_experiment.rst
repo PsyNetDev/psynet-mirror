@@ -62,7 +62,8 @@ like a static trial:
 If a node needs new media, for example a sound synthesized from the previous
 participant's answer, override the node's ``async_on_deploy`` method and call
 ``self.add_assets`` there. It runs in the background after the node is
-created, and participants cannot visit the node until it finishes.
+created, and participants cannot visit the node until it finishes. Also set
+``async_on_deploy_cpu_heavy`` on the node class (see :ref:`async_job_cpu_heavy`).
 
 Within and across participants
 ------------------------------
@@ -80,7 +81,7 @@ The :class:`~psynet.trial.chain.ChainTrialMaker` goes in the timeline:
 Choosing the next chain
 -----------------------
 
-- ``allow_revisiting_networks_in_across_chains`` (default ``False``) lets
+- ``allow_revisiting_chains`` (default ``False``) lets
   participants return to a chain they have already contributed to.
 - ``block_order`` and ``chain_order`` set the order of blocks and of chains
   within a block. They work like ``block_order`` and ``node_order`` in
@@ -91,7 +92,7 @@ Choosing the next chain
   ``block_order`` list skips blocks the participant does not have. A
   ``chain_order`` function takes any of ``participant``, ``experiment``,
   ``block`` and ``chains``, by name. Each chain is a
-  :class:`~psynet.trial.chain.ChainNetwork` in start-node order; its start
+  :class:`~psynet.trial.chain.Chain` in start-node order; its start
   node's ``context`` is ``chain.context`` and its current node is
   ``chain.head``. For example, to run each chain to the end, easiest first
   (see ``interleave_chains`` below):
@@ -104,7 +105,7 @@ Choosing the next chain
   With a planned order, the participant takes the planned chains in turn, one
   trial each, skipping any that are busy, until none can give them another
   trial. If every remaining planned chain is busy at once, the participant
-  waits with ``wait_for_networks=True``; otherwise the block ends. Create-and-rate trial makers support only ``"balanced"`` and
+  waits with ``wait_for_chains=True``; otherwise the block ends. Create-and-rate trial makers support only ``"balanced"`` and
   ``"random"``.
 - ``interleave_chains`` (default ``True``; ``False`` for
   :class:`~psynet.trial.staircase.GeometricStaircaseTrialMaker`). With
@@ -113,8 +114,8 @@ Choosing the next chain
   chain is busy they wait, and like any wait for a trial this fails them
   after ``max_time_waiting_for_trial`` seconds (default 60). It needs
   ``chain_type="within"`` or
-  ``allow_revisiting_networks_in_across_chains=True``.
-- ``wait_for_networks`` (default ``False``) decides what happens when every
+  ``allow_revisiting_chains=True``.
+- ``wait_for_chains`` (default ``False``) decides what happens when every
   chain the participant could take in the current block is busy, either
   waiting on asynchronous processing or on other participants' unfinished
   trials. With ``True`` the participant waits; with ``False`` they finish
@@ -234,7 +235,7 @@ Nodes, trials, and chains are database rows:
 .. code-block:: python
 
     CustomChainNode.query.filter_by(trial_maker_id="stories").order_by(CustomChainNode.degree)
-    node.network      # the chain
+    node.chain        # the chain
     node.child        # the next node, if any
     node.all_trials
 

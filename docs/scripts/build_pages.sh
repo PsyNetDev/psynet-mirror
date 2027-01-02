@@ -125,6 +125,9 @@ else
     exit 1
 fi
 
+# Pages counts the whole site, including older versions restored from CI cache.
+find public -type d -name .doctrees -prune -exec rm -rf -- {} +
+
 # Sync version_switcher.json into every existing _static directory.
 # Use `\;` (one cp per match), not `+`: cp's multi-target form treats the
 # last argument as a destination directory and would fail otherwise.

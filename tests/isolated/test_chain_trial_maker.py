@@ -10,7 +10,7 @@ from psynet.timeline import ModuleState
 from psynet.trial.chain import ChainNode, ChainTrial, ChainTrialMaker
 from psynet.trial.dense import DenseTrialMaker
 from psynet.trial.main import (
-    NetworkTrialMaker,
+    BaseChainTrialMaker,
     Selection,
     Trial,
     TrialMaker,
@@ -47,7 +47,7 @@ class DummyModuleState:
     def set_block_position(self, position):
         self.block_position = position
         self.current_chain_id = None
-        self.planned_network_ids = None
+        self.planned_chain_ids = None
         self.plan_position = None
 
 
@@ -61,13 +61,9 @@ class DummyParticipant:
         self.id = 1
         self.active_sync_groups = {}
         self.sync_group_links = []
-        self.branch_log = []
         self.module_state = DummyModuleState()
         self.current_trial = None
         self.trial_status = None
-
-    def append_branch_log(self, entry):
-        self.branch_log.append(entry)
 
 
 def make_trial_maker(trial_maker_class=ChainTrialMaker, **kwargs):
@@ -114,6 +110,15 @@ def test_plan_length_warning_excludes_repeat_trials(caplog, expected, n_planned,
     assert ("planned" in caplog.text) == warns
 
 
+def test_repeat_trials_come_on_top_of_expected_trials_per_participant():
+    trial_maker = make_static_trial_maker(
+        nodes=[StaticNode(definition={"x": x}) for x in range(3)],
+        expected_trials_per_participant=3,
+        n_repeat_trials=2,
+    )
+    assert trial_maker.expected_trials_per_participant == 5
+
+
 @pytest.mark.parametrize("target_trials_per_node", [0, -1])
 def test_static_trial_maker_rejects_non_positive_target_trials_per_node(
     target_trials_per_node,
@@ -127,7 +132,7 @@ def test_failure_policy_constructor_defaults():
     static = inspect.signature(StaticTrialMaker.__init__).parameters
     dense = inspect.signature(DenseTrialMaker.__init__).parameters
     base = inspect.signature(TrialMaker.__init__).parameters
-    network = inspect.signature(NetworkTrialMaker.__init__).parameters
+    base_chain = inspect.signature(BaseChainTrialMaker.__init__).parameters
 
     assert chain["fail_trials_on_premature_exit"].default is False
     assert chain["fail_trials_on_participant_performance_check"].default is False
@@ -136,7 +141,7 @@ def test_failure_policy_constructor_defaults():
     assert dense["fail_trials_on_premature_exit"].default is False
     assert dense["fail_trials_on_participant_performance_check"].default is True
     assert base["fail_trials_on_premature_exit"].default is False
-    assert network["fail_trials_on_premature_exit"].default is False
+    assert base_chain["fail_trials_on_premature_exit"].default is False
 
     trial_maker = make_trial_maker()
     assert not trial_maker.fail_trials_on_participant_performance_check
@@ -144,7 +149,7 @@ def test_failure_policy_constructor_defaults():
 
 
 def test_trial_maker_constructors_are_keyword_only():
-    for cls in (TrialMaker, NetworkTrialMaker):
+    for cls in (TrialMaker, BaseChainTrialMaker):
         params = inspect.signature(cls.__init__).parameters
         kinds = [p.kind for name, p in params.items() if name != "self"]
         assert kinds
@@ -166,7 +171,7 @@ def test_trial_maker_constructors_are_keyword_only():
         )
 
     with pytest.raises(TypeError):
-        NetworkTrialMaker(
+        BaseChainTrialMaker(
             "id",
             object,
             object,
@@ -334,11 +339,11 @@ WITHIN_CHAINS = dict(
 
 
 class _WithinTrialMaker(ChainTrialMaker):
-    def create_networks_within(self, experiment, participant):
+    def create_chains_within(self, experiment, participant):
         group = participant.module_state.participant_group
-        networks = [SimpleNamespace(block=b, participant_group=group) for b in "XY"]
-        participant.networks = networks
-        return networks
+        chains = [SimpleNamespace(block=b, participant_group=group) for b in "XY"]
+        participant.chains = chains
+        return chains
 
 
 def _group_member(trial_maker, group, id_):
@@ -429,7 +434,7 @@ def test_a_newcomer_admitted_as_leader_copies_the_run_but_creates_chains(
 
     assert _choices(newcomer) == ("B", ["Y", "X"], 1)
     assert group.trial_maker_runs[trial_maker.id][-1]["members"] == [1, 3]
-    assert hasattr(newcomer, "networks")
+    assert hasattr(newcomer, "chains")
 
 
 def test_a_preset_participant_group_is_shared_with_the_run(monkeypatch):
@@ -598,8 +603,8 @@ def test_static_selection_carries_context_to_on_trial_created(monkeypatch):
     )
     participant = DummyParticipant()
     participant.module_state = DummyModuleState()
-    network = SimpleNamespace(id=3, block="default")
-    node = SimpleNamespace(id=2, network=network, network_id=3, block="default")
+    chain = SimpleNamespace(id=3, block="default")
+    node = SimpleNamespace(id=2, chain=chain, chain_id=3, network_id=3, block="default")
     trial = SimpleNamespace()
     calls = []
 
@@ -714,7 +719,7 @@ def test_chain_selection_resolves_head_without_leaving_the_block(monkeypatch):
     participant = DummyParticipant()
     participant.module_state.block_order = ["default", "next"]
     chain = SimpleNamespace(id=1, block="default")
-    head = SimpleNamespace(id=2, network=chain, network_id=1)
+    head = SimpleNamespace(id=2, chain=chain, chain_id=1)
     chain.head = head
     context = {"reason": "highest utility"}
 
@@ -974,7 +979,7 @@ def _headed_chains(n):
     chains = []
     for i in range(n):
         chain = SimpleNamespace(id=i)
-        node = SimpleNamespace(id=i, network=chain)
+        node = SimpleNamespace(id=i, chain=chain)
         chain.head = node
         chains.append(chain)
     return chains
@@ -996,7 +1001,7 @@ def test_selection_subset_validation_is_linear_in_candidate_count():
     items = [SimpleNamespace(id=i) for i in range(80)]
     allowed = CountingList(items)
 
-    NetworkTrialMaker._validate_selection_subset(
+    BaseChainTrialMaker._validate_selection_subset(
         list(items),
         allowed_values=allowed,
         method_name="custom_node_filter",
@@ -1029,7 +1034,7 @@ def test_custom_node_filter_rejects_noncandidate_node():
 
     trial_maker = make_static_trial_maker(InvalidStaticMaker)
     chain = SimpleNamespace(id=1)
-    node = SimpleNamespace(id=1, network=chain)
+    node = SimpleNamespace(id=1, chain=chain)
     chain.head = node
 
     with pytest.raises(ValueError, match="supplied eligible values"):
@@ -1047,7 +1052,7 @@ def test_custom_node_filter_rejects_duplicate_node():
 
     trial_maker = make_static_trial_maker(DuplicateStaticMaker)
     chain = SimpleNamespace(id=1)
-    node = SimpleNamespace(id=1, network=chain)
+    node = SimpleNamespace(id=1, chain=chain)
     chain.head = node
 
     with pytest.raises(ValueError, match="duplicate values"):
@@ -1109,7 +1114,7 @@ def test_deprecated_network_filter_still_filters_static_networks():
     ) == [kept.head]
 
 
-def test_deprecated_static_network_filter_errors_name_that_method():
+def test_deprecated_static_chain_filter_errors_name_that_method():
     class LegacyStaticMaker(StaticTrialMaker):
         def custom_network_filter(self, candidates, participant):
             return [SimpleNamespace(id=99)]
@@ -1241,8 +1246,7 @@ def test_sync_trial_maker_is_skipped_by_members_who_left_before_any_trial():
         elt.function
         for elt in trial_maker.compile_elts()
         if type(elt).__name__ == "StartSwitch"
-        and elt.label
-        in ("not_left_before_any_trial", "not_left_before_any_trial_wrapup")
+        and "_left_before_any_trial" in elt.function.__code__.co_names
     ]
     participant = DummyParticipant()
     assert len(conditions) == 2

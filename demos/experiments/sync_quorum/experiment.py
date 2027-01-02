@@ -107,10 +107,8 @@ class Exp(psynet.experiment.Experiment):
                 max_wait_time=120,
             ),
             for_loop(
-                label="quorate",
                 iterate_over=range(N_QUORATE_VISITS),
                 logic=conditional(
-                    "check_quorate",
                     condition=is_quorate,
                     logic_if_true=PageMaker(show_quorum, time_estimate=5),
                     logic_if_false=filler,

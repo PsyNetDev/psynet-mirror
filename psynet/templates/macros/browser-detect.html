@@ -436,7 +436,12 @@
             browser.name = detectBrandFromUA();
             browser.isChrome = chromiumBrands.indexOf(browser.name) !== -1;
 
-            detectIncognito().then((result) => {
+            var detectIncognitoPromise =
+                typeof detectIncognito === "function"
+                    ? detectIncognito()
+                    : Promise.reject(new Error("detectIncognito not loaded"));
+
+            detectIncognitoPromise.then((result) => {
                 browser.isIncognito = result.isPrivate;
                 browser.name = result.browserName;
                 browser.isChrome = chromiumBrands.indexOf(result.browserName) !== -1;

@@ -1,12 +1,13 @@
 import random
 from collections import Counter
 
-from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from ..renames import renamed_classes
+from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 
 
-class MCMCPNetwork(ChainNetwork):
+class MCMCPChain(Chain):
     """
-    A Network class for MCMCP chains.
+    The class of MCMCP chains.
     """
 
     def make_definition(self):
@@ -15,7 +16,7 @@ class MCMCPNetwork(ChainNetwork):
 
 class MCMCPTrial(ChainTrial):
     """
-    A Network class for MCMCP.
+    A Chain class for MCMCP.
 
     Attributes
     ----------
@@ -186,5 +187,10 @@ class MCMCPTrialMaker(ChainTrialMaker):
     consistency_check_type = "percent_agreement"
 
     @property
-    def default_network_class(self):
-        return MCMCPNetwork
+    def default_chain_class(self):
+        return MCMCPChain
+
+
+__getattr__ = renamed_classes(
+    __name__, {"MCMCPNetwork": "MCMCPChain", "ChainNetwork": "Chain"}
+)

@@ -55,7 +55,6 @@ def get_timeline():
         Module(
             "game",
             for_loop(
-                label="rounds",
                 iterate_over=range(N_ROUNDS),
                 logic=lambda i: RockPaperScissorsTrial.cue(round=i),
                 time_estimate_per_iteration=RockPaperScissorsTrial.time_estimate,

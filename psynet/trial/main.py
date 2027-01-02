@@ -16,6 +16,7 @@ from markupsafe import Markup
 from sqlalchemy import (
     Boolean,
     Column,
+    DateTime,
     Float,
     ForeignKey,
     Index,
@@ -39,8 +40,13 @@ from sqlalchemy.orm.collections import attribute_mapped_collection
 
 from psynet import field
 
-from ..asset import Asset, AssetNetwork, AssetNode, AssetTrial
-from ..async_job import WorkerAsyncJob, _deprecated_async_processes, check_priority
+from ..asset import Asset, AssetChain, AssetNode, AssetTrial
+from ..async_job import (
+    WorkerAsyncJob,
+    _deprecated_async_processes,
+    check_cpu_heavy,
+    check_priority,
+)
 from ..data import SQLBase, SQLMixin, SQLMixinDallinger, register_table
 from ..db import forbid_commits
 from ..error import (  # noqa  # Importing the error module is important to ensure sqlalchemy is happy
@@ -49,6 +55,13 @@ from ..error import (  # noqa  # Importing the error module is important to ensu
 from ..field import PythonDict, PythonObject, VarStore
 from ..page import InfoPage, UnsuccessfulEndPage, WaitPage, wait_while
 from ..participant import Participant
+from ..renames import (
+    RenamedAttribute,
+    bridge_renamed_constructor_arguments,
+    bridge_renamed_members,
+    renamed_arguments,
+    renamed_classes,
+)
 from ..sync import (
     _TRIAL_MAKER_RELEASE_CANDIDATE_OPTIONS,
     INTERRUPTED_BY_RELEASE,
@@ -68,6 +81,7 @@ from ..timeline import (
     DatabaseCheck,
     Module,
     ModuleState,
+    Page,
     PageMaker,
     ParticipantFailRoutine,
     PreDeployRoutine,
@@ -77,6 +91,7 @@ from ..timeline import (
     join,
     switch,
     while_loop,
+    with_fixed_progress,
 )
 from ..timeline_hold import _reject_countdown
 from ..utils import (
@@ -119,6 +134,23 @@ def _check_no_sync_group_options(trial_maker_id, **options):
         )
 
 
+def _check_hook_cpu_heavy(cls, base, hook, run_attribute=None):
+    """Raise ``TypeError`` if ``cls`` defines the async ``hook`` without ``<hook>_cpu_heavy``.
+
+    ``base`` is the class that defines the empty hook, and ``run_attribute``
+    an optional class attribute that turns the hook off when ``False``.
+    """
+    if run_attribute and getattr(cls, run_attribute) is False:
+        return
+    if getattr(cls, hook) is getattr(base, hook):
+        return
+    check_cpu_heavy(
+        getattr(cls, f"{hook}_cpu_heavy"),
+        f"{base.__name__} class {cls.__name__}, which defines {hook},",
+        name=f"{hook}_cpu_heavy",
+    )
+
+
 def with_trial_maker_namespace(trial_maker_id: str, x: Optional[str] = None):
     if x is None:
         return trial_maker_id
@@ -144,6 +176,14 @@ class AssetParentMixin:
             asset.deposit()
 
         self.assets[local_key] = asset
+
+
+class _AfterTrialPageMaker(PageMaker):
+    """Runs :meth:`TrialMaker.show_after_trial`, whose pages must each give a ``time_estimate``."""
+
+    def impute_time_estimates(self, elts):
+        # The page maker's own estimate is 0, which would silently pay nothing.
+        pass
 
 
 @register_table
@@ -195,8 +235,8 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     node:
         An object of class :class:`dallinger.models.Node` to which the
         :class:`~psynet.trial.main.Trial` object should be attached.
-        Complex experiments are often organised around networks of nodes,
-        but in the simplest case one could just make one :class:`~dallinger.models.Network`
+        Complex experiments are often organised around chains of nodes,
+        but in the simplest case one could just make one :class:`~psynet.trial.chain.Chain`
         for each type of trial and one :class:`~dallinger.models.Node` for each participant,
         and then assign the :class:`~psynet.trial.main.Trial`
         to this :class:`~dallinger.models.Node`.
@@ -291,6 +331,15 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         overrides :meth:`~psynet.trial.main.Trial.show_feedback` or
         :meth:`~psynet.trial.main.Trial.gives_feedback` with
         ``wait_for_feedback`` set; it is ``"low"`` otherwise.
+
+    async_post_trial_cpu_heavy : bool or None
+        Whether :meth:`~psynet.trial.main.Trial.async_post_trial` computes for
+        long, as an audio analysis does, so that it runs in a CPU worker; see
+        the ``cpu_heavy`` parameter of :class:`~psynet.async_job.WorkerAsyncJob`.
+        A trial class that defines ``async_post_trial`` must set it to
+        ``True`` or ``False``, or creating its trial maker fails. Recording
+        trials such as :class:`~psynet.trial.audio.AudioRecordTrial` set it
+        to ``True``.
 
     accumulate_answers : bool
         Set this class attribute to ``True`` if the trial contains multiple pages and you want
@@ -522,6 +571,11 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     n_repeat_trials = Column(Integer)
     time_taken = Column(Float)
     time_limit_reached = Column(Boolean)
+    # When the participant reached the trial, or None if they never did; the
+    # response timeout of trials prepared in advance counts from here.
+    presented_at = Column(DateTime)
+    # Pages shown in advance are compared by layout key, rendered once per trial.
+    layout_key = Column(String)
     _initial_assets = deferred(Column(PythonDict))
 
     time_credit_before_trial = Column(Float)
@@ -586,7 +640,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         post_update=True,
     )
     network = relationship(
-        "TrialNetwork",
+        "BaseChain",
         foreign_keys=[network_id],
         back_populates="all_trials",
         post_update=True,
@@ -645,14 +699,20 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         return VarStore(self)
 
     @property
+    def _page_key(self):
+        """What the page UUID of the trial's page says it is."""
+        return f"trial{self.id}"
+
+    @property
     def live_game(self):
         """The live game played in this trial, by the
         :class:`~psynet.live_game.PlayLiveGame` that its ``show_trial``
         returned, as the participant's
         :class:`~psynet.live_game.LiveGameRecord`, with their ``answer``.
-        Its ``status`` is ``"not_started"`` if the group started no game in
-        the trial's round, and it's ``None`` for a trial that wasn't played
-        in a group's round.
+        Its ``status`` is
+        :attr:`LiveGameStatus.NOT_STARTED <psynet.live_game.LiveGameStatus.NOT_STARTED>`
+        if the group started no game in the trial's round, and it's ``None``
+        for a trial that wasn't played in a group's round.
         """
         from ..live_game.record import LiveGameRecord
 
@@ -667,11 +727,11 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         """
         query = (
             db.session.query(cls)
-            .join(TrialNetwork)
+            .join(BaseChain)
             .filter(Trial.participant_id == participant_id)
         )
         if trial_maker_id is not None:
-            query = query.filter(TrialNetwork.trial_maker_id == trial_maker_id)
+            query = query.filter(BaseChain.trial_maker_id == trial_maker_id)
         return query.order_by(Trial.id).all()
 
     @property
@@ -983,6 +1043,12 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         or alternatively a list of such objects,
         that solicits an answer from the participant.
 
+        A trial maker that prepares its trials in advance also calls this
+        method for upcoming trials, before the participant reaches them, to
+        show them without waiting for the server. It must then depend only on
+        the trial and its node, not on other trials' answers or scores, and
+        must not change anything.
+
         Parameters
         ----------
 
@@ -1032,6 +1098,12 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
 
     run_async_post_trial = None
     async_post_trial_priority = None
+    async_post_trial_cpu_heavy = None
+
+    @classmethod
+    def _check_async_post_trial_cpu_heavy(cls):
+        """Raise ``TypeError`` if this class runs its own ``async_post_trial`` without :attr:`async_post_trial_cpu_heavy`."""
+        _check_hook_cpu_heavy(cls, Trial, "async_post_trial", "run_async_post_trial")
 
     @classmethod
     def _get_async_post_trial_priority(cls, trial_maker):
@@ -1187,7 +1259,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         """Lock the trial rows selected by ``id_select`` and load fresh trials.
 
         Finalizing writes rows that the participant's requests also write
-        (the participant's reward and, for chains, network growth), and
+        (the participant's reward and, for chains, chain growth), and
         requests lock the participant before its trials. Holding a trial lock
         while waiting for those rows can therefore deadlock with
         ``participant.fail()``, so the participants are locked first, in a
@@ -1243,7 +1315,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         post-trial completion remain the fast path. This method recovers
         trials that became ready without those callbacks running.
 
-        Failures are isolated per trial (same idea as network growth): one
+        Failures are isolated per trial (same idea as chain growth): one
         bad ``on_finalized`` must not leave the whole candidate set retrying
         forever. Each trial runs in a savepoint, so a failure undoes only
         that trial's work, and the trial is marked failed.
@@ -1347,6 +1419,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
         self.queue_async_post_trial()
 
     def queue_async_post_trial(self):
+        self._check_async_post_trial_cpu_heavy()
         self.async_post_trial_requested = True
         WorkerAsyncJob(
             self.call_async_post_trial,
@@ -1355,6 +1428,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             trial=self,
             unique=True,
             priority=self._get_async_post_trial_priority(self.trial_maker),
+            cpu_heavy=self.async_post_trial_cpu_heavy,
         ).enqueue()
 
     def on_finalized(self):
@@ -1516,7 +1590,6 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
                 Module(
                     "game",
                     for_loop(
-                        label="rounds",
                         iterate_over=range(3),
                         logic=lambda i: PickTrial.cue(
                             {"numbers": [1, 2, 3, 4, 5], "round": i}, round=i
@@ -1544,8 +1617,10 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
                 f"{cls.__name__}.cue() takes round= as a non-negative integer, "
                 f"got {round!r}."
             )
+        cls._check_async_post_trial_cpu_heavy()
 
         if isinstance(definition, ChainNode):
+            type(definition)._check_async_on_deploy_cpu_heavy()
             if cls.sync_group_type is not None:
                 raise TypeError(
                     f"{cls.__name__} has a sync_group_type, so cue() puts the "
@@ -1697,6 +1772,29 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     @classmethod
     def trial_logic(cls, trial_maker=None):
         time_estimate = cls._get_trial_time_estimate(trial_maker)
+        after_trial = None
+        if trial_maker is not None:
+
+            def show_after_trial(experiment, participant):
+                trial = participant.current_trial
+                if (
+                    participant.failed
+                    or trial.failed
+                    or trial_maker._left_sync_group(participant)
+                ):
+                    return None
+                return call_function_with_context(
+                    trial_maker.show_after_trial,
+                    experiment=experiment,
+                    participant=participant,
+                    trial=trial,
+                )
+
+            after_trial = _AfterTrialPageMaker(
+                show_after_trial, time_estimate=0, label="show_after_trial"
+            )
+            after_trial._after_trial = True
+            after_trial._between_trials = True
 
         return join(
             CodeBlock(cls._log_time_credit_before_trial),
@@ -1712,6 +1810,7 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             cls._construct_feedback_logic(trial_maker),
             CodeBlock(cls._log_time_credit_after_trial),
             CodeBlock(cls._log_progress_after_trial),
+            after_trial,
         )
 
     @classmethod
@@ -1753,6 +1852,20 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             check_trial = getattr(barrier, "_check_trial", None)
             if check_trial is not None:
                 check_trial(self)
+        if self.presented_at is None:
+            self.presented_at = datetime.datetime.now()
+        if (
+            len(logic) == 1
+            and isinstance(logic[0], Page)
+            and self.trial_maker is not None
+        ):
+            page = logic[0]
+            if self.id is None:
+                db.session.flush([self])
+            page._page_key = self._page_key
+            page.upcoming_pages, page.upcoming_media = self.trial_maker._upcoming(
+                self, page, experiment, participant
+            )
         return logic
 
     @classmethod
@@ -1840,11 +1953,6 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
     def _construct_feedback_logic(cls, trial_maker):
         from ..media_upload import _recording_wait_timeout
 
-        if trial_maker:
-            label = trial_maker.with_namespace("feedback")
-        else:
-            label = f"{cls.__name__}__feedback"
-
         feedback_pages = PageMaker(
             lambda experiment, participant: participant.current_trial.show_feedback(
                 experiment=experiment, participant=participant
@@ -1852,10 +1960,9 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
             time_estimate=0,
         )
         # Feedback pages' time limits don't count as running out of time.
-        feedback_pages._trial_feedback = True
+        feedback_pages._after_trial = True
 
         return conditional(
-            label=label,
             condition=lambda experiment, participant: (
                 not participant.current_trial._recording_failed
                 and participant.current_trial.failed_reason != INTERRUPTED_BY_RELEASE
@@ -1875,17 +1982,14 @@ class Trial(SQLBase, SQLMixin, AssetParentMixin):
                     check_interval=1.0,
                 ),
                 conditional(
-                    label=f"{label}__still_valid",
                     condition=lambda participant: (
                         not participant.current_trial._recording_failed
                     ),
                     logic_if_true=feedback_pages,
                     fix_time_credit=False,
-                    log_chosen_branch=False,
                 ),
             ),
             fix_time_credit=False,
-            log_chosen_branch=False,
         )
 
     @property
@@ -2042,7 +2146,7 @@ class TrialMaker(Module):
 
     * :meth:`~psynet.trial.main.TrialMaker.pre_deploy_routine`
       (optional), which defines a routine that sets up the experiment
-      in advance of deployment (for example initialising and seeding networks).
+      in advance of deployment (for example initialising and seeding chains).
 
     * :meth:`~psynet.trial.main.TrialMaker.init_participant`
       (optional), a function that is run when the participant begins
@@ -2115,7 +2219,8 @@ class TrialMaker(Module):
 
     check_performance_every_trial
         If ``True``, the participant's performance
-        is evaluated after each trial.
+        is evaluated after each trial, or after the trials chosen by
+        :meth:`~psynet.trial.main.TrialMaker.should_check_performance_after`.
 
     fail_trials_on_premature_exit
         Deprecated. Premature exit no longer fails completed trials.
@@ -2172,8 +2277,9 @@ class TrialMaker(Module):
         How often to check for timeouts, in seconds (default = 30).
         Users are invited to override this.
 
-    response_timeout_sec : float
-        How long until a trial's response times out, in seconds (default = 300)
+    response_timeout_sec : float or None
+        How long until a trial's response times out, in seconds (default = 300),
+        or ``None`` for no limit
         (i.e. how long PsyNet will wait for the participant's response to a trial).
         This is a lower bound on the actual timeout
         time, which depends on when the timeout daemon next runs,
@@ -2191,6 +2297,14 @@ class TrialMaker(Module):
 
     introduction
         An optional event or list of elts to execute prior to beginning the trial loop.
+
+    time_estimate_after_trials : float
+        The total time, in seconds, that each participant is expected to spend
+        on the pages from :meth:`~psynet.trial.main.TrialMaker.show_after_trial`,
+        such as breaks (default = 0). It is added once to the experiment's
+        duration estimate, and the progress bar moves on by it when the
+        trial loop ends. The time credit a participant earns still comes
+        from the pages' own ``time_estimate``.
 
     give_end_feedback_passed : bool
         If ``True``, then participants who pass the final performance check
@@ -2314,6 +2428,8 @@ class TrialMaker(Module):
                 f"Please rename compute_bonus to compute_performance_reward in trial maker '{id_}'."
             )
 
+        if trial_class is not None:
+            trial_class._check_async_post_trial_cpu_heavy()
         self.trial_class = trial_class
         self.id = id_
         self.expected_trials_per_participant = expected_trials_per_participant
@@ -2416,6 +2532,8 @@ class TrialMaker(Module):
 
     time_estimate_per_trial = None
 
+    time_estimate_after_trials = 0
+
     introduction = None
 
     def _sync_group_barrier_kwargs(self):
@@ -2436,13 +2554,10 @@ class TrialMaker(Module):
             self._setup_core,
             self._setup_extra,
             conditional(
-                "not_left_before_any_trial",
                 lambda participant: not self._left_before_any_trial(participant),
                 join(self.introduction, self._trial_loop()),
-                log_chosen_branch=False,
             ),
             conditional(
-                "not_left_before_any_trial_wrapup",
                 lambda participant: not self._left_before_any_trial(participant),
                 join(
                     self._wrapup_core,
@@ -2452,7 +2567,6 @@ class TrialMaker(Module):
                         else None
                     ),
                 ),
-                log_chosen_branch=False,
             ),
         )
 
@@ -2629,7 +2743,7 @@ class TrialMaker(Module):
     def pre_deploy_routine(self, experiment):
         """
         Defines a routine for setting up the experiment prior to deployment.
-        This is a good place to prepare networks etc.
+        This is a good place to prepare chains etc.
 
         Parameters
         ----------
@@ -2700,6 +2814,21 @@ class TrialMaker(Module):
         "n_participants": n_participants_criterion,
         "n_trials": n_trials_criterion,
     }
+
+    def _n_participants_needed(self) -> Optional[int]:
+        """Return how many more participants this trial maker needs, if certain.
+
+        Participants who are still working don't count. Returns ``None`` when
+        somebody is needed but it isn't certain how many: with a trial target,
+        or when participants count only once they finish this trial maker, a
+        new participant may contribute less than expected.
+        """
+        if self.recruit_mode == "n_trials":
+            return None if self.n_trials_still_required > 0 else 0
+        needed = max(0, self.target_n_participants - self.n_complete_participants)
+        if needed > 0 and self.n_participants_completion != "experiment":
+            return None
+        return needed
 
     give_end_feedback_passed = False
 
@@ -2823,22 +2952,56 @@ class TrialMaker(Module):
         ]
 
     def check_old_trials(self):
+        if self.response_timeout_sec is None:
+            return
         time_threshold = datetime.datetime.now() - datetime.timedelta(
             seconds=self.response_timeout_sec
         )
-        trials_to_fail = (
-            self.trial_class.query.filter_by(complete=False, failed=False)
-            .filter(self.trial_class.creation_time < time_threshold)
-            .order_by(self.trial_class.id)
+        # Trials prepared in advance wait unseen until their turn.
+        started = (
+            self.trial_class.presented_at
+            if self.prepare_trials_in_advance
+            else self.trial_class.creation_time
+        )
+        open_trials = self.trial_class.query.filter_by(
+            complete=False, failed=False
+        ).filter(
+            # Custom prepare_trial code can create trials without a trial maker.
+            or_(
+                self.trial_class.trial_maker_id == self.id,
+                self.trial_class.trial_maker_id.is_(None),
+            )
+        )
+
+        def lock(query):
             # A locked trial belongs to an in-flight request that may complete
             # it; the next check retries it if not.
-            .with_for_update(of=self.trial_class, skip_locked=True)
-            .populate_existing()
-            .all()
+            return (
+                query.order_by(self.trial_class.id)
+                .with_for_update(of=self.trial_class, skip_locked=True)
+                .populate_existing()
+                .all()
+            )
+
+        timed_out = lock(open_trials.filter(started < time_threshold))
+        not_presented = []
+        if self.prepare_trials_in_advance and timed_out:
+            # These participants have stopped, and their trials waiting their
+            # turn would otherwise keep counting towards their nodes.
+            participant_ids = {trial.participant_id for trial in timed_out}
+            not_presented = lock(
+                open_trials.filter(
+                    self.trial_class.presented_at.is_(None),
+                    self.trial_class.participant_id.in_(participant_ids),
+                )
+            )
+        logger.info(
+            "Found %i old trial(s) to fail.", len(timed_out) + len(not_presented)
         )
-        logger.info("Found %i old trial(s) to fail.", len(trials_to_fail))
-        for trial in trials_to_fail:
+        for trial in timed_out:
             trial.fail(reason="response_timeout")
+        for trial in not_presented:
+            trial.fail(reason="not_presented")
 
     def init_participant(self, experiment, participant):
         """
@@ -2952,6 +3115,59 @@ class TrialMaker(Module):
             corresponding to the current participant.
         """
 
+    def show_after_trial(self, experiment, participant, trial):
+        """
+        Return pages to show after ``trial``, such as a break, or ``None``.
+
+        The pages run once the trial is finalized and its feedback shown, and
+        before the next trial is prepared, so they don't affect either trial;
+        recordings made on them belong to the participant. They are skipped
+        after a failed trial. PsyNet can't tell yet whether another trial
+        follows, so check ``trial.position`` to avoid a break after the last
+        trial. Give each page a ``time_estimate``, and set
+        :attr:`time_estimate_after_trials` to the total time the pages are
+        expected to take, so that the duration estimate includes them. Like
+        :meth:`~psynet.trial.main.Trial.show_trial`, the method may take any
+        subset of its parameters.
+
+        Parameters
+        ----------
+
+        experiment
+            An instantiation of :class:`psynet.experiment.Experiment`,
+            corresponding to the current experiment.
+
+        participant
+            An instantiation of :class:`psynet.participant.Participant`,
+            corresponding to the current participant.
+
+        trial
+            The :class:`~psynet.trial.main.Trial` that just finished, or one
+            that hasn't been answered yet (see below).
+
+        Returns
+        -------
+
+        Timeline logic, such as a page or a list of pages, or ``None``.
+        A trial maker that prepares its trials in advance also calls this
+        method for the current and upcoming trials before they are answered,
+        to find where the next trials stop being predictable. It must then
+        not change anything, nor rely on ``trial.answer`` or ``trial.score``,
+        which are still ``None``.
+        """
+        return None
+
+    prepare_trials_in_advance = False
+
+    def _upcoming(self, trial, page, experiment, participant):
+        """Return what is known about the pages of the trials after ``trial``.
+
+        Returns the pages of the trials that the browser can show in advance
+        and the URLs of the next trials' files by media type; each is ``None``
+        if unknown.
+        """
+        return None, None
+
     def finalize_trial(self, answer, trial, experiment, participant):
         """
         This function is run after the participant completes the trial.
@@ -2978,6 +3194,54 @@ class TrialMaker(Module):
             corresponding to the current participant.
         """
         participant.module_state.n_completed_trials += 1
+
+    def should_check_performance_after(self, experiment, participant, trial):
+        """
+        Whether to check the participant's performance after ``trial``.
+
+        Only used with ``check_performance_every_trial=True``. Override it to
+        check less often, for example only at the end of each block. With
+        ``prepare_trials_in_advance=True``, the browser can then show the
+        next trial before the server has the answers to the trials that
+        aren't checked. The browser asks before ``trial`` is answered, so
+        decide from what is fixed when the trial is created, such as its
+        ``position``, ``block`` or ``definition``, not from answers or the
+        participant's progress, and don't change anything. Like
+        :meth:`show_after_trial`, the method may take any subset of its
+        parameters.
+
+        Parameters
+        ----------
+
+        experiment
+            An instantiation of :class:`psynet.experiment.Experiment`,
+            corresponding to the current experiment.
+
+        participant
+            An instantiation of :class:`psynet.participant.Participant`,
+            corresponding to the current participant.
+
+        trial
+            The trial that the participant has just finished, or, with
+            ``prepare_trials_in_advance=True``, one that hasn't been answered
+            yet.
+
+        Returns
+        -------
+
+        bool
+            ``True`` by default.
+        """
+        return True
+
+    def _checks_performance_after(self, experiment, participant, trial):
+        """Whether the participant's performance is checked after ``trial``."""
+        return self.check_performance_every_trial and call_function_with_context(
+            self.should_check_performance_after,
+            experiment=experiment,
+            participant=participant,
+            trial=trial,
+        )
 
     def performance_check(self, experiment, participant, participant_trials):
         """
@@ -3032,7 +3296,7 @@ class TrialMaker(Module):
         """
         trials_to_fail = (
             Trial.query.filter_by(participant_id=participant.id, failed=False)
-            .join(TrialNetwork)
+            .join(BaseChain)
             .filter_by(trial_maker_id=self.id)
             .order_by(Trial.id)
             .with_for_update(of=Trial)
@@ -3058,7 +3322,11 @@ class TrialMaker(Module):
         assert type in ["trial", "end"]
 
         def eval_checks(experiment, participant):
-            participant_trials = self.get_participant_trials(participant)
+            if type == "trial" and not self._checks_performance_after(
+                experiment, participant, participant.current_trial
+            ):
+                return True
+            participant_trials = self._trials_to_check(participant)
             results = self.performance_check(
                 experiment=experiment,
                 participant=participant,
@@ -3076,14 +3344,12 @@ class TrialMaker(Module):
             return results["passed"]
 
         logic = switch(
-            "performance_check",
             function=eval_checks,
             branches={
                 True: [] if type == "trial" else self._get_end_feedback_passed_logic(),
                 False: self.check_fail_logic(),
             },
             fix_time_credit=False,
-            log_chosen_branch=False,
         )
 
         if type == "end" and self.end_performance_check_waits:
@@ -3128,6 +3394,10 @@ class TrialMaker(Module):
             .all()
         )
         return [record[0] for record in records]
+
+    def _trials_to_check(self, participant):
+        """The participant's trials that :meth:`performance_check` receives."""
+        return self.get_participant_trials(participant)
 
     def get_participant_trials(self, participant):
         """
@@ -3243,7 +3513,6 @@ class TrialMaker(Module):
             CodeBlock(lambda participant: participant.select_module(self.id)),
             self._wait_for_trial(),
             conditional(
-                "is_trial_available",
                 # A release can end the wait for a trial while the status is "wait".
                 condition=lambda participant: participant.trial_status == "available",
                 logic_if_true=self.trial_class.trial_logic(trial_maker=self),
@@ -3251,7 +3520,6 @@ class TrialMaker(Module):
                     lambda: logger.debug("No trial found, skipping")
                 ),
                 fix_time_credit=False,
-                log_chosen_branch=False,
             ),
         )
 
@@ -3259,7 +3527,6 @@ class TrialMaker(Module):
         return join(
             self._wait_for_trial(),
             while_loop(
-                self.with_namespace("trial_loop"),
                 condition=lambda participant: participant.trial_status != "exit",
                 logic=join(
                     self.trial_class.trial_logic(trial_maker=self),
@@ -3272,7 +3539,11 @@ class TrialMaker(Module):
                 ),
                 expected_repetitions=self.expected_trials_per_participant,
                 fix_time_credit=False,
+                label=self.with_namespace("trial_loop"),
             ),
+            # The show_after_trial pages don't move the progress bar, as
+            # PsyNet can't tell how often they appear.
+            with_fixed_progress([], self.time_estimate_after_trials),
         )
 
     def _wait_for_trial(self):
@@ -3291,7 +3562,6 @@ class TrialMaker(Module):
         return join(
             try_to_prepare_trial(),
             while_loop(
-                "Waiting for trial",
                 lambda participant: participant.trial_status == "wait",
                 logic=join(
                     # Keep an explicit page wait so each iteration reruns
@@ -3308,6 +3578,7 @@ class TrialMaker(Module):
                     participant.id
                 ),
                 fix_time_credit=False,
+                label="Waiting for trial",
             ),
         )
 
@@ -3411,7 +3682,7 @@ class TrialMaker(Module):
         return []
 
 
-class NetworkTrialMakerState(TrialMakerState):
+class BaseChainTrialMakerState(TrialMakerState):
     pass
 
 
@@ -3423,33 +3694,61 @@ class Selection:
     context: Any = None
 
 
-class NetworkTrialMaker(TrialMaker):
+_RENAMED_TRIAL_MAKER_MEMBERS = {
+    "network_class": "chain_class",
+    "wait_for_networks": "wait_for_chains",
+    "allow_revisiting_networks_in_across_chains": "allow_revisiting_chains",
+    "default_network_class": "default_chain_class",
+    "randomize_dimension_order_per_network": "randomize_dimension_order_per_chain",
+    "network_query": "chain_query",
+    "n_networks": "n_chains",
+    "networks": "chains",
+    "create_networks_within": "create_chains_within",
+    "create_networks_across": "create_chains_across",
+    "create_network": "create_chain",
+    "create_graph_network": "create_graph_chain",
+    "all_participant_networks_ready": "all_participant_chains_ready",
+    "network_ready_to_grow_condition": "chain_ready_to_grow_condition",
+    "ready_to_grow_network_id_select": "ready_to_grow_chain_id_select",
+    "ready_to_grow_network_query": "ready_to_grow_chain_query",
+    "get_networks_ready_to_grow": "get_chains_ready_to_grow",
+    "get_candidate_network_ids_after_finalized_node": (
+        "get_candidate_chain_ids_after_finalized_node"
+    ),
+    "network_is_ready_to_grow": "chain_is_ready_to_grow",
+    "grow_network": "grow_chain",
+    "call_grow_network": "call_grow_chain",
+    "queue_async_post_grow_network": "queue_async_post_grow",
+}
+
+
+class BaseChainTrialMaker(TrialMaker):
     """
-    Trial maker for network-based experiments.
-    These experiments are organised around networks
-    in an analogous way to the network-based experiments in Dallinger.
-    A :class:`~dallinger.models.Network` comprises a collection of
+    Trial maker for chain-based experiments.
+    These experiments are organised around chains, which PsyNet stores as
+    Dallinger's :class:`~dallinger.models.Network` objects.
+    A :class:`~psynet.trial.main.BaseChain` comprises a collection of
     :class:`~dallinger.models.Node` objects organised in some kind of structure.
     Here the role of :class:`~dallinger.models.Node` objects
     is to generate :class:`~dallinger.models.Trial` objects.
     Typically the :class:`~dallinger.models.Node` object represents some
     kind of current experiment state, such as the last datum in a transmission chain.
-    In some cases, a :class:`~dallinger.models.Network` or a :class:`~dallinger.models.Node`
+    In some cases, a :class:`~psynet.trial.main.BaseChain` or a :class:`~dallinger.models.Node`
     will be owned by a given participant; in other cases they will be shared
     between participants.
 
-    An important feature of these networks is that their structure can change
+    An important feature of these chains is that their structure can change
     over time. This typically involves adding new nodes that somehow
     respond to the trials that have been submitted previously.
 
     This is an infrastructure base class. Concrete trial makers implement
     domain-specific discovery and selection hooks, then return the final node
-    from :meth:`~psynet.trial.main.NetworkTrialMaker._select_trial_node`.
-    The managed :meth:`~psynet.trial.main.NetworkTrialMaker.prepare_trial`
+    from :meth:`~psynet.trial.main.BaseChainTrialMaker._select_trial_node`.
+    The managed :meth:`~psynet.trial.main.BaseChainTrialMaker.prepare_trial`
     implementation creates exactly one trial from that node.
 
     The trial is then administered to the participant, and a response elicited.
-    Once the trial is finished, the network is given another opportunity to grow.
+    Once the trial is finished, the chain is given another opportunity to grow.
 
     The implementation also provides support for asynchronous processing,
     for example to prepare the stimuli available at a given node,
@@ -3457,7 +3756,7 @@ class NetworkTrialMaker(TrialMaker):
     There is some sophisticated logic to make sure that a
     participant is not assigned to a :class:`~dallinger.models.Node` object
     if that object is still waiting for an async job,
-    and likewise a trial won't contribute to a growing network if
+    and likewise a trial won't contribute to a growing chain if
     it is still pending the outcome of an async job.
 
     Experiment authors should use the public hooks on concrete classes such as
@@ -3471,9 +3770,9 @@ class NetworkTrialMaker(TrialMaker):
     trial_class
         The class object for trials administered by this maker.
 
-    network_class
-        The class object for the networks used by this maker.
-        This should subclass :class`~psynet.trial.main.TrialNetwork`.
+    chain_class
+        The class object for the chains used by this maker.
+        This should subclass :class`~psynet.trial.main.BaseChain`.
 
     expected_trials_per_participant
         Expected number of trials that the participant will take,
@@ -3486,7 +3785,8 @@ class NetworkTrialMaker(TrialMaker):
 
     check_performance_every_trial
         If ``True``, the participant's performance
-        is evaluated after each trial.
+        is evaluated after each trial, or after the trials chosen by
+        :meth:`~psynet.trial.main.TrialMaker.should_check_performance_after`.
 
     fail_trials_on_premature_exit
         See :class:`~psynet.trial.main.TrialMaker`.
@@ -3529,9 +3829,9 @@ class NetworkTrialMaker(TrialMaker):
         responses.
         Defaults to ``0``.
 
-    wait_for_networks
+    wait_for_chains
         If ``True``, then the participant will be made to wait if there are
-        still more networks to participate in, but these networks are pending async jobs.
+        still more chains to participate in, but these chains are pending async jobs.
 
     sync_group_type
         Optional SyncGroup type to use for synchronizing participant allocation to nodes.
@@ -3588,8 +3888,9 @@ class NetworkTrialMaker(TrialMaker):
         How often to check for trials that have timed out, in seconds (default = 30).
         Users are invited to override this.
 
-    response_timeout_sec : float
-        How long until a trial's response times out, in seconds (default = 300)
+    response_timeout_sec : float or None
+        How long until a trial's response times out, in seconds (default = 300),
+        or ``None`` for no limit
         (i.e. how long PsyNet will wait for the participant's response to a trial).
         This is a lower bound on the actual timeout
         time, which depends on when the timeout daemon next runs,
@@ -3605,15 +3906,15 @@ class NetworkTrialMaker(TrialMaker):
         which in turn depends on :attr:`~psynet.trial.main.TrialMaker.check_timeout_interval_sec`.
         Users are invited to override this.
 
-    network_query : sqlalchemy.orm.Query
-        An SQLAlchemy query for retrieving all networks owned by the current trial maker.
-        Can be used for operations such as the following: ``self.network_query.count()``.
+    chain_query : sqlalchemy.orm.Query
+        An SQLAlchemy query for retrieving all chains owned by the current trial maker.
+        Can be used for operations such as the following: ``self.chain_query.count()``.
 
-    n_networks : int
-        Returns the number of networks owned by the trial maker.
+    n_chains : int
+        Returns the number of chains owned by the trial maker.
 
-    networks : list
-        Returns the networks owned by the trial maker.
+    chains : list
+        Returns the chains owned by the trial maker.
 
     end_performance_check_waits : bool
         If ``True`` (default), then the final performance check waits until all trials no
@@ -3624,17 +3925,28 @@ class NetworkTrialMaker(TrialMaker):
         Threshold for the built-in performance check chosen by ``performance_check_type``.
         The participant passes when the score (the summed trial scores, the proportion
         of non-failed trials, or the consistency) is at least this value.
-        This is used in :meth:`~psynet.trial.main.NetworkTrialMaker.performance_check`.
+        This is used in :meth:`~psynet.trial.main.BaseChainTrialMaker.performance_check`.
     """
 
-    state_class = NetworkTrialMakerState
+    state_class = BaseChainTrialMakerState
 
+    network_class = RenamedAttribute("chain_class")
+    wait_for_networks = RenamedAttribute("wait_for_chains")
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        bridge_renamed_members(cls, _RENAMED_TRIAL_MAKER_MEMBERS)
+
+    @renamed_arguments(
+        network_class="chain_class",
+        wait_for_networks="wait_for_chains",
+    )
     def __init__(
         self,
         *,
         id_,
         trial_class,
-        network_class,
+        chain_class,
         expected_trials_per_participant,
         check_performance_at_end,
         check_performance_every_trial,
@@ -3644,7 +3956,7 @@ class NetworkTrialMaker(TrialMaker):
         recruit_mode,
         target_n_participants,
         n_repeat_trials: int,
-        wait_for_networks: bool,
+        wait_for_chains: bool,
         fail_trials_on_premature_exit: bool = False,
         assets=None,
         sync_group_type: Optional[str] = None,
@@ -3661,7 +3973,7 @@ class NetworkTrialMaker(TrialMaker):
             check_performance_at_end or check_performance_every_trial
         )
         has_custom_performance_check = is_method_overridden(
-            self, NetworkTrialMaker, "performance_check"
+            self, BaseChainTrialMaker, "performance_check"
         )
 
         if (
@@ -3702,8 +4014,10 @@ class NetworkTrialMaker(TrialMaker):
             sync_group_newcomer_max_wait=sync_group_newcomer_max_wait,
             n_participants_completion=n_participants_completion,
         )
-        self.network_class = network_class
-        self.wait_for_networks = wait_for_networks
+        if chain_class is not None:
+            chain_class._check_async_post_grow_cpu_heavy()
+        self.chain_class = chain_class
+        self.wait_for_chains = wait_for_chains
 
     def _generic_removed_selection_hooks(
         self, find_networks_instruction, find_node_instruction
@@ -3711,12 +4025,12 @@ class NetworkTrialMaker(TrialMaker):
         """Return TypeError hooks shared by chain and static trial makers."""
         return [
             (
-                NetworkTrialMaker,
+                BaseChainTrialMaker,
                 "find_networks",
                 find_networks_instruction,
             ),
             (
-                NetworkTrialMaker,
+                BaseChainTrialMaker,
                 "find_node",
                 find_node_instruction,
             ),
@@ -3741,7 +4055,7 @@ class NetworkTrialMaker(TrialMaker):
         *,
         replacement_method,
     ):
-        """Apply and validate the deprecated network eligibility filter."""
+        """Apply and validate the deprecated chain eligibility filter."""
         return self._validate_selection_subset(
             self.custom_network_filter(
                 candidates=candidates,
@@ -3809,7 +4123,7 @@ class NetworkTrialMaker(TrialMaker):
 
         node = selection.value
         logger.debug(
-            "Selected node %i from network %i to give to participant %i.",
+            "Selected node %i from chain %i to give to participant %i.",
             node.id,
             node.network_id,
             participant.id,
@@ -3835,13 +4149,13 @@ class NetworkTrialMaker(TrialMaker):
         participant,
         selection_context=None,
     ):
-        """Run after a selected network trial is fully prepared.
+        """Run after a selected chain trial is fully prepared.
 
         Override this hook to create records that must correspond to the exact
         trial assignment, such as an adaptive-selection decision. The trial and
         any related records are committed in the same transaction; its database
         ID may therefore remain unset until the session is flushed. This hook
-        runs for primary trials created through the managed network-selection
+        runs for primary trials created through the managed chain-selection
         pipeline, not for repeat trials or synchronized follower copies.
 
         Trial-specific definition and assets belong in
@@ -3944,16 +4258,17 @@ class NetworkTrialMaker(TrialMaker):
         """
         self._raise_unsupported_selection_hook("find_node")
 
-    def grow_network(self, network, experiment):
+    @renamed_arguments(network="chain")
+    def grow_chain(self, chain, experiment):
         """
-        Extends the network if necessary by adding one or more nodes.
+        Extends the chain if necessary by adding one or more nodes.
         Returns ``True`` if any nodes were added.
 
         Parameters
         ----------
 
-        network
-            The network to be potentially extended.
+        chain
+            The chain to be potentially extended.
 
         experiment
             An instantiation of :class:`psynet.experiment.Experiment`,
@@ -4005,48 +4320,49 @@ class NetworkTrialMaker(TrialMaker):
         trial.finalize_assets()
         trial._initial_assets = dict(trial.assets)
 
-    def call_grow_network(self, network):
+    @renamed_arguments(network="chain")
+    def call_grow_chain(self, chain):
         from psynet.experiment import get_experiment
 
         experiment = get_experiment()
-        with forbid_commits(f"{type(self).__name__}.grow_network"):
-            grown = self.grow_network(network, experiment)
+        with forbid_commits(f"{type(self).__name__}.grow_chain"):
+            grown = self.grow_chain(chain, experiment)
         assert isinstance(grown, bool)
         if grown:
-            self._check_run_async_post_grow_network(network)
+            self._check_run_async_post_grow(chain)
 
-    def _check_run_async_post_grow_network(self, network):
-        if (
-            network.run_async_post_grow_network is not None
-            and not network.run_async_post_grow_network
-        ):
+    def _check_run_async_post_grow(self, chain):
+        if chain.run_async_post_grow is not None and not chain.run_async_post_grow:
             return
-        elif not is_method_overridden(network, TrialNetwork, "async_post_grow_network"):
+        elif not is_method_overridden(chain, BaseChain, "async_post_grow"):
             return
         else:
-            self.queue_async_post_grow_network(network)
+            self.queue_async_post_grow(chain)
 
-    def queue_async_post_grow_network(self, network):
+    @renamed_arguments(network="chain")
+    def queue_async_post_grow(self, chain):
+        chain._check_async_post_grow_cpu_heavy()
         WorkerAsyncJob(
-            network.call_async_post_grow_network,
-            label="post_grow_network",
+            chain.call_async_post_grow,
+            label="post_grow",
             timeout=self.async_timeout_sec,
-            network=network,
-            # Participants may wait for the network's next node.
+            chain=chain,
+            # Participants may wait for the chain's next node.
             priority="high",
+            cpu_heavy=chain.async_post_grow_cpu_heavy,
         ).enqueue()
 
     @property
-    def network_query(self):
-        return self.network_class.query.filter_by(trial_maker_id=self.id)
+    def chain_query(self):
+        return self.chain_class.query.filter_by(trial_maker_id=self.id)
 
     @property
-    def n_networks(self):
-        return self.network_query.count()
+    def n_chains(self):
+        return self.chain_query.count()
 
     @property
-    def networks(self):
-        return self.network_query.all()
+    def chains(self):
+        return self.chain_query.all()
 
     performance_threshold = -1.0
     min_nodes_for_performance_check = 2
@@ -4167,13 +4483,24 @@ class NetworkTrialMaker(TrialMaker):
         return res
 
 
-class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
+bridge_renamed_members(BaseChainTrialMaker, _RENAMED_TRIAL_MAKER_MEMBERS)
+
+
+_RENAMED_CHAIN_MEMBERS = {
+    "call_async_post_grow_network": "call_async_post_grow",
+    "async_post_grow_network": "async_post_grow",
+    "run_async_post_grow_network": "run_async_post_grow",
+    "balance_across_networks": "balance_across_chains",
+}
+
+
+class BaseChain(SQLMixinDallinger, Network, AssetParentMixin):
     """
-    A network class to be used by :class:`~psynet.trial.main.NetworkTrialMaker`.
-    The user must override the abstract method :meth:`~psynet.trial.main.TrialNetwork.add_node`.
+    The base class of chains, used by :class:`~psynet.trial.main.BaseChainTrialMaker`.
+    The user must override the abstract method :meth:`~psynet.trial.main.BaseChain.add_node`.
     The user may also wish to override the
-    :meth:`~psynet.trial.main.TrialNetwork.async_post_grow_network` method
-    if they wish to implement asynchronous network processing.
+    :meth:`~psynet.trial.main.BaseChain.async_post_grow` method
+    if they wish to implement asynchronous chain processing.
 
     Parameters
     ----------
@@ -4186,42 +4513,53 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
     ----------
 
     target_n_trials : int or None
-        Indicates the target number of trials for that network.
+        Indicates the target number of trials for that chain.
         Left empty by default, but can be set by custom ``__init__`` functions.
         Stored as the field ``property2`` in the database.
 
     participant : Optional[Participant]
-        Returns the network's :class:`~psynet.participant.Participant`,
+        Returns the chain's :class:`~psynet.participant.Participant`,
         or ``None`` if none can be found.
 
     sync_group_type : Optional[str]
-        The ``sync_group_type`` attribute of the trial maker that owns this network.
+        The ``sync_group_type`` attribute of the trial maker that owns this chain.
 
     sync_group : Optional[SyncGroup]
-        The SyncGroup that owns this network (normally only relevant for within-style chains).
+        The SyncGroup that owns this chain (normally only relevant for within-style chains).
 
     sync_group_id : Optional[int]
-        The ID of the SyncGroup that owns this network (normally only relevant for within-style chains).
+        The ID of the SyncGroup that owns this chain (normally only relevant for within-style chains).
 
     all_trials : list
-        A list of all trials owned by that network.
+        A list of all trials owned by that chain.
 
     alive_trials : list
-        A list of all non-failed trials owned by that network.
+        A list of all non-failed trials owned by that chain.
 
     failed_trials : list
-        A list of all failed trials owned by that network.
+        A list of all failed trials owned by that chain.
 
     var : :class:`~psynet.field.VarStore`
         A repository for arbitrary variables; see :class:`~psynet.field.VarStore` for details.
 
-    run_async_post_grow_network : bool
-        Set this to ``True`` if you want the :meth:`~psynet.trial.main.TrialNetwork.async_post_grow_network`
-        method to run after the network is grown.
+    run_async_post_grow : bool
+        Set this to ``True`` if you want the :meth:`~psynet.trial.main.BaseChain.async_post_grow`
+        method to run after the chain grows.
+
+    async_post_grow_cpu_heavy : bool or None
+        Whether :meth:`~psynet.trial.main.BaseChain.async_post_grow`
+        computes for long; see the ``cpu_heavy`` parameter of
+        :class:`~psynet.async_job.WorkerAsyncJob`. A chain class that
+        defines ``async_post_grow`` must set it to ``True`` or
+        ``False``, or creating its trial maker fails.
     """
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        bridge_renamed_members(cls, _RENAMED_CHAIN_MEMBERS)
+
     def __repr__(self):
-        return ("<Network-{}-{} with {} nodes>").format(
+        return ("<Chain-{}-{} with {} nodes>").format(
             self.id, self.type, len(self.alive_nodes)
         )
 
@@ -4232,7 +4570,7 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
 
     sync_group_type = Column(String)
     sync_group_id = Column(Integer, ForeignKey("sync_group.id"), index=True)
-    sync_group = relationship("SyncGroup", backref="networks")
+    sync_group = relationship("SyncGroup", backref="chains")
 
     participant_id = Column(Integer, ForeignKey("participant.id"), index=True)
     participant = relationship(
@@ -4241,33 +4579,39 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
     participants = relationship(
         Participant,
         secondary="trial",
-        primaryjoin="psynet.trial.main.TrialNetwork.id == psynet.trial.main.Trial.network_id",
+        primaryjoin="psynet.trial.main.BaseChain.id == psynet.trial.main.Trial.network_id",
         secondaryjoin="psynet.trial.main.Trial.participant_id == psynet.participant.Participant.id",
         viewonly=True,
     )
 
-    async_post_grow_network_required = Column(Boolean, default=False, index=True)
-    async_post_grow_network_requested = Column(Boolean, default=False, index=True)
-    async_post_grow_network_complete = Column(Boolean, default=False, index=True)
-    async_post_grow_network_failed = Column(Boolean, default=False, index=True)
+    async_post_grow_required = Column(Boolean, default=False, index=True)
+    async_post_grow_requested = Column(Boolean, default=False, index=True)
+    async_post_grow_complete = Column(Boolean, default=False, index=True)
+    async_post_grow_failed = Column(Boolean, default=False, index=True)
 
     @hybrid_property
-    def async_post_grow_network_pending(self):
-        return self.async_post_grow_network_requested and not (
-            self.async_post_grow_network_complete or self.async_post_grow_network_failed
+    def async_post_grow_pending(self):
+        return self.async_post_grow_requested and not (
+            self.async_post_grow_complete or self.async_post_grow_failed
         )
 
-    @async_post_grow_network_pending.expression
-    def async_post_grow_network_pending(cls):
+    @async_post_grow_pending.expression
+    def async_post_grow_pending(cls):
         return and_(
-            cls.async_post_grow_network_requested,
+            cls.async_post_grow_requested,
             not_(
                 or_(
-                    cls.async_post_grow_network_complete,
-                    cls.async_post_grow_network_failed,
+                    cls.async_post_grow_complete,
+                    cls.async_post_grow_failed,
                 )
             ),
         )
+
+    async_post_grow_network_required = RenamedAttribute("async_post_grow_required")
+    async_post_grow_network_requested = RenamedAttribute("async_post_grow_requested")
+    async_post_grow_network_complete = RenamedAttribute("async_post_grow_complete")
+    async_post_grow_network_failed = RenamedAttribute("async_post_grow_failed")
+    async_post_grow_network_pending = RenamedAttribute("async_post_grow_pending")
 
     id_within_participant = Column(Integer)
 
@@ -4303,20 +4647,20 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
     async_processes = _deprecated_async_processes
 
     asset_links = relationship(
-        "AssetNetwork",
+        "AssetChain",
         collection_class=attribute_mapped_collection("local_key"),
         cascade="all, delete-orphan",
     )
 
     assets = association_proxy(
-        "asset_links", "asset", creator=lambda k, v: AssetNetwork(local_key=k, asset=v)
+        "asset_links", "asset", creator=lambda k, v: AssetChain(local_key=k, asset=v)
     )
 
     errors = relationship("ErrorRecord")
 
     def grow(self, experiment):
         if self.trial_maker:
-            self.trial_maker.call_grow_network(self)
+            self.trial_maker.call_grow_chain(self)
 
     @property
     def trial_maker(self) -> "TrialMaker":
@@ -4330,14 +4674,14 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
 
     def add_node(self, node):
         """
-        Adds a node to the network. This method is responsible for setting
-        ``self.full = True`` if the network is full as a result.
+        Adds a node to the chain. This method is responsible for setting
+        ``self.full = True`` if the chain is full as a result.
         """
         raise NotImplementedError
 
     def fail(self, reason=None):
         if not self.failed:
-            logger.info(f"Failing network (id: {self.id}, reason: {reason})")
+            logger.info(f"Failing chain (id: {self.id}, reason: {reason})")
             super().fail(reason=reason)
 
     # vars = Column(PythonObject)
@@ -4367,32 +4711,58 @@ class TrialNetwork(SQLMixinDallinger, Network, AssetParentMixin):
 
         self.module_id = module_id
 
-        self.async_post_grow_network_required = is_method_overridden(
-            self, TrialNetwork, "async_post_grow_network"
+        self.async_post_grow_required = is_method_overridden(
+            self, BaseChain, "async_post_grow"
         )
-        self.async_post_grow_network_requested = False
-        self.async_post_grow_network_complete = False
-        self.async_post_grow_network_failed = False
+        self.async_post_grow_requested = False
+        self.async_post_grow_complete = False
+        self.async_post_grow_failed = False
 
-    run_async_post_grow_network = None
+    run_async_post_grow = None
+    async_post_grow_cpu_heavy = None
 
-    def async_post_grow_network(self):
+    @classmethod
+    def _check_async_post_grow_cpu_heavy(cls):
+        """Raise ``TypeError`` if this class defines ``async_post_grow`` without :attr:`async_post_grow_cpu_heavy`."""
+        _check_hook_cpu_heavy(
+            cls,
+            BaseChain,
+            "async_post_grow",
+            "run_async_post_grow",
+        )
+
+    def async_post_grow(self):
         """
-        Optional function to be run after the network is grown.
-        Will only run if :attr:`~psynet.trial.main.TrialNetwork.run_async_post_grow_network`
+        Optional function to be run after the chain is grown.
+        Will only run if :attr:`~psynet.trial.main.BaseChain.run_async_post_grow`
         is set to ``True``.
         """
 
-    def call_async_post_grow_network(self):
+    def call_async_post_grow(self):
         try:
-            self.async_post_grow_network()
+            self.async_post_grow()
         except Exception:
-            self.async_post_grow_network_failed = True
+            self.async_post_grow_failed = True
             raise
-        self.async_post_grow_network_complete = True
+        self.async_post_grow_complete = True
+
+
+bridge_renamed_members(BaseChain, _RENAMED_CHAIN_MEMBERS)
+
+
+_RENAMED_NODE_MEMBERS = {
+    "set_network": "set_chain",
+    "add_default_network": "add_container",
+    "get_default_network": "get_container",
+}
 
 
 class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        bridge_renamed_members(cls, _RENAMED_NODE_MEMBERS)
+        bridge_renamed_constructor_arguments(cls)
+
     trial_maker_id = Column(String, index=True)
     module_id = Column(String, index=True)
     module_state_id = Column(Integer, ForeignKey("module_state.id"), index=True)
@@ -4507,13 +4877,14 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
     #         **assets,
     #     }
 
-    def __init__(self, network=None, participant=None, module_id=None):
+    @renamed_arguments(network="chain")
+    def __init__(self, chain=None, participant=None, module_id=None):
         # Note: We purposefully do not call super().__init__(), because this parent constructor
-        # requires the prior existence of the node's parent network, which is impractical for us.
+        # requires the prior existence of the node's parent chain, which is impractical for us.
         self.module_id = module_id
 
-        if network is not None:
-            self.set_network(network)
+        if chain is not None:
+            self.set_chain(chain)
 
         if participant is not None:
             self.participant = participant
@@ -4542,6 +4913,7 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
         self.on_deploy_complete = True
 
     def queue_async_on_deploy(self):
+        self._check_async_on_deploy_cpu_heavy()
         WorkerAsyncJob(
             function=self.call_async_on_deploy,
             node=self,
@@ -4549,6 +4921,7 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
             unique=True,
             # Participants may wait for this node to be deployed.
             priority="high",
+            cpu_heavy=self.async_on_deploy_cpu_heavy,
         ).enqueue()
         self.async_on_deploy_requested = True
 
@@ -4561,6 +4934,18 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
             raise
         self.async_on_deploy_complete = True
 
+    #: Whether :meth:`async_on_deploy` computes for long, such as when it
+    #: synthesizes media; see the ``cpu_heavy`` parameter of
+    #: :class:`~psynet.async_job.WorkerAsyncJob`. A node class that defines
+    #: ``async_on_deploy`` must set it to ``True`` or ``False``, or creating
+    #: its trial maker fails.
+    async_on_deploy_cpu_heavy = None
+
+    @classmethod
+    def _check_async_on_deploy_cpu_heavy(cls):
+        """Raise ``TypeError`` if this class defines ``async_on_deploy`` without :attr:`async_on_deploy_cpu_heavy`."""
+        _check_hook_cpu_heavy(cls, TrialNode, "async_on_deploy")
+
     def async_on_deploy(self):
         """
         Called when the node is deployed to the remote server. This includes both
@@ -4570,15 +4955,17 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
         """
         pass
 
-    def set_network(self, network):
-        self.network = network
-        self.trial_maker_id = network.trial_maker_id
+    @renamed_arguments(network="chain")
+    def set_chain(self, chain):
+        # Dallinger maps this attribute, so it keeps its name.
+        self.network = chain
+        self.trial_maker_id = chain.trial_maker_id
 
         if not self.module_id:
-            self.module_id = network.module_id
+            self.module_id = chain.module_id
 
         if not self.participant:
-            self.participant = network.participant
+            self.participant = chain.participant
 
     @property
     def trial_maker(self) -> "TrialMaker":
@@ -4592,14 +4979,17 @@ class TrialNode(SQLMixinDallinger, dallinger.models.Node, AssetParentMixin):
             logger.info(f"Failing trial node (id: {self.id}, reason: {reason})")
             super().fail(reason=reason)
 
-    def add_default_network(self):
+    def add_container(self):
         from psynet.experiment import get_experiment
 
-        network = GenericTrialNetwork(
+        chain = CuedTrialContainer(
             experiment=get_experiment(), module_id=self.module_id
         )
-        db.session.add(network)
-        self.set_network(network)
+        db.session.add(chain)
+        self.set_chain(chain)
+
+
+bridge_renamed_members(TrialNode, _RENAMED_NODE_MEMBERS)
 
 
 def _lock_until_commit(key):
@@ -4647,8 +5037,8 @@ def _cued_trial_position(participant):
     ).count()
 
 
-class GenericTrialNetwork(TrialNetwork):
-    """The network holding a module's nodes for trials made by :meth:`Trial.cue`."""
+class CuedTrialContainer(BaseChain):
+    """The chain holding a module's nodes for trials made by :meth:`Trial.cue`."""
 
     trials_per_node = None
 
@@ -4664,7 +5054,7 @@ class GenericTrialNetwork(TrialNetwork):
 
     @classmethod
     def for_module(cls, module_id, experiment):
-        """Return the module's network, creating it if needed."""
+        """Return the module's chain, creating it if needed."""
 
         def find():
             return (
@@ -4673,14 +5063,14 @@ class GenericTrialNetwork(TrialNetwork):
                 .first()
             )
 
-        network = find()
-        if network is None:
-            _lock_until_commit(f"generic_trial_network:{module_id}")
-            network = find()
-        if network is None:
-            network = cls(module_id, experiment)
-            db.session.add(network)
-        return network
+        chain = find()
+        if chain is None:
+            _lock_until_commit(f"cued_trial_container:{module_id}")
+            chain = find()
+        if chain is None:
+            chain = cls(module_id, experiment)
+            db.session.add(chain)
+        return chain
 
 
 class GenericTrialNode(TrialNode):
@@ -4688,13 +5078,13 @@ class GenericTrialNode(TrialNode):
 
     def __init__(self, module_id, experiment):
         super().__init__(
-            network=self.get_default_network(module_id, experiment),
+            chain=self.get_container(module_id, experiment),
             participant=None,
         )
 
-    def get_default_network(self, module_id, experiment):
-        """Return the module's network for cued trials, creating it if needed."""
-        return GenericTrialNetwork.for_module(module_id, experiment)
+    def get_container(self, module_id, experiment):
+        """Return the module's chain for cued trials, creating it if needed."""
+        return CuedTrialContainer.for_module(module_id, experiment)
 
 
 def _cued_round(group, round_number, participant, make_definition, trial_class):
@@ -4798,3 +5188,15 @@ def _check_named_round(group_round, group, participant, trial_class):
             "round, such as GroupBarrier(admission_point=True) with a "
             "grouper using use_admission_points=True."
         )
+
+
+__getattr__ = renamed_classes(
+    __name__,
+    {
+        "TrialNetwork": "BaseChain",
+        "NetworkTrialMaker": "BaseChainTrialMaker",
+        "NetworkTrialMakerState": "BaseChainTrialMakerState",
+        "GenericTrialNetwork": "CuedTrialContainer",
+        "AssetNetwork": "AssetChain",
+    },
+)

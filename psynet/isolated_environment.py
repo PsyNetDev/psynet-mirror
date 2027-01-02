@@ -4,7 +4,7 @@ Why this exists
 ---------------
 By default ``psynet debug local`` and PsyNet's tests share one local
 environment: the ``dallinger`` PostgreSQL database, the Redis server on port
-6379, web port 5000 and ``/tmp/dallinger_develop``. Tests need a clean
+6379, web port 5000 and ``/tmp/psynet_develop/dallinger_develop``. Tests need a clean
 environment, so they reset the database and Redis and stop local servers that
 use the same database. Before this module, running tests therefore wiped and
 stopped any experiment you were debugging.
@@ -19,7 +19,13 @@ An isolated environment gives the test session:
   stopped when the session ends (Redis delivers live notifications to every
   database on a server, so a database number on the shared server, emptied
   when the session ends, is only a fallback);
-- its own ``dallinger_develop_directory``.
+- its own ``dallinger_develop_directory``, ``dallinger_develop`` inside a
+  new private folder ``/tmp/psynet_develop_<port>_<random>``, removed when
+  the session ends. Flask's reloader watches every ``.py`` file in the
+  development folder's parent, so a parent of its own keeps a session from
+  restarting when another session's experiment changes; creating it afresh
+  with ``tempfile.mkdtemp`` means another user's leftover folder or planted
+  symlink in ``/tmp`` can't take its place.
 
 PsyNet's process cleanup already only targets processes that use the current
 ``DATABASE_URL`` (see ``psynet.command_line.list_psynet_worker_processes``), so once
@@ -237,13 +243,14 @@ class IsolatedEnvironment:
     """Environment variables for an isolated test session, plus its Redis server.
 
     Use :meth:`start` to create one and :meth:`close` (or a ``with`` block) to
-    stop its Redis server.
+    stop its Redis server and remove its private development folder.
     """
 
-    def __init__(self, env, port_lock=None, redis_process=None):
+    def __init__(self, env, port_lock=None, redis_process=None, develop_parent=None):
         self.env = env
         self._port_lock = port_lock
         self._redis_process = redis_process
+        self._develop_parent = develop_parent
 
     @classmethod
     def start(cls, environ=None):
@@ -284,7 +291,13 @@ class IsolatedEnvironment:
             also_free=redis_port if private_redis else None,
         )
         session_database_url = None
+        develop_parent = None
         try:
+            # Private (mode 0700) and newly created, so another user's leftover
+            # folder or planted symlink can't take its place.
+            develop_parent = tempfile.mkdtemp(
+                prefix=f"psynet_develop_{base_port}_", dir=_shared_tmp()
+            )
             session_database_url = create_database(
                 database_url, suffix=f"_test_{base_port}"
             )
@@ -293,7 +306,9 @@ class IsolatedEnvironment:
                 READY_ENV_VAR: "1",
                 "DATABASE_URL": session_database_url,
                 "base_port": str(base_port),
-                "dallinger_develop_directory": f"/tmp/dallinger_develop_{base_port}",
+                "dallinger_develop_directory": os.path.join(
+                    develop_parent, "dallinger_develop"
+                ),
             }
             if not private_redis:
                 slot = (base_port - shared_base_port - _PORT_OFFSET) // 10
@@ -305,16 +320,18 @@ class IsolatedEnvironment:
                     "reach a local debug server's participants.",
                     file=sys.stderr,
                 )
-                return cls(env, port_lock)
+                return cls(env, port_lock, develop_parent=develop_parent)
 
             process = start_redis_server(redis_port(base_port))
         except BaseException:
             if session_database_url is not None:
                 _drop_session_database(session_database_url)
+            if develop_parent is not None:
+                shutil.rmtree(develop_parent, ignore_errors=True)
             port_lock.close()
             raise
         env["REDIS_URL"] = f"redis://127.0.0.1:{redis_port(base_port)}"
-        return cls(env, port_lock, process)
+        return cls(env, port_lock, process, develop_parent)
 
     def describe(self):
         """Return a one-line summary of where the session's services are."""
@@ -328,15 +345,20 @@ class IsolatedEnvironment:
         )
 
     def close(self):
-        """Stop or empty the session's Redis and drop its database."""
+        """Stop the session's Redis, remove its development folder and drop its database.
+
+        A session on the shared Redis server has its Redis database emptied instead.
+        """
         if self._redis_process is not None:
             _stop_process(self._redis_process)
             self._redis_process = None
         elif self._port_lock is not None:
             _flush_redis_database(self.env["REDIS_URL"])
+        if self._develop_parent is not None:
+            shutil.rmtree(self._develop_parent, ignore_errors=True)
+            self._develop_parent = None
         if self._port_lock is not None:
             # While the port is still claimed, so no new session is using it yet.
-            shutil.rmtree(self.env["dallinger_develop_directory"], ignore_errors=True)
             _drop_session_database(self.env["DATABASE_URL"])
             self._port_lock.close()
             self._port_lock = None
@@ -492,15 +514,19 @@ def _port_is_free(port):
         return True
 
 
+def _shared_tmp():
+    """Return ``/tmp`` if it is writable, otherwise the temporary directory."""
+    return "/tmp" if os.access("/tmp", os.W_OK) else tempfile.gettempdir()
+
+
 def lock_path(name):
     """Return the path of the lock file ``<name>.lock``.
 
     In ``/tmp`` rather than ``TMPDIR``, so that processes with different
     temporary directories still see each other's claims, like the
-    development folders that are also in ``/tmp``.
+    development folders that are also under ``/tmp``.
     """
-    root = "/tmp" if os.access("/tmp", os.W_OK) else tempfile.gettempdir()
-    return os.path.join(root, f"{name}.lock")
+    return os.path.join(_shared_tmp(), f"{name}.lock")
 
 
 def port_lock_path(port):

@@ -165,9 +165,9 @@ def test_locked_unique_id_request_query_keeps_relationships_unloaded(
 
 
 def _load_for_dashboard_sync_group_action(experiment, p):
-    from psynet.dashboard.sync_groups import _get_active_sync_group_participant_link
+    from psynet.dashboard.sync_groups import _get_active_sync_group_participant
 
-    return _get_active_sync_group_participant_link(p.id, p.sync_group_id)[0]
+    return _get_active_sync_group_participant(p.id, p.sync_group_id)
 
 
 @pytest.mark.parametrize(
@@ -203,17 +203,15 @@ def test_a_locked_request_that_waited_reads_the_trial_the_lock_holder_wrote(
     from test_finalize_pending_trials import (
         _add_complete_unfinalized_trial,
         _chain_trial_maker,
-        _create_network,
+        _create_chain,
     )
 
     experiment = get_experiment()
     participant = experiment._get_request_participant_from_unique_id(
         participant_with_module_state
     )
-    network = _create_network(_chain_trial_maker(), experiment)
-    participant.current_trial = _add_complete_unfinalized_trial(
-        network.head, participant
-    )
+    chain = _create_chain(_chain_trial_maker(), experiment)
+    participant.current_trial = _add_complete_unfinalized_trial(chain.head, participant)
     group = SimpleSyncGroup(
         group_type="main",
         initial_group_size=1,

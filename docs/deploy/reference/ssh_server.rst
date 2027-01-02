@@ -412,7 +412,7 @@ with an error asking for ``--yes`` if there is none. The update keeps:
   same.
 
 An update rebuilds only the image. It doesn't deposit new assets, set up
-networks, or run pre-deploy routines again, so a new stimulus set needs a fresh
+chains, or run pre-deploy routines again, so a new stimulus set needs a fresh
 deploy. Participants' progress is a position in the timeline: don't change the
 page sequence, module IDs or trial makers while anyone is still taking part.
 
@@ -433,9 +433,10 @@ To sleep apps automatically after a quiet period, set in ``config.txt``::
     docker_ssh_idle_hibernate = true
     docker_ssh_idle_hibernate_minutes = 60
 
-Before sleeping, the app is asked whether it must stay awake: it stays awake
-while participants are working, while ``auto_recruit`` is on, and while
-async jobs are pending, so a backlog of low-priority jobs finishes first.
+Before sleeping, the app is asked whether it must stay awake. It stays awake
+while participants are working, ``auto_recruit`` is on, async jobs are
+pending, or trials are ready to finalize. This lets the workers finish any
+backlog and the clock finish trials before the app stops.
 
 ``/health`` probes do not reset the idle timer. While idle sleep is on,
 PsyNet pages ping the server every few minutes while a participant is using

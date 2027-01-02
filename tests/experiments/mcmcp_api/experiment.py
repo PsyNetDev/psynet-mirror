@@ -53,6 +53,8 @@ class CustomTrial(MCMCPTrial):
 
 
 class CustomNode(MCMCPNode):
+    async_on_deploy_cpu_heavy = False
+
     def async_on_deploy(self):
         super().async_on_deploy()
         self.var.api_response = self.make_api_call(
@@ -146,7 +148,7 @@ class Exp(psynet.experiment.Experiment):
             fail_trials_on_participant_performance_check=True,
             recruit_mode="n_participants",
             target_n_participants=1,
-            wait_for_networks=True,
+            wait_for_chains=True,
         ),
         InfoPage("You finished the experiment!", time_estimate=0),
     )

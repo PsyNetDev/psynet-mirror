@@ -312,8 +312,8 @@ class CustomTrialMaker(GraphChainTrialMaker):
         fail_trials_on_participant_performance_check: bool = False,
         propagate_failure: bool = True,
         n_repeat_trials: int = 0,
-        wait_for_networks: bool = False,
-        allow_revisiting_networks_in_across_chains: bool = False,
+        wait_for_chains: bool = False,
+        allow_revisiting_chains: bool = False,
         max_trials_per_block: int = None,
         choose_participant_group=None,
     ):
@@ -338,8 +338,8 @@ class CustomTrialMaker(GraphChainTrialMaker):
             fail_trials_on_participant_performance_check=fail_trials_on_participant_performance_check,
             propagate_failure=propagate_failure,
             n_repeat_trials=n_repeat_trials,
-            wait_for_networks=wait_for_networks,
-            allow_revisiting_networks_in_across_chains=allow_revisiting_networks_in_across_chains,
+            wait_for_chains=wait_for_chains,
+            allow_revisiting_chains=allow_revisiting_chains,
             max_trials_per_block=max_trials_per_block,
             choose_participant_group=choose_participant_group,
         )
@@ -463,7 +463,7 @@ class Exp(psynet.experiment.Experiment):
     )
 
     test_n_bots = 9
-    test_time_factor = 0.1  # allow grow_network to keep up with the bots
+    test_time_factor = 0.1  # allow grow_chain to keep up with the bots
 
     def test_check_bot(self, bot: Bot, **kwargs):
         assert len(bot.alive_trials) == 3

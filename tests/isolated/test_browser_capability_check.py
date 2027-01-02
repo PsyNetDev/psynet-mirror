@@ -33,7 +33,7 @@ def test_experiment_inserts_capability_check_at_start():
 def test_insert_at_start_matches_timeline_built_with_element():
     def elts():
         return [
-            conditional("cond", lambda: True, InfoPage("A", time_estimate=2)),
+            conditional(lambda: True, InfoPage("A", time_estimate=2)),
             InfoPage("B", time_estimate=1),
         ]
 
@@ -251,7 +251,7 @@ def test_browser_capability_check_label_propagates():
 def test_browser_capability_check_page():
     caps = {"microphone", "audio_playback"}
     page = BrowserCapabilityCheckPage(caps)
-    assert set(page.js_vars["capabilities"]) == caps
+    assert set(page.page_config["capabilities"]) == caps
     assert any("browser-capability-check.js" in m for m in page.js_page_modules)
     assert not any(isinstance(b, NextButton) for b in page.buttons)
 

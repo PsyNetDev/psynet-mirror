@@ -34,7 +34,7 @@ from psynet.sync import (
 from psynet.timeline import Module, Timeline, join
 from psynet.trial.chain import ChainNode
 from psynet.trial.main import (
-    GenericTrialNetwork,
+    CuedTrialContainer,
     GenericTrialNode,
     Trial,
     _PrepareTrialBarrier,
@@ -422,7 +422,7 @@ def test_first_ungrouped_trials_cued_in_parallel_share_the_default_node(
     _cue_in_parallel(exp, SoloTrial.cue({"target": 1}), cohort)
 
     assert len({t.node_id for t in SoloTrial.query}) == 1
-    assert GenericTrialNetwork.query.count() == 1
+    assert CuedTrialContainer.query.count() == 1
 
 
 def test_cue_takes_round_only_when_the_trial_has_a_sync_group_type():

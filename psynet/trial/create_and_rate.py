@@ -22,6 +22,7 @@ from sqlalchemy import Column, func
 from sqlalchemy.orm import declared_attr, deferred
 
 from psynet.field import PythonObject
+from psynet.renames import renamed_arguments
 from psynet.trial import ChainNode
 from psynet.trial.chain import ChainTrial, _trial_order_docs_url, _uses_planned_order
 from psynet.trial.main import TrialMaker
@@ -36,7 +37,7 @@ class CreateAndRateAssignmentPending(Exception):
     Parameters
     ----------
     outcome
-        ``"wait"`` or ``"exit"``, matching ``wait_for_networks``.
+        ``"wait"`` or ``"exit"``, matching ``wait_for_chains``.
     """
 
     def __init__(self, outcome):
@@ -89,7 +90,19 @@ def get_required_parameters(func):
         return args[: -len(inspected_function.defaults)]
 
 
+_RENAMED_ARGUMENTS = {
+    "network_class": "chain_class",
+    "wait_for_networks": "wait_for_chains",
+    "allow_revisiting_networks_in_across_chains": "allow_revisiting_chains",
+}
+
+
 def split_kwargs(obj, kwargs, trial_maker_class, mixin_class):
+    # An experiment's own trial maker may still name an argument the old way.
+    params = inspect.signature(trial_maker_class.__init__).parameters
+    for old, new in _RENAMED_ARGUMENTS.items():
+        if new in kwargs and old in params and new not in params:
+            kwargs = {**kwargs, old: kwargs[new]}
     required_parameters = list(
         set(
             get_required_parameters(trial_maker_class.__init__)
@@ -240,7 +253,7 @@ class RateTrialMixin(RateOrSelectTrialMixin):
 
         if self.trial_maker.verbose:
             logger.info(
-                f"For network {self.network.id} at iteration {self.node.degree} we have the following"
+                f"For chain {self.network.id} at iteration {self.node.degree} we have the following"
                 + f" ratings for: {target2count}. We therefore selected: {target_str_with_least_ratings}."
             )
 
@@ -309,7 +322,7 @@ class CreateAndRateNodeMixin(object):
 
         if self.trial_maker.verbose:
             logger.info(
-                f"For network {self.network_id} at iteration {self.degree} we have the following"
+                f"For chain {self.network_id} at iteration {self.degree} we have the following"
                 + f" ratings for: {mean_rating_dict}. We therefore selected: {target_str_with_highest_rating}."
             )
         return str2target[target_str_with_highest_rating]
@@ -322,7 +335,7 @@ class CreateAndRateNodeMixin(object):
         target_str_with_highest_count = max(count_dict, key=count_dict.get)
         if self.trial_maker.verbose:
             logger.info(
-                f"For network {self.network_id} at iteration {self.degree} we have the following"
+                f"For chain {self.network_id} at iteration {self.degree} we have the following"
                 + f" ratings for: {count_dict}. We therefore selected: {target_str_with_highest_count}."
             )
         return str2target[target_str_with_highest_count]
@@ -396,6 +409,8 @@ class CreateAndRateTrialMakerMixin(object):
     CREATOR_ROLE = "creator"
     RATER_ROLE = "rater"
 
+    # split_kwargs drops arguments that it doesn't know, so rename them first.
+    @renamed_arguments(**_RENAMED_ARGUMENTS)
     def __init__(self, **kwargs):
         if _uses_planned_order(kwargs.get("chain_order", "random")):
             raise ValueError(
@@ -459,6 +474,7 @@ class CreateAndRateTrialMakerMixin(object):
         self.assert_is_positive_integer(n_creators)
         self.assert_is_positive_integer(n_raters)
         self.assert_correct_inheritance_elements()
+        rater_class._check_async_post_trial_cpu_heavy()
 
         if self.include_previous_iteration:
             error_msg = (
@@ -575,11 +591,9 @@ class CreateAndRateTrialMakerMixin(object):
         ``find_chains`` already turns heads waiting for creators into a
         wait or a finished block. This fallback only runs when the phase
         changes after selection, once block handling is over, so without
-        ``wait_for_networks`` it leaves the trial maker.
+        ``wait_for_chains`` it leaves the trial maker.
         """
-        raise CreateAndRateAssignmentPending(
-            "wait" if self.wait_for_networks else "exit"
-        )
+        raise CreateAndRateAssignmentPending("wait" if self.wait_for_chains else "exit")
 
     def _require_chain_heads(self, chains):
         """Raise if any chain is missing a head.
@@ -676,7 +690,7 @@ class CreateAndRateTrialMakerMixin(object):
             return assignable
 
         has_pending = any(phase == self.WAITING_FOR_CREATORS for _, phase in classified)
-        if has_pending and self.wait_for_networks:
+        if has_pending and self.wait_for_chains:
             return "wait"
         if has_pending:
             self._note_candidates_busy(participant)

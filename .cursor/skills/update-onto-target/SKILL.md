@@ -69,8 +69,9 @@ must be the intended combination of this branch and the target. Complete
 the merge commit. If a conflict is a product decision you cannot make,
 stop and ask the user; do not leave the merge half-finished.
 
-Push the merge with a regular `git push`. Never force-push the target
-branch.
+Push the merge with `git push -o ci.skip`, and run CI once when the
+branch is ready (see "CI status checks" in `AGENTS.md`). Never
+force-push the target branch.
 
 If this skill was invoked on its own, the typical next step is
 `/branch-review`.

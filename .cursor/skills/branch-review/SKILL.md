@@ -89,8 +89,10 @@ Flag:
 Present findings first, ordered by severity. Tag each finding, missing test
 and refactoring item high, medium or low: high for serious correctness,
 data-loss or security problems; medium for other likely bugs, misleading
-behavior or docs, and missing tests for changed behavior; low for wording,
-style and optional refactors.
+behavior or docs, and changed behavior that no test exercises or where a
+likely regression with real consequences would pass the tests; low for
+wording, style, optional refactors, and tests that could be stronger, such
+as a contrived code change that no test catches.
 
 Use this structure:
 
@@ -114,8 +116,10 @@ branch diff. Do this even if the current title or description looks close.
 - Title: a concise, accurate summary of the committed change.
 - Description: follow `.gitlab/merge_request_templates/Default.md` and keep
   every section current (Motivation, Summary of changes, Behavior changes,
-  Testing, Automatic code review). Compare each section against the reviewed
-  diff. Look for stale claims: changes that were later reverted or reworked,
-  CI/test statements that no longer hold, and new commits not yet reflected.
-- Record that `/branch-review` was run in **Automatic code review**.
+  Risks & benefits with verdict, Known limitations, Testing, Automatic code
+  review). Compare each section against the reviewed diff. Look for stale
+  claims: changes that were later reverted or reworked, CI/test statements
+  that no longer hold, and new commits not yet reflected.
+- Record that `/branch-review` was run in **Automatic code review**,
+  including the model used and the reviewed commit.
 - If no merge request exists, say so and skip this step.

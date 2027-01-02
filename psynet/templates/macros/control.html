@@ -47,7 +47,10 @@
             if (!button) {
                 return;
             }
-            psynet.addPageEventListener(button, "click", function() {
+            psynet.addPageEventListener(button, "click", function(event) {
+                if (psynet.isCarryoverDoubleClick(event)) {
+                    return;
+                }
                 nextButtonState.handleClick();
             });
         });
@@ -56,6 +59,35 @@
     <button type="button" id="next-button" class="btn btn-primary btn-lg submit" disabled="true">
         {{ gettext("Next") }}
     </button>
+{% endmacro %}
+
+{% macro back_button(disabled=False) %}
+    {% if disabled %}
+        <button type="button" id="back-button" class="btn btn-outline-secondary btn-lg psynet-back-button" disabled>
+            {{ gettext("Back") }}
+        </button>
+    {% else %}
+        <script>
+            psynet.trial.onEvent("trialConstruct", function() {
+                let button = document.getElementById("back-button");
+                if (!button) {
+                    return;
+                }
+                psynet.addPageEventListener(button, "click", function(event) {
+                    if (psynet.isCarryoverDoubleClick(event) || !psynet.canGoBack()) {
+                        return;
+                    }
+                    psynet.captureSubmissionControlState();
+                    psynet.showSubmissionSpinner(button);
+                    psynet.goBack();
+                });
+            });
+        </script>
+
+        <button type="button" id="back-button" class="btn btn-outline-secondary btn-lg submit psynet-back-button">
+            {{ gettext("Back") }}
+        </button>
+    {% endif %}
 {% endmacro %}
 
 {% macro reset_button(params) %}
@@ -170,7 +202,12 @@
 
         psynet.trial.onEvent("trialConstruct", function() {
             document.querySelectorAll(".push-button").forEach(function(button) {
-                psynet.addPageEventListener(button, "click", function() {
+                psynet.addPageEventListener(button, "click", function(event) {
+                    {% if params.timed != true %}
+                    if (psynet.isCarryoverDoubleClick(event)) {
+                        return;
+                    }
+                    {% endif %}
                     pushButtonState.handleClick(button, button.id);
                 });
             });
@@ -1270,7 +1307,7 @@
         });
 
         let supportedPrompts = ["audio", "video"];
-        if (!supportedPrompts.includes(psynet.var.modular_page_components.prompt)) {
+        if (!supportedPrompts.includes(psynet.pageConfig.modular_page_components.prompt)) {
             $("#btn-record-play-prompt").hide();
             $("#btn-record-play-all").hide();
         }
@@ -1421,11 +1458,11 @@
         // the recording as unavailable and fails the trial instead.
         let legacyCaptureFailed = false;
         psynet.page.control.reportLegacyCaptureFailure = async function (blob) {
-            if (legacyCaptureFailed || psynet.var.asynchronousUploadSources || blob?.size > 0) return;
+            if (legacyCaptureFailed || psynet.pageState.asynchronousUploadSources || blob?.size > 0) return;
             legacyCaptureFailed = true;
             await psynet.handleTimelineTransitionFailure(
                 new Error("The recording could not be captured."),
-                psynet.var.recordingLabels?.capture_failed ||
+                psynet.pageConfig.recordingLabels?.capture_failed ||
                     "Your recording could not be captured. Please make sure your browser can access your camera or screen, then reload the page."
             );
         };
@@ -1454,7 +1491,7 @@
             psynet.trial.onEvent("trialConstruct", async () => {
                 try {
                     const capture = await psynet.getRecordingCapture();
-                    cameraStream = await capture.devices.acquireAnswer("camera", audioSettings, psynet.var.recordingLabels);
+                    cameraStream = await capture.devices.acquireAnswer("camera", audioSettings, psynet.pageConfig.recordingLabels);
                 } catch (error) {
                     psynet.log.warn(`Camera recording unavailable: ${error.message}`);
                 }
@@ -1469,8 +1506,8 @@
                     const capture = await psynet.getRecordingCapture();
                     // Only asynchronous uploads are size-limited; legacy uploads never were.
                     videoRecorder = new capture.RecordingClip(cameraStream, {
-                        maxBytes: psynet.var.asynchronousUploadSources
-                            ? psynet.var.asynchronousUploadMaxBytes : Infinity,
+                        maxBytes: psynet.pageState.asynchronousUploadSources
+                            ? psynet.pageConfig.asynchronousUploadMaxBytes : Infinity,
                     });
                     videoRecorder.stream = cameraStream;
                 }
@@ -1576,12 +1613,12 @@
             psynet.trial.onEvent("trialConstruct", async () => {
                 try {
                     const capture = await psynet.getRecordingCapture();
-                    const labels = psynet.var.recordingLabels;
+                    const labels = psynet.pageConfig.recordingLabels;
                     // The legacy path cannot submit without the recording.
                     screenStream = await capture.devices.acquireAnswer(
                         "screen",
                         false,
-                        psynet.var.asynchronousUploadSources
+                        psynet.pageState.asynchronousUploadSources
                             ? labels
                             : {...labels, answer: labels.answer_required, skip: null}
                     );
@@ -1594,8 +1631,8 @@
                 if (!recorderState.replayMode) {
                     const capture = await psynet.getRecordingCapture();
                     screenRecorder = new capture.RecordingClip(screenStream, {
-                        maxBytes: psynet.var.asynchronousUploadSources
-                            ? psynet.var.asynchronousUploadMaxBytes : Infinity,
+                        maxBytes: psynet.pageState.asynchronousUploadSources
+                            ? psynet.pageConfig.asynchronousUploadMaxBytes : Infinity,
                     });
                     screenRecorder.stream = screenStream;
                 }
@@ -1747,9 +1784,7 @@
     </style>
 
     <div id="slider-video-container">
-        <video id="slider-video" class="loader" width="{{ params.width }}" height="{{ params.height }}" style="visibility: hidden">
-            <source src="" type="video/{{ params.file_type }}"
-        </video>
+        <video id="slider-video" class="loader" preload="auto" playsinline width="{{ params.width }}" height="{{ params.height }}" style="visibility: hidden"></video>
     </div>
 
     <div id="slider-container">
@@ -1767,6 +1802,7 @@
     <script>
         let sliderVideoAnimationFrame = null;
         let sliderVideoActive = true;
+        let lastSliderVideoTime = null;
 
         function stopSliderVideoAnimation() {
             sliderVideoActive = false;
@@ -1786,8 +1822,14 @@
                 return;
             }
 
-            let slider_value = slider.value;
-            video.currentTime = slider_value * video.duration;
+            if (Number.isFinite(video.duration)) {
+                let targetTime = slider.value * video.duration;
+                // Reassigning currentTime every frame can prevent the seek from finishing.
+                if (targetTime !== lastSliderVideoTime) {
+                    video.currentTime = targetTime;
+                    lastSliderVideoTime = targetTime;
+                }
+            }
             sliderVideoAnimationFrame = window.requestAnimationFrame(updateVideoFromSlider);
         };
 

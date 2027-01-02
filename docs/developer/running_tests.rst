@@ -291,12 +291,31 @@ spec file needs no CI changes.
 
 Two more jobs cover the other browser projects, in the default mode:
 
-* ``playwright_e2e_browsers`` runs on every merge request, on Firefox and
-  WebKit, but only for the spec files listed in its ``PLAYWRIGHT_FILES``.
+* ``playwright_e2e_browsers`` normally runs on Firefox and WebKit for
+  the spec files listed in its ``PLAYWRIGHT_FILES``.
   Add a spec there when it covers behaviour that differs between browsers.
-* ``playwright_e2e_nightly`` runs every spec on ``firefox``, ``webkit``,
-  ``iphone``, ``android`` and ``ipad``, in three shards each. It runs only in
-  pipelines started by a schedule that sets ``NIGHTLY_E2E=1``.
+* ``playwright_e2e_nightly`` runs the full default-mode suite on ``firefox``,
+  ``webkit``, ``iphone``, ``android`` and ``ipad``, in three shards each.
+  The nightly schedule selects it with ``NIGHTLY_E2E=1``.
+
+Testing a nightly failure before merging
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For a fix such as a change to ``tests/playwright/psynetHarness.js``, add
+the ``run-nightly-playwright`` label when opening the merge request against
+``master``. If you add the label later, start a new merge request pipeline.
+The label applies only when at least one JavaScript file under
+``tests/playwright/`` changes and the only other edits are ``AGENTS.md``
+or ``changelog.d/*.md``. Otherwise normal CI applies.
+
+Look for 15 nightly jobs **instead of** the two Firefox and WebKit smoke
+jobs. Both Chromium modes and the three lightweight checks still run.
+Pytest, the combined test report and the docs build are skipped. The same
+selection applies on the merge train, which can reuse passing results for
+an identical tree.
+
+Browser-specific failures and mode tags
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 When a spec fails on one browser because of a known bug, mark it with
 ``test.fail(browserName === "...", "...")`` and link the issue, so the job
@@ -305,7 +324,7 @@ expects the test to fail every time, and a timeout does not count as a
 failure: when the bug makes the spec hang or fail only sometimes, use
 ``test.skip`` with the same condition and note instead.
 
-Both jobs also run ``node tests/playwright/check-mode-tags.js``, which fails if
+Playwright jobs run ``node tests/playwright/check-mode-tags.js``, which fails if
 any test is missing one of those tags. When adding a new lifecycle fixture,
 prefer ``@inplace-only`` unless the assertions adapt to both modes (as demos
 and ``managed_page_javascript`` do with ``@both``).
@@ -450,6 +469,14 @@ hold-resume POST without starving a waiter Redis subscribe. The
 default vs legacy *job* split is still in-place vs full reload
 (``inplace_timeline_transitions``), not Flask vs gunicorn.
 
+Specs still stop their own servers with ``stopExperiment`` in a ``finally``
+block. A test that times out may never get there, so an automatic fixture in
+``tests/playwright/fixtures.js`` also stops any server that
+``startExperiment`` started and nothing stopped, before the next test needs
+the port. Specs must therefore import ``test`` from
+``tests/playwright/fixtures.js``, not from ``@playwright/test``, and must not
+share one server between tests.
+
 Optional environment variables:
 
 - ``PSYNET_USE_LEGACY_DEBUG=1``: add ``--legacy`` to the debug command.
@@ -538,23 +565,23 @@ operate on the same database objects simultaneously. This can cause inconsistent
 and apparent logic errors. Processes to consider include:
 
 - 'Web' processes (invoked when a participant submits a response and/or navigates to a new page)
-- 'Clock' processes (in particular growing networks and checking barriers)
+- 'Clock' processes (in particular growing chains and checking barriers)
 - 'Worker' processes (e.g. asynchronous processing of an audio recording)
 
 The best way to avoid such errors is typically to add some database locking.
 In SQLAlchemy this is achieved using the ``.for_update`` method, which tells
 the database that certain rows should be left alone by other processes until the current
-process calls ``commit()``. For example, in the ``grow_network`` method we have the following:
+process calls ``commit()``. For example, in the ``grow_chain`` method we have the following:
 
 ::
 
-    network = (
-        TrialNetwork.query.with_for_update(of=[TrialNetwork, TrialNode])
+    chain = (
+        BaseChain.query.with_for_update(of=[BaseChain, TrialNode])
         .populate_existing()
-        .get(network_id)
+        .get(chain_id)
     )
 
-This logic means that noone can touch the selected network or its head node until
+This logic means that noone can touch the selected chain or its head node until
 the next ``commit()`` call.
 
 Note that we almost always combine ``with_for_update`` with ``.populate_existing``;

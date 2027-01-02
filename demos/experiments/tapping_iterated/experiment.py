@@ -258,7 +258,7 @@ class Exp(psynet.experiment.Experiment):
             propagate_failure=False,
             recruit_mode="n_participants",
             target_n_participants=TOTAL_NUM_PARTICIPANTS,
-            wait_for_networks=True,
+            wait_for_chains=True,
         ),
     )
 

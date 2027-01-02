@@ -62,7 +62,6 @@ def test_for_loop_stop_if_finishes_the_iteration_then_stops(
 ):
     timeline = Timeline(
         for_loop(
-            label="rounds",
             iterate_over=range(3),
             logic=lambda number: join(
                 InfoPage(f"Choose {number}", time_estimate=1),

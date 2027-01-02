@@ -167,7 +167,7 @@ trial_maker = GibbsTrialMaker(
     # such that no nodes are 'contaminated' by the failed trial. This is often desirable,
     # but if we want to make maximum use of participant trials, we can set propagate_failure=False.
     propagate_failure=False,
-    wait_for_networks=True,
+    wait_for_chains=True,
     sync_group_waiting_message="Waiting for the rest of your group",
     sync_group_newcomer_max_wait=300,
 )

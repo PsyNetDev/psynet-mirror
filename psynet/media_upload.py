@@ -57,6 +57,7 @@ from werkzeug.exceptions import (
 from . import deployment_info
 from .asset import LocalStorage
 from .db import transaction, with_transaction
+from .renames import RenamedKeys
 from .trial.record import Recording
 from .utils import (
     content_object_path,
@@ -252,7 +253,7 @@ def _reserve_recording(
     asset.input_path = None
     asset.recording_role = role
     asset.required_for_trial = required_for_trial
-    ancestors = asset.get_ancestors()
+    ancestors = RenamedKeys(asset.get_ancestors())
     if ancestors["participant"] != response.participant_id:
         raise ValueError("Recording and response must belong to the same participant.")
     db.session.add(response)
@@ -260,7 +261,7 @@ def _reserve_recording(
     asset.storage = storage
     asset.ensure_keys_and_paths()
     parent.assets[local_key] = asset
-    for kind in ("network", "node", "trial", "participant"):
+    for kind in ("chain", "node", "trial", "participant"):
         setattr(asset, f"{kind}_id", ancestors[kind])
     token = secrets.token_urlsafe(32)
     asset.upload_token_hash = hashlib.sha256(token.encode()).hexdigest()
@@ -765,6 +766,9 @@ def _recheck_trial_finalization(trial_id):
             trial_id,
             exc_info=True,
         )
+        from .experiment import _open_fast_finalize_window
+
+        _open_fast_finalize_window()
 
 
 def _process_recording(recording_id):
@@ -896,6 +900,7 @@ def _queue_received_recordings():
             label="media_upload",
             unique=True,
             timeout=_PROCESSING_JOB_TIMEOUT,
+            cpu_heavy=False,
         ).enqueue()
 
 

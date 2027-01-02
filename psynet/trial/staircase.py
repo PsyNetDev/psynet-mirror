@@ -4,9 +4,10 @@ from typing import Callable, Literal, Optional, Sequence, Type, Union
 from sqlalchemy import Boolean, Column, Float, Integer, String
 
 from ..field import PythonObject
+from ..renames import renamed_arguments, renamed_classes
 from ..sync import LateAction
 from ..utils import NoArgumentProvided, get_args
-from .chain import ChainNetwork, ChainNode, ChainTrial, ChainTrialMaker
+from .chain import Chain, ChainNode, ChainTrial, ChainTrialMaker
 
 # Overview #############################################################################################################
 
@@ -146,7 +147,7 @@ class GeometricStaircaseTrial(ChainTrial):
         return {"parameter": self.node.parameter}
 
 
-class GeometricStaircaseChain(ChainNetwork):
+class GeometricStaircaseChain(Chain):
     start_parameter = Column(PythonObject)
     max_reversals_per_chain = Column(Integer)
     mean_reversal_score = Column(Float)
@@ -189,19 +190,25 @@ class GeometricStaircaseTrialMaker(ChainTrialMaker):
     one staircase before starting the next; ``chain_order`` (default
     ``"random"``) chooses the order of the staircases. See
     ``demos/experiments/staircase_pitch_discrimination``.
+    Set ``check_performance_at_end=False`` for tasks that accept runs with no
+    reversal-based threshold estimate; this also skips ``min_passing_score``
+    and ``max_passing_score``.
     """
 
     @property
-    def default_network_class(self):
+    def default_chain_class(self):
         return GeometricStaircaseChain
 
+    @renamed_arguments(
+        network_class="chain_class",
+    )
     def __init__(
         self,
         *,
         id_,
         trial_class: Type[GeometricStaircaseTrial],
         node_class: Type[GeometricStaircaseNode],
-        network_class: Type["GeometricStaircaseChain"] = None,
+        chain_class: Type["GeometricStaircaseChain"] = None,
         start_nodes: Union[callable, list],
         max_nodes_per_chain: int,
         max_reversals_per_chain: Optional[int] = None,
@@ -209,6 +216,7 @@ class GeometricStaircaseTrialMaker(ChainTrialMaker):
         chain_order="random",
         interleave_chains: bool = False,
         balance_across_chains=None,
+        check_performance_at_end: bool = True,
         min_passing_score: Optional[float] = None,
         max_passing_score: Optional[float] = None,
         expected_trials_per_participant: Optional[int | str] = None,
@@ -235,7 +243,7 @@ class GeometricStaircaseTrialMaker(ChainTrialMaker):
             id_=id_,
             trial_class=trial_class,
             node_class=node_class,
-            network_class=network_class,
+            chain_class=chain_class,
             chain_type="within",
             target_n_participants=target_n_participants,
             n_participants_completion=n_participants_completion,
@@ -255,7 +263,7 @@ class GeometricStaircaseTrialMaker(ChainTrialMaker):
             sync_group_waiting_message=sync_group_waiting_message,
             sync_group_newcomer_max_wait=sync_group_newcomer_max_wait,
             max_nodes_per_chain=max_nodes_per_chain,
-            check_performance_at_end=True,
+            check_performance_at_end=check_performance_at_end,
             check_performance_every_trial=False,
             block_order=block_order,
             chain_order=chain_order,
@@ -307,3 +315,6 @@ class GeometricStaircaseTrialMaker(ChainTrialMaker):
             return None
         else:
             return mean(scores)
+
+
+__getattr__ = renamed_classes(__name__, {"ChainNetwork": "Chain"})

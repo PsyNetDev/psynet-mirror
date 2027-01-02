@@ -1,16 +1,20 @@
-"""Static trial assignment built on one-node networks.
+"""Static trial assignment built on one-node chains.
 
 Static trial makers expose nodes as their public assignment candidates while
-reusing chain-network availability and capacity checks internally. Experiment
+reusing chain availability and capacity checks internally. Experiment
 authors customize node eligibility with ``custom_node_filter`` and ranking with
-``select_node``; network adaptation remains an implementation detail.
+``select_node``; chain adaptation remains an implementation detail.
 """
 
+import logging
 from typing import Callable, List, Literal, Optional, Sequence, Union
 
+from flask import has_app_context
+
+from psynet.renames import renamed_classes
 from psynet.trial.chain import (
     Candidate,
-    ChainNetwork,
+    Chain,
     ChainNode,
     ChainTrial,
     ChainTrialMaker,
@@ -18,7 +22,14 @@ from psynet.trial.chain import (
 )
 
 from ..sync import LateAction
-from ..utils import NoArgumentProvided, get_logger, is_method_overridden
+from ..timeline import Page, _log_waiting_for_the_server, join
+from ..utils import (
+    NoArgumentProvided,
+    call_function_with_context,
+    get_config,
+    get_logger,
+    is_method_overridden,
+)
 
 logger = get_logger()
 
@@ -67,6 +78,45 @@ class StaticTrial(ChainTrial):
 
     def show_trial(self, experiment, participant):
         raise NotImplementedError
+
+
+def _layout_key(trial, page, experiment, participant):
+    """Return the layout key of ``trial``'s ``page``, rendering it only once per trial.
+
+    A page without ``#main-body`` has the key ``""``, which matches nothing.
+    """
+    if trial.layout_key is None:
+        page._pre_render_once()
+        html = page.render(experiment, participant, partial_mode=True)
+        trial.layout_key = page.layout_key(html, experiment, participant) or ""
+    return trial.layout_key
+
+
+def _same_layout(trial, page, following, following_page, experiment, participant):
+    """Whether ``following``'s page has the same layout as ``trial``'s, warning if not.
+
+    The browser shows a trial in advance inside the current page's HTML,
+    JavaScript and ``page_config``, so a trial whose page differs in any of
+    these waits for the server instead.
+    """
+    if not has_app_context() and None in (trial.layout_key, following.layout_key):
+        # Pages can only be rendered in the experiment's app, as in a request.
+        return False
+    first_comparison = following.layout_key is None
+    key = _layout_key(trial, page, experiment, participant)
+    if key and key == _layout_key(following, following_page, experiment, participant):
+        return True
+    if not first_comparison:
+        return False
+    logger.warning(
+        "Trial maker %r: the page of the trial at position %i has different "
+        "HTML, JavaScript or page_config from the one at position %i, so it can't be shown in advance and waits for the server. "
+        "Put what changes between trials in the page's contents.",
+        following.trial_maker_id,
+        following.position,
+        trial.position,
+    )
+    return False
 
 
 class StaticTrialMaker(ChainTrialMaker):
@@ -125,14 +175,16 @@ class StaticTrialMaker(ChainTrialMaker):
         (e.g. large media assets) that are not available on the deployed server.
 
     expected_trials_per_participant
-        Expected number of trials that each participant will complete.
+        Expected number of trials that each participant will complete, not
+        counting repeat trials: the ``n_repeat_trials`` are added on top.
         This is used for timeline/progress estimation purposes.
         This can either be an integer, or the string ``"n_nodes"``,
         which will be read as referring to the number of nodes in ``nodes``.
 
     max_trials_per_participant
-        Maximum number of trials that each participant may complete (optional);
-        once this number is reached, the participant will move on
+        Maximum number of trials that each participant may complete (optional),
+        not counting repeat trials, which follow once it is reached.
+        Once this number is reached, the participant will move on
         to the next stage in the timeline.
         This can either be an integer, or the string ``"n_nodes"``,
         which will be read as referring to the number of nodes in ``nodes``.
@@ -203,7 +255,8 @@ class StaticTrialMaker(ChainTrialMaker):
 
     check_performance_every_trial
         If ``True``, the participant's performance
-        is evaluated after each trial.
+        is evaluated after each trial, or after the trials chosen by
+        :meth:`~psynet.trial.main.TrialMaker.should_check_performance_after`.
         Defaults to ``False``.
         See :meth:`~psynet.trial.main.TrialMaker.performance_check`
         for implementing performance checks.
@@ -244,6 +297,50 @@ class StaticTrialMaker(ChainTrialMaker):
         The message and time limits of the trial maker's own sync-group
         waits; see :class:`~psynet.trial.main.TrialMaker`.
 
+    prepare_trials_in_advance
+        If ``True``, keep each participant's next ``n_upcoming_trials``
+        trials created, in order, ahead of the one they are on, and send
+        each trial page with the contents of those trials. A
+        :class:`~psynet.page.JSPage` then shows the next trial as soon as
+        the participant answers, without waiting for the server; see
+        :doc:`/code/trials/keeping_a_task_on_one_page`. Other trial pages,
+        such as built-in prompts and controls, carry the next trials' pages
+        rendered in advance, which the browser swaps in as the participant
+        answers. Any trial page, such as one with an
+        :class:`~psynet.modular_page.AudioPrompt`, also lists the files of
+        the next trials' pages (their media and
+        :attr:`~psynet.timeline.Page.prefetch_urls`), which the browser
+        downloads while the participant works on the current trial; see
+        :ref:`showing_the_next_trials_without_waiting`. All of this needs
+        in-place timeline transitions, which are on by default. The response
+        timeout counts from when the server first sends each trial's page;
+        once one times out, the participant's trials waiting their turn
+        fail with it. As trials are prepared ahead,
+        ``participant.module_state.block`` can be the block of a trial
+        waiting its turn; read a trial's own block from ``trial.block``.
+        Nodes are selected (``custom_node_filter``, ``select_node`` and the
+        node order) when the trials are created, ``n_upcoming_trials``
+        answers early, so selection can't adapt to the participant's last
+        few answers. Likewise, the next trials' pages are built, with
+        ``show_trial``, before the earlier trials are answered: if a trial's
+        page shows something that earlier answers change, the browser
+        replaces the page shown in advance with the server's once the server
+        replies, so the participant briefly sees the old version. Repeat
+        trials are prepared once every main trial is answered. With
+        ``check_performance_every_trial``, the next trials' files still
+        download early, but the trial after a checked trial waits for the server's check.
+        Can't be combined with ``sync_group_type``.
+        Defaults to ``False``.
+
+    n_upcoming_trials
+        With ``prepare_trials_in_advance``, how many trials are kept created
+        ahead of the current one, and how many of their contents or rendered
+        pages each trial page carries (default = 2). The
+        participant can be up to one more than this many answers ahead of the
+        server, and this many trials' files are downloaded early. Each extra
+        trial makes every trial request build one more page, so raise it only
+        if large files need longer to download.
+
     Attributes
     ----------
 
@@ -251,8 +348,9 @@ class StaticTrialMaker(ChainTrialMaker):
         How often to check for trials that have timed out, in seconds (default = 30).
         Users are invited to override this.
 
-    response_timeout_sec : float
-        How long until a trial's response times out, in seconds (default = 300)
+    response_timeout_sec : float or None
+        How long until a trial's response times out, in seconds (default = 300),
+        or ``None`` for no limit
         (i.e. how long PsyNet will wait for the participant's response to a trial).
         This is a lower bound on the actual timeout
         time, which depends on when the timeout daemon next runs,
@@ -268,15 +366,15 @@ class StaticTrialMaker(ChainTrialMaker):
         which in turn depends on :attr:`~psynet.trial.main.TrialMaker.check_timeout_interval_sec`.
         Users are invited to override this.
 
-    network_query : sqlalchemy.orm.Query
-        An SQLAlchemy query for retrieving all networks owned by the current trial maker.
-        Can be used for operations such as the following: ``self.network_query.count()``.
+    chain_query : sqlalchemy.orm.Query
+        An SQLAlchemy query for retrieving all chains owned by the current trial maker.
+        Can be used for operations such as the following: ``self.chain_query.count()``.
 
-    n_networks : int
-        Returns the number of networks owned by the trial maker.
+    n_chains : int
+        Returns the number of chains owned by the trial maker.
 
-    networks : list
-        Returns the networks owned by the trial maker.
+    chains : list
+        Returns the chains owned by the trial maker.
 
     performance_threshold : float
         Threshold for the built-in performance check chosen by ``performance_check_type``,
@@ -321,10 +419,21 @@ class StaticTrialMaker(ChainTrialMaker):
         sync_group_also_leave: Optional[Sequence[str]] = None,
         sync_group_waiting_message=None,
         sync_group_newcomer_max_wait: Optional[float] = None,
+        prepare_trials_in_advance: bool = False,
+        n_upcoming_trials: int = 2,
     ):
         _reject_removed_balance_argument(
             "balance_across_nodes", balance_across_nodes, "node_order"
         )
+        if prepare_trials_in_advance and sync_group_type:
+            # The group's trials are chosen together, one at a time.
+            raise ValueError(
+                "prepare_trials_in_advance=True can't be combined with sync_group_type."
+            )
+        self.prepare_trials_in_advance = prepare_trials_in_advance
+        if n_upcoming_trials < 1:
+            raise ValueError("n_upcoming_trials must be at least 1.")
+        self.n_upcoming_trials = n_upcoming_trials
 
         assert isinstance(expected_trials_per_participant, (int, float, str))
         if isinstance(expected_trials_per_participant, str):
@@ -357,7 +466,8 @@ class StaticTrialMaker(ChainTrialMaker):
                 raise ValueError(
                     f"expected_trials_per_participant ({expected_trials_per_participant}) "
                     f"may not exceed len(nodes) ({len(nodes)}) "
-                    "unless allow_repeated_nodes = True."
+                    "unless allow_repeated_nodes = True. Don't count repeat "
+                    "trials, which n_repeat_trials adds on top."
                 )
             # We used to set chains_per_experiment to len(nodes) here, but this is
             # problematic if the nodes are generated from a function, because that
@@ -397,7 +507,7 @@ class StaticTrialMaker(ChainTrialMaker):
             id_=id_,
             start_nodes=nodes,
             trial_class=trial_class,
-            network_class=StaticNetwork,
+            chain_class=StaticChain,
             node_class=StaticNode,
             recruit_mode=recruit_mode,
             target_n_participants=target_n_participants,
@@ -416,7 +526,7 @@ class StaticTrialMaker(ChainTrialMaker):
             ),
             block_order=block_order,
             chain_order=node_order,
-            allow_revisiting_networks_in_across_chains=allow_repeated_nodes,
+            allow_revisiting_chains=allow_repeated_nodes,
             check_performance_at_end=check_performance_at_end,
             check_performance_every_trial=check_performance_every_trial,
             fail_trials_on_premature_exit=fail_trials_on_premature_exit,
@@ -433,6 +543,224 @@ class StaticTrialMaker(ChainTrialMaker):
             sync_group_waiting_message=sync_group_waiting_message,
             sync_group_newcomer_max_wait=sync_group_newcomer_max_wait,
         )
+
+    def prepare_trial(self, experiment, participant):
+        if not self.prepare_trials_in_advance:
+            return super().prepare_trial(experiment, participant)
+        trials = self.get_participant_trials(participant)
+        waiting = [t for t in trials if not t.complete and not t.failed]
+        # As without preparation, failed trials are replaced: they don't count
+        # towards the limit, and their nodes can be chosen again.
+        kept = [t for t in trials if not t.failed]
+        failed_chains = {t.network_id for t in trials if t.failed} - {
+            t.network_id for t in kept
+        }
+        state = participant.module_state
+        state.participated_chains = [
+            n for n in state.participated_chains if n not in failed_chains
+        ]
+        new_trials, status = self._prepare_trials(
+            experiment,
+            participant,
+            n_existing=len(kept),
+            n_wanted=self._n_prepared_trials - len(waiting),
+        )
+        waiting += new_trials
+        if waiting:
+            return waiting[0], "available"
+        return None, status
+
+    def _trials_to_check(self, participant):
+        trials = super()._trials_to_check(participant)
+        if not self.prepare_trials_in_advance:
+            return trials
+        # Without the trials prepared ahead, as if they didn't exist yet.
+        return [t for t in trials if t.complete or t.failed]
+
+    @property
+    def _n_prepared_trials(self):
+        """The trial on screen and the ones its page carries."""
+        return self.n_upcoming_trials + 1
+
+    def _prepare_trials(self, experiment, participant, n_existing, n_wanted):
+        """Create up to ``n_wanted`` of the participant's next trials, in the order that they will take them.
+
+        Stops early if node selection has to wait, for example for a busy node;
+        :meth:`prepare_trial` prepares more once these trials are done.
+        Returns the new trials and the status that ended preparation.
+        """
+        trials = []
+        status = "exit"
+        while len(trials) < n_wanted and (
+            self.max_trials_per_participant is None
+            or n_existing + len(trials) < self.max_trials_per_participant
+        ):
+            trial, status = super().prepare_trial(experiment, participant)
+            if trial is None:
+                break
+            trials.append(trial)
+            # Selection skips nodes once their trials are finalized, which
+            # trials waiting their turn aren't yet.
+            participated = participant.module_state.participated_chains
+            if trial.network_id not in participated:
+                participated.append(trial.network_id)
+        if trials:
+            logger.debug(
+                "Prepared %i trials for participant %i.", len(trials), participant.id
+            )
+        return trials, status
+
+    def _prepare_repeat_trial(self, experiment, participant):
+        if not self.prepare_trials_in_advance:
+            return super()._prepare_repeat_trial(experiment, participant)
+        # The main trials are all answered by now, as prepare_trial only
+        # gives up once none is waiting, so repeats are drawn from them all.
+        waiting = [
+            t
+            for t in self.get_participant_trials(participant)
+            if t.is_repeat_trial and not t.complete and not t.failed
+        ]
+        while len(waiting) < self._n_prepared_trials:
+            trial, _ = super()._prepare_repeat_trial(experiment, participant)
+            if trial is None:
+                break
+            waiting.append(trial)
+        if waiting:
+            return waiting[0], "available"
+        return None, "exit"
+
+    def _check_trials_shown_in_advance(self, participant):
+        """Fail a test if the participant's trial pages were compared but none matched.
+
+        Trials get a layout key once their pages are compared, so a pair of
+        consecutive trials with keys, but none with the same key, means no
+        trial could be shown in advance. A pair separated by a page between
+        trials, which isn't compared, can still pass the check.
+        """
+        keys = [
+            trial.layout_key
+            for trial in self.get_participant_trials(participant)
+            if not trial.failed
+        ]
+        compared = [
+            (a, b) for a, b in zip(keys, keys[1:]) if a is not None and b is not None
+        ]
+        assert not compared or any(a and a == b for a, b in compared), (
+            f"Trial maker {self.id!r} prepares trials in advance, but each "
+            "trial's page had different HTML, JavaScript or page_config from the "
+            "previous one's, so none could be shown in advance. Put what changes "
+            "between trials in the page's contents, which its JSPage module's "
+            "update() receives; the server log names the trials. A picture in the "
+            "page's HTML makes every trial's page different. Pages other than "
+            "JSPage are sent rendered instead and aren't checked."
+        )
+
+    def _may_run_ahead_after(self, trial, experiment, participant):
+        """Whether the next trial's page may be shown before the server has ``trial``'s answer."""
+        # Feedback and a performance check that may fail the participant
+        # come between the trials.
+        return not (
+            self._checks_performance_after(experiment, participant, trial)
+            or trial.gives_feedback(experiment, participant)
+        )
+
+    @staticmethod
+    def _swappable(page):
+        """Whether a rendered copy of ``page`` can be swapped in, with its answer sent in the background."""
+        reason = page._cannot_be_left_early_because()
+        if reason is not None:
+            _log_waiting_for_the_server("after", page, reason, logging.INFO)
+            return False
+        reason = page._cannot_be_rendered_early_because()
+        if reason is not None:
+            _log_waiting_for_the_server("before showing", page, reason, logging.INFO)
+            return False
+        return True
+
+    def _upcoming(self, trial, page, experiment, participant):
+        # Without in-place transitions each reply reloads the page, which would
+        # drop the answers given ahead and the files downloaded early.
+        if not self.prepare_trials_in_advance or not get_config().get(
+            "inplace_timeline_transitions"
+        ):
+            return None, None
+        # A page that can be adopted as a predicted page gets a layout key,
+        # even if its own feedback stops it from showing later trials. Other
+        # pages get the rendered pages of the next trials, which the browser
+        # swaps in as each trial is answered.
+        page._pre_render_once()
+        adoptable = page._show_in_advance()
+        swappable = not adoptable and self._swappable(page)
+        shown = [] if adoptable or swappable else None
+        media = {}
+        ahead = shown is not None and self._may_run_ahead_after(
+            trial, experiment, participant
+        )
+        trial_class = self.trial_class
+        upcoming = (
+            trial_class.query.filter(
+                trial_class.participant_id == participant.id,
+                trial_class.trial_maker_id == self.id,
+                trial_class.id > trial.id,
+                trial_class.complete.isnot(True),
+                trial_class.failed.isnot(True),
+            )
+            .order_by(trial_class.id)
+            .limit(self.n_upcoming_trials)
+            .all()
+        )
+        previous = trial
+        for following in upcoming:
+            between = join(
+                call_function_with_context(
+                    self.show_after_trial,
+                    experiment=experiment,
+                    participant=participant,
+                    trial=previous,
+                )
+            )
+            previous = following
+            pages = join(
+                call_function_with_context(
+                    following.show_trial,
+                    experiment=experiment,
+                    participant=participant,
+                    trial_maker=self,
+                    trial=following,
+                )
+            )
+            for elt in between + pages:
+                if isinstance(elt, Page):
+                    # As before the page is shown, as it may set its contents.
+                    elt._pre_render_once()
+                    for media_type, urls in elt.prefetch_urls.items():
+                        known = media.setdefault(media_type, [])
+                        known.extend(url for url in urls if url not in known)
+            next_page = pages[0] if not between and len(pages) == 1 else None
+            ahead = (
+                ahead
+                and isinstance(next_page, Page)
+                and next_page.render_in_advance
+                and (
+                    next_page._show_in_advance()
+                    and _same_layout(
+                        trial, page, following, next_page, experiment, participant
+                    )
+                    if adoptable
+                    else self._swappable(next_page)
+                )
+            )
+            if ahead:
+                next_page._page_key = following._page_key
+                if next_page.time_estimate is None:
+                    # As the trial's page maker gives the page it shows.
+                    next_page.time_estimate = following._get_trial_time_estimate(self)
+                if swappable:
+                    next_page._rendered_in_advance = True
+                shown.append(next_page)
+                ahead = self._may_run_ahead_after(following, experiment, participant)
+        # A JSPage needs the list, even if empty, to show the page itself.
+        return (shown if adoptable else shown or None), media
 
     def _selection_hook_overrides(self):
         return [
@@ -506,7 +834,7 @@ class StaticTrialMaker(ChainTrialMaker):
         """Narrow the database query that finds candidate nodes.
 
         Override this to remove nodes in SQL rather than in Python. ``query``
-        selects each node's ``self.network_class`` joined to the node
+        selects each node's ``self.chain_class`` joined to the node
         (``self.node_class``) and already applies PsyNet's built-in checks.
         Add conditions with ``query.filter(...)``, typically on columns of your
         node class (``self.node_class`` is always ``StaticNode``, so use your
@@ -524,7 +852,7 @@ class StaticTrialMaker(ChainTrialMaker):
         reverse), then by balancing when ``node_order="balanced"`` (the
         default), then randomly. The default ``select_node`` takes the first
         node in that order. Expressions may use columns of your node class
-        (e.g. ``ColorNode.difficulty``) and ``self.network_class``. Planned
+        (e.g. ``ColorNode.difficulty``) and ``self.chain_class``. Planned
         node orders (``"listed"`` or a function) cannot be combined with this
         hook. Defining it stops balanced selection from giving simultaneous
         requests different nodes, so they may share the top-ranked node.
@@ -537,10 +865,10 @@ class StaticTrialMaker(ChainTrialMaker):
     def _candidate_priority(self, participant, experiment):
         return self.node_priority(participant, experiment)
 
-    def _candidate_value(self, network):
-        if network.head is None:
-            raise RuntimeError(f"Static network {network.id} has no head node.")
-        return network.head
+    def _candidate_value(self, chain):
+        if chain.head is None:
+            raise RuntimeError(f"Static chain {chain.id} has no head node.")
+        return chain.head
 
     def _hook_is_overridden(self, method_name):
         """Return whether this trial maker or its class overrides ``method_name``."""
@@ -562,15 +890,13 @@ class StaticTrialMaker(ChainTrialMaker):
         ):
             # This helper validates what the deprecated filter returned, and
             # names custom_network_filter in any error it raises.
-            filtered_networks = self._apply_deprecated_network_filter(
+            filtered_chains = self._apply_deprecated_network_filter(
                 chains,
                 participant,
                 replacement_method="custom_node_filter",
             )
             filtered_nodes = [
-                network.head
-                for network in filtered_networks
-                if network.head is not None
+                chain.head for chain in filtered_chains if chain.head is not None
             ]
         else:
             filtered_nodes = self.custom_node_filter(nodes, participant, experiment)
@@ -581,24 +907,24 @@ class StaticTrialMaker(ChainTrialMaker):
         )
 
     def _build_candidates(self, discovered_chains, participant, experiment):
-        """Build internal records exposing nodes without losing their networks."""
+        """Build internal records exposing nodes without losing their chains."""
 
         nodes = self._filter_eligible_candidates(
             discovered_chains,
             participant=participant,
             experiment=experiment,
         )
-        networks_by_head_id = {
+        chains_by_head_id = {
             chain.head_id: chain for chain in discovered_chains if chain.head_id
         }
         try:
             return [
-                Candidate(value=node, network=networks_by_head_id[node.id])
+                Candidate(value=node, chain=chains_by_head_id[node.id])
                 for node in nodes
             ]
         except KeyError as error:
             raise RuntimeError(
-                f"Static candidate node {error.args[0]} has no discovered network."
+                f"Static candidate node {error.args[0]} has no discovered chain."
             ) from error
 
     def custom_node_filter(self, nodes, participant, experiment):
@@ -668,14 +994,14 @@ class StaticTrialMaker(ChainTrialMaker):
     def _selection_to_node(self, selection):
         return selection
 
-    def _candidate_network_id(self, value):
+    def _candidate_chain_id(self, value):
         return value.network_id
 
     def _start_nodes_param_name(self) -> str:
         return "nodes"
 
 
-class StaticNetwork(ChainNetwork):
+class StaticChain(Chain):
     nodes_can_spawn = False
 
 
@@ -685,3 +1011,8 @@ class StaticNode(ChainNode):
 
     def create_definition_from_seed(self, seed, experiment, participant):
         return None
+
+
+__getattr__ = renamed_classes(
+    __name__, {"ChainNetwork": "Chain", "StaticNetwork": "StaticChain"}
+)

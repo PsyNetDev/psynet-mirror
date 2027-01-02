@@ -16,7 +16,10 @@ test("missing answer expires and the unaffected imitation chain completes @inpla
     await completeInitialGateway(p);
     for (let trial = 0; trial < 3; trial += 1) {
       if (trial === 2) {
-        await expect(p.locator("#main-body")).toContainText("Watch the previous recording.");
+        // The intact chain may still be preparing this trial's stimulus.
+        await expect(p.locator("#main-body")).toContainText("Watch the previous recording.", {
+          timeout: 90000
+        });
         const video = p.locator("video#prompt");
         await expect.poll(() => video.evaluate(el => el.readyState >= 2)).toBe(true);
         await waitForNextEnabled(p,30000);
@@ -41,7 +44,7 @@ test("missing answer expires and the unaffected imitation chain completes @inpla
         await p.locator("#next-button").click();
       }
     }
-    // The fixture also checks persisted failure/finalization, separate networks,
+    // The fixture also checks persisted failure/finalization, separate chains,
     // skipped analysis of missing media, and the ordinary 2/3 performance score.
     await expect(p.locator("#main-body")).toContainText("Chain checks passed.", {timeout:60000});
     expect(uploads).toBe(3);

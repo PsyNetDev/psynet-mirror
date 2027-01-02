@@ -72,7 +72,7 @@ Check operational health:
   `"sync_group"` errors are expected; see
   `deploy/reference/troubleshooting`);
 - participant counts move as expected;
-- trial, module, and network tables grow coherently;
+- trial, module, and chain tables grow coherently;
 - assets are not missing from the deployed environment;
 - resource usage or queue behavior is not obviously stalled;
 - after the last participant, the async job backlog drains: `psynet export

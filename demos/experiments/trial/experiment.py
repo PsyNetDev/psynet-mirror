@@ -35,8 +35,8 @@ class RateTrial(Trial):
 
 word_ratings = Module(
     "word_ratings",
+    # Randomly sample three words from the word list.
     for_loop(
-        label="Randomly sample three words from the word list",
         iterate_over=lambda: random.sample(WORDS, 3),
         logic=lambda word: RateTrial.cue(
             {

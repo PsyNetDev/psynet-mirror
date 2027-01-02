@@ -138,6 +138,7 @@ test("players steer snakes in snake_live, eat food, crash and come back, and fin
       new RegExp(`${escaped}: [1-9]\\d* food`),
       { timeout: STEP_TIMEOUT_MS }
     );
+    await expect(second.locator("#snake-scores .snake-sticker")).toHaveCount(2);
     await checkLayoutAndScreenshot(second, "snake_live_board");
 
     // A reloaded page draws the game as it stands.
