@@ -82,6 +82,9 @@ def test_run_simulate_writes_only_audit_export_and_marks_present(tmp_path, monke
     _run_simulate(DummyCtx())
 
     export = audit_dir / "simulate" / "analysis" / "simulated_export"
+    assert list(export.parent.glob(".simulated_export*")) == []
+    # The audit packet is shared, so the export gets ordinary permissions.
+    assert export.stat().st_mode == (export / "database").stat().st_mode
     assert (export / "database" / "AnimalTrial.csv").is_file()
     assert not stale.exists()
     assert not (experiment / "data" / "simulated_data").exists()

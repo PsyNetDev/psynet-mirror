@@ -4243,7 +4243,7 @@ def _check_export_path(path, overwrite):
             err=True,
         )
     if not overwrite:
-        if not _stdin_is_interactive():
+        if not (_stdin_is_interactive() and _stderr_is_interactive()):
             raise click.ClickException(
                 f"{path} already exists. Pass --overwrite to replace the whole "
                 "folder, or choose a new or empty folder."
@@ -5197,6 +5197,11 @@ def _confirm_deployment(question):
 def _stdin_is_interactive():
     """Return whether stdin is a terminal, so the user can answer a prompt."""
     return sys.stdin.isatty()
+
+
+def _stderr_is_interactive():
+    """Return whether stderr is a terminal, so the user can see a prompt there."""
+    return sys.stderr.isatty()
 
 
 def _confirm_destroy_with_pending_jobs(
@@ -6619,9 +6624,8 @@ def _run_simulate(ctx, n_bots=None):
 
     export_path = resolve_audit_artifact_path(SIMULATED_EXPORT_PATH)
     ctx.invoke(test__local, n_bots=n_bots)
-    staging = Path(
-        tempfile.mkdtemp(prefix=".simulated_export.", dir=export_path.parent)
-    )
+    temporary = tempfile.mkdtemp(prefix=".simulated_export.", dir=export_path.parent)
+    staging = Path(temporary, "export")
     try:
         ctx.invoke(
             export__local,
@@ -6633,7 +6637,7 @@ def _run_simulate(ctx, n_bots=None):
             raise click.ClickException(f"Simulate produced no files in {staging}.")
         _replace_directory(staging, export_path)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(temporary, ignore_errors=True)
     click.echo(f"Simulated export: {export_path}")
     mark_audit_artifact_present(SIMULATED_EXPORT_PATH)
 

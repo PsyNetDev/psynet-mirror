@@ -168,10 +168,13 @@ def run_export(tmp_path, monkeypatch):
         "psynet.command_line._fetch_ssh_pending_async_jobs_for_export", Mock()
     )
 
-    def run(*args, command=export__local, answer=None):
+    def run(*args, command=export__local, answer=None, errors_to_file=False):
         started.reset_mock()
         monkeypatch.setattr(
             "psynet.command_line._stdin_is_interactive", lambda: answer is not None
+        )
+        monkeypatch.setattr(
+            "psynet.command_line._stderr_is_interactive", lambda: not errors_to_file
         )
         result = CliRunner().invoke(command, [str(arg) for arg in args], input=answer)
         # "--path" settles whether the export may start, so nothing precedes it.
@@ -231,10 +234,13 @@ def test_export_asks_before_overwriting_a_folder(
     assert result.output == ""
     assert export["overwrite"] is True
 
-    result, export = run_export(*args, command=command)
-    assert result.exit_code == 1
-    assert "Pass --overwrite" in result.output
-    assert export is None
+    # Nobody could answer the question, or see it.
+    for unseen in ({"answer": None}, {"answer": "y\n", "errors_to_file": True}):
+        result, export = run_export(*args, command=command, **unseen)
+        assert result.exit_code == 1
+        assert "Overwrite it?" not in result.output
+        assert "Pass --overwrite" in result.output
+        assert export is None
 
 
 def test_export_warns_about_files_it_does_not_recognize(run_export, full_folder):

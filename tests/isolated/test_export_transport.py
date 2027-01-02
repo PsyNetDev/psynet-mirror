@@ -1,6 +1,7 @@
 """Tests for client-side export transport, hydration, and identity checks."""
 
 import hashlib
+import os
 import subprocess
 import sys
 import zipfile
@@ -351,19 +352,98 @@ def test_publishing_deletes_a_read_only_previous_export(tmp_path):
     assert list(destination.iterdir()) == []
 
 
-def test_a_previous_export_that_cannot_be_deleted_is_reported(tmp_path, caplog):
-    staging = tmp_path / "staging"
-    staging.mkdir()
-    destination = tmp_path / "data"
-    destination.mkdir()
+@pytest.fixture
+def previous_export(tmp_path):
+    """An export at ``data``, and a newer one to publish over it."""
+    (tmp_path / "staging").mkdir()
+    (tmp_path / "staging" / "manifest.json").write_text("new")
+    database = tmp_path / "data" / "database"
+    database.mkdir(parents=True)
+    for name in ("a.csv", "b.csv", "c.csv"):
+        (database / name).write_text("old")
+    return tmp_path / "data"
 
-    with patch(
-        "psynet.export.client.shutil.rmtree", side_effect=[None, PermissionError]
-    ):
-        publish_export(str(staging), str(destination), overwrite=True)
+
+def _fail_to_delete(name, error, times):
+    """Patch ``os.unlink`` to raise ``error`` the first ``times`` times for ``name``."""
+    unlink = os.unlink
+    errors = [error] * times
+
+    def fake_unlink(path, **kwargs):
+        if os.path.basename(path) == name and errors:
+            raise errors.pop()
+        unlink(path, **kwargs)
+
+    return patch("os.unlink", fake_unlink)
+
+
+def test_a_file_that_cannot_be_deleted_is_reported_and_the_rest_deleted(
+    tmp_path, caplog, previous_export
+):
+    with _fail_to_delete("b.csv", PermissionError, times=100):
+        publish_export(str(tmp_path / "staging"), str(previous_export), overwrite=True)
 
     (displaced,) = tmp_path.glob(".data.superseded-*")
-    assert f"Could not delete {displaced}" in caplog.text
+    assert [p.name for p in displaced.rglob("*.csv")] == ["b.csv"]
+    assert f"Could not delete all of {displaced}" in caplog.text
+    assert (previous_export / "manifest.json").read_text() == "new"
+
+
+def test_files_that_vanish_while_being_deleted_are_ignored(
+    tmp_path, caplog, previous_export
+):
+    # On exFAT drives, macOS deletes "._name" itself when "name" is deleted.
+    unlink = os.unlink
+
+    def unlink_twice(path, **kwargs):
+        unlink(path, **kwargs)
+        if str(path).endswith(".csv"):
+            raise FileNotFoundError(path)
+
+    with patch("os.unlink", unlink_twice):
+        publish_export(str(tmp_path / "staging"), str(previous_export), overwrite=True)
+
+    assert list(tmp_path.iterdir()) == [previous_export]
+    assert "Could not delete" not in caplog.text
+
+
+def test_interrupting_the_final_deletion_still_finishes_it(tmp_path, previous_export):
+    with _fail_to_delete("b.csv", KeyboardInterrupt, times=1):
+        with pytest.raises(KeyboardInterrupt):
+            publish_export(
+                str(tmp_path / "staging"), str(previous_export), overwrite=True
+            )
+
+    assert list(tmp_path.iterdir()) == [previous_export]
+    assert (previous_export / "manifest.json").read_text() == "new"
+
+
+@pytest.mark.parametrize(
+    "before, same_group, after",
+    [
+        (0o750, True, 0o750),
+        (0o750, False, 0o700),
+        (0o755, False, 0o755),
+        (0o705, False, 0o705),
+    ],
+)
+def test_publishing_never_opens_an_export_to_another_group(
+    tmp_path, previous_export, before, same_group, after
+):
+    staging = tmp_path / "staging"
+    staging.chmod(0o755)
+    group = staging.stat().st_gid
+    if not same_group:
+        others = {group + 1} if os.geteuid() == 0 else set(os.getgroups()) - {group}
+        if not others:
+            pytest.skip("Needs a second group.")
+        group = min(others)
+    os.chown(previous_export, -1, group)
+    previous_export.chmod(before)
+
+    publish_export(str(staging), str(previous_export), overwrite=True)
+
+    assert previous_export.stat().st_mode & 0o777 == after
 
 
 def test_publishing_replaces_the_destination_atomically(tmp_path):

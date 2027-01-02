@@ -43,7 +43,7 @@ import stat
 import subprocess
 import tempfile
 import zipfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -341,15 +341,19 @@ def _delete_folder(folder) -> None:
     try:
         for path, _, _ in os.walk(folder):
             if not os.access(path, os.W_OK | os.X_OK):
-                os.chmod(path, stat.S_IRWXU)
-        shutil.rmtree(folder)
-    except OSError as exc:
-        logger.warning(
-            "Could not delete %s (%s). It may hold participant data, so delete it "
-            "yourself.",
-            folder,
-            exc,
-        )
+                with suppress(OSError):
+                    os.chmod(path, stat.S_IRWXU)
+        shutil.rmtree(folder, ignore_errors=True)
+    except KeyboardInterrupt:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    finally:
+        if os.path.exists(folder):
+            logger.warning(
+                "Could not delete all of %s. It may hold participant data, so "
+                "delete it yourself.",
+                folder,
+            )
 
 
 #: Names PsyNet writes at the top level of an export, plus macOS's ``.DS_Store``.
@@ -414,7 +418,11 @@ def publish_export(
         # Keep a private folder private, as exports hold participant data.
         # Only remove permissions: the new folder may have another group.
         mode = stat.S_IMODE(staging.stat().st_mode)
-        shared_mode = mode & target.stat().st_mode | stat.S_IRWXU
+        old = target.stat()
+        allowed = old.st_mode
+        if staging.stat().st_gid != old.st_gid:  # Treat the new group as others.
+            allowed &= ~stat.S_IRWXG | (allowed & stat.S_IRWXO) << 3
+        shared_mode = mode & allowed | stat.S_IRWXU
         if shared_mode != mode:
             staging.chmod(shared_mode)
         if rotate_history is not None:
