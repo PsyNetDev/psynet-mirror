@@ -1939,6 +1939,7 @@ module.exports = {
   installTimelineHoldReleaseProbeOnContext,
   startTimelineHoldSocketTracker,
   readTimelineHoldReleaseProbe,
+  waitForAnswersSent,
   waitForHeldParticipantToResume,
   silenceTimelineHoldSafetyPoll,
   silenceTimelineHoldSafetyPollState,

@@ -1,0 +1,121 @@
+const path = require("path");
+const { test, expect } = require("./fixtures");
+
+const {
+  clickNextAndWait,
+  completeInitialGateway,
+  waitForAnswersSent,
+  waitForTimelinePageReady,
+  withExperiment
+} = require("./psynetHarness");
+
+const TIMEOUT_MS = 60000;
+
+const scrollPosition = (page) => page.evaluate(() => Math.round(window.scrollY));
+
+async function waitForTitle(page, title) {
+  await expect(page.locator("#title")).toHaveText(title, { timeout: TIMEOUT_MS });
+  await waitForTimelinePageReady(page, TIMEOUT_MS);
+}
+
+const SCROLLED = 500;
+
+async function scrollDown(page) {
+  await page.evaluate(
+    (top) => window.scrollTo({ top, behavior: "instant" }),
+    SCROLLED
+  );
+  expect(await scrollPosition(page)).toBe(SCROLLED);
+}
+
+// Playwright's click() scrolls the button into view first, and a page's height
+// can still settle after it is ready, so press buttons from mid-page instead.
+async function press(page, selector) {
+  const button = page.locator(selector);
+  await expect(button).toBeEnabled({ timeout: TIMEOUT_MS });
+  await button.evaluate((element) => element.click());
+}
+
+test("new pages open at the top and other updates don't scroll", { tag: "@both" }, async ({
+  page,
+  context
+}) => {
+  const experimentDir = path.resolve("tests/playwright/experiments/scroll_position");
+
+  await withExperiment(page, context, experimentDir, async (experimentPage) => {
+    await completeInitialGateway(experimentPage);
+
+    await test.step("a new page opens at the top, even after following an anchor", async () => {
+      await waitForTitle(experimentPage, "First page");
+      await experimentPage.locator("#jump").click();
+      await expect.poll(() => scrollPosition(experimentPage)).toBeGreaterThan(300);
+      await clickNextAndWait(experimentPage, TIMEOUT_MS);
+      await waitForTitle(experimentPage, "Second page");
+      expect(await scrollPosition(experimentPage)).toBe(0);
+    });
+
+    await test.step("a wait leaves the page where it is, and the next page opens at the top", async () => {
+      await scrollDown(experimentPage);
+      await press(experimentPage, "#next-button");
+      const held = await experimentPage.waitForFunction(
+        () =>
+          document.body.classList.contains("timeline-held") && {
+            title: document.getElementById("title").textContent,
+            position: Math.round(window.scrollY)
+          },
+        null,
+        { timeout: TIMEOUT_MS }
+      );
+      expect(await held.jsonValue()).toEqual({ title: "Second page", position: SCROLLED });
+      await waitForTitle(experimentPage, "Page after the wait");
+      expect(await scrollPosition(experimentPage)).toBe(0);
+    });
+
+    await test.step("a rejected answer leaves the page where it is", async () => {
+      await scrollDown(experimentPage);
+      await clickNextAndWait(experimentPage, TIMEOUT_MS);
+      await waitForTitle(experimentPage, "Choice page");
+      await experimentPage.locator("#wrong").check();
+      await scrollDown(experimentPage);
+      await press(experimentPage, "#next-button");
+      await expect(experimentPage.locator("#alert-message")).toHaveText(
+        "Please choose the other option."
+      );
+      await experimentPage.locator("#alert-button").click();
+      expect(await scrollPosition(experimentPage)).toBe(SCROLLED);
+    });
+
+    await test.step("a page can still scroll itself as it opens", async () => {
+      await experimentPage.locator("#right").check();
+      await clickNextAndWait(experimentPage, TIMEOUT_MS);
+      await waitForTitle(experimentPage, "Page that scrolls itself");
+      await expect(experimentPage.locator("#target")).toBeInViewport();
+      await expect(experimentPage.locator("#title")).not.toBeInViewport();
+    });
+
+    await test.step("a page that shows the next trial itself stays where it is", async () => {
+      await scrollDown(experimentPage);
+      await clickNextAndWait(experimentPage, TIMEOUT_MS);
+      await waitForTitle(experimentPage, "Trial one");
+      expect(await scrollPosition(experimentPage)).toBe(0);
+      await scrollDown(experimentPage);
+      const inPlace = await experimentPage.evaluate(
+        () => window.psynetTemplateData.flags.inplaceTimelineTransitions
+      );
+      await press(experimentPage, "#answer");
+      await waitForTitle(experimentPage, "Trial two");
+      // The trial is shown before the server's reply updates the rest of the page.
+      await waitForAnswersSent(experimentPage, TIMEOUT_MS);
+      if (inPlace) {
+        expect(await scrollPosition(experimentPage)).toBe(SCROLLED);
+      }
+    });
+
+    await test.step("the page after the trials opens at the top", async () => {
+      await scrollDown(experimentPage);
+      await press(experimentPage, "#answer");
+      await waitForTitle(experimentPage, "Last page");
+      expect(await scrollPosition(experimentPage)).toBe(0);
+    });
+  });
+});

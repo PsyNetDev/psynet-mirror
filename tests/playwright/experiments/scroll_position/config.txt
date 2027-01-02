@@ -1,0 +1,10 @@
+[Config]
+title = Scroll position
+description = Test experiment for the scroll position when pages change.
+contact_email_on_error = test@example.com
+organization_name = PsyNet
+
+recruiter = generic
+currency = $
+wage_per_hour = 12.0
+inplace_timeline_transitions = true
