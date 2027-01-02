@@ -325,12 +325,13 @@ def test_publishing_replaces_the_destination_atomically(tmp_path):
     staging.mkdir()
     (staging / "manifest.json").write_text("new")
     destination = tmp_path / "exports" / "latest"
-    destination.mkdir(parents=True)
+    destination.mkdir(parents=True, mode=0o700)
     (destination / "manifest.json").write_text("old")
 
     published = publish_export(str(staging), str(destination), overwrite=True)
 
     assert Path(published) == destination
+    assert destination.stat().st_mode & 0o777 == 0o700
     assert (destination / "manifest.json").read_text() == "new"
     assert not staging.exists()
     assert list(tmp_path.joinpath("exports").iterdir()) == [destination]

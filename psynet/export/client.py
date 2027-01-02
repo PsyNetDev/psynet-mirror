@@ -39,6 +39,7 @@ import csv
 import json
 import os
 import shutil
+import stat
 import subprocess
 import zipfile
 from dataclasses import dataclass
@@ -383,6 +384,10 @@ def publish_export(
         if rotate_history is not None:
             rotated = rotate_history(str(target))
         elif overwrite:
+            # Keep a private folder private, as exports hold participant data.
+            # Only remove permissions: the new folder may have another group.
+            shared_mode = staging.stat().st_mode & target.stat().st_mode
+            staging.chmod(stat.S_IMODE(shared_mode) | stat.S_IRWXU)
             displaced = target.with_name(f".{target.name}.superseded-{os.getpid()}")
             shutil.rmtree(displaced, ignore_errors=True)
             target.rename(displaced)

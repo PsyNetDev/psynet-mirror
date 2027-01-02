@@ -297,6 +297,19 @@ def test_export_through_a_link_replaces_the_linked_folder(
     assert export["path"] == str(full_folder.resolve())
 
 
+def test_files_that_appear_in_the_folder_during_an_export_are_kept(
+    tmp_path, monkeypatch, full_folder
+):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(click.Abort):
+        _run_remote_export(
+            Mock(), _StreamedResponse(content=_export_zip()), path=str(full_folder)
+        )
+
+    assert (full_folder / "manifest.json").read_text() == "old"
+
+
 @pytest.mark.parametrize("status_code", [200, 500])
 def test_overwriting_replaces_the_folder_only_if_the_export_succeeds(
     status_code, tmp_path, monkeypatch, full_folder
