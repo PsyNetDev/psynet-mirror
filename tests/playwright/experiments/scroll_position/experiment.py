@@ -9,14 +9,14 @@ from markupsafe import Markup
 
 import psynet.experiment
 from psynet.modular_page import ModularPage, RadioButtonControl
-from psynet.page import InfoPage, JSPage
+from psynet.page import InfoPage, JSPage, WaitPage
 from psynet.timeline import AsyncCodeBlock, FailedValidation, Timeline
 
 
 def long_html(title):
     return Markup(
-        "<h1 id='title'>{title}</h1><a id='jump' href='#target'>Skip ahead</a>"
-        "{filler}<h2 id='target'>Further down</h2>{filler}"
+        "<div><h1 id='title'>{title}</h1><a id='jump' href='#target'>Skip ahead</a>"
+        "{filler}<h2 id='target'>Further down</h2>{filler}</div>"
     ).format(title=title, filler=Markup("<p>Filler paragraph.</p>") * 30)
 
 
@@ -72,5 +72,9 @@ class Exp(psynet.experiment.Experiment):
         ),
         trial("Trial one"),
         trial("Trial two"),
+        long_page("Page before the waiting pages"),
+        # As when a loop shows a waiting page again until something is ready.
+        WaitPage(3, content=long_html("Waiting page")),
+        WaitPage(3, content=long_html("Next waiting page")),
         long_page("Last page"),
     )

@@ -2317,11 +2317,17 @@
       await psynet.deactivateTimelineFragmentLifecycle();
       let fragment = psynet.prepareTimelineFragment(payload);
       await psynet.preloadTimelineFragmentAssets(fragment);
+      // A loop can show a waiting page again every few seconds.
+      let stillWaiting =
+        document.getElementById("wait-page") !== null &&
+        fragment.template.content.querySelector("#wait-page") !== null;
       psynet.commitTimelineFragment(fragment);
-      // Start the new page at the top, as a reload would. Before its scripts
-      // run, so that they can still scroll or focus something. "instant"
-      // overrides Bootstrap's smooth scrolling.
-      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      if (!stillWaiting) {
+        // Start the new page at the top, as a reload would. Before its scripts
+        // run, so that they can still scroll or focus something. "instant"
+        // overrides Bootstrap's smooth scrolling.
+        window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      }
       try {
         await psynet.activateTimelineFragmentLifecycle();
       } catch (error) {

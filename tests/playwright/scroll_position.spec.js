@@ -44,9 +44,13 @@ test("new pages open at the top and other updates don't scroll", { tag: "@both" 
 
   await withExperiment(page, context, experimentDir, async (experimentPage) => {
     await completeInitialGateway(experimentPage);
+    await waitForTitle(experimentPage, "First page");
+    // Otherwise every new page is a reload, which opens at the top.
+    const inPlace = await experimentPage.evaluate(
+      () => window.psynetTemplateData.flags.inplaceTimelineTransitions
+    );
 
     await test.step("a new page opens at the top, even after following an anchor", async () => {
-      await waitForTitle(experimentPage, "First page");
       await experimentPage.locator("#jump").click();
       await expect.poll(() => scrollPosition(experimentPage)).toBeGreaterThan(300);
       await clickNextAndWait(experimentPage, TIMEOUT_MS);
@@ -99,9 +103,6 @@ test("new pages open at the top and other updates don't scroll", { tag: "@both" 
       await waitForTitle(experimentPage, "Trial one");
       expect(await scrollPosition(experimentPage)).toBe(0);
       await scrollDown(experimentPage);
-      const inPlace = await experimentPage.evaluate(
-        () => window.psynetTemplateData.flags.inplaceTimelineTransitions
-      );
       await press(experimentPage, "#answer");
       await waitForTitle(experimentPage, "Trial two");
       // The trial is shown before the server's reply updates the rest of the page.
@@ -112,8 +113,21 @@ test("new pages open at the top and other updates don't scroll", { tag: "@both" 
     });
 
     await test.step("the page after the trials opens at the top", async () => {
-      await scrollDown(experimentPage);
       await press(experimentPage, "#answer");
+      await waitForTitle(experimentPage, "Page before the waiting pages");
+      expect(await scrollPosition(experimentPage)).toBe(0);
+    });
+
+    await test.step("a waiting page opens at the top, and the next one stays where it is", async () => {
+      await scrollDown(experimentPage);
+      await press(experimentPage, "#next-button");
+      await waitForTitle(experimentPage, "Waiting page");
+      expect(await scrollPosition(experimentPage)).toBe(0);
+      await scrollDown(experimentPage);
+      await waitForTitle(experimentPage, "Next waiting page");
+      if (inPlace) {
+        expect(await scrollPosition(experimentPage)).toBe(SCROLLED);
+      }
       await waitForTitle(experimentPage, "Last page");
       expect(await scrollPosition(experimentPage)).toBe(0);
     });
