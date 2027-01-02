@@ -388,7 +388,9 @@ def publish_export(
             target.rename(displaced)
 
     try:
-        # This fails if the target is a file or a folder that isn't empty.
+        # Finder adds this file to folders that people open. Anything else in the
+        # target, or a target that is itself a file, makes os.replace fail.
+        (target / ".DS_Store").unlink(missing_ok=True)
         os.replace(str(staging), str(target))
     except (OSError, KeyboardInterrupt) as exc:
         previous = displaced or (Path(rotated) if rotated else None)

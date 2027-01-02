@@ -361,6 +361,7 @@ def test_publishing_fills_an_empty_destination_folder(tmp_path):
     (staging / "manifest.json").write_text("new")
     destination = tmp_path / "empty"
     destination.mkdir()
+    (destination / ".DS_Store").touch()
 
     publish_export(str(staging), str(destination))
 

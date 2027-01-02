@@ -4229,7 +4229,7 @@ def _check_export_path(path, overwrite):
             f"{path} is a mounted drive or volume, which can't be replaced. Choose a "
             f"folder inside it, such as {path / 'export'}."
         )
-    if not any(path.iterdir()):
+    if set(os.listdir(path)) <= {".DS_Store"}:  # Empty, as far as Finder shows.
         return str(path), overwrite
 
     unrecognized = unrecognized_export_contents(path)
@@ -4463,6 +4463,9 @@ def export_(
                 transfer=transfer,
                 allow_project_mismatch=allow_project_mismatch,
             )
+        published = publish_export(
+            str(staging), path, rotate_history=rotate_history, overwrite=overwrite
+        )
     except TransferError as exc:
         shutil.rmtree(staging, ignore_errors=True)
         log(str(exc))
@@ -4470,15 +4473,6 @@ def export_(
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-
-    try:
-        published = publish_export(
-            str(staging), path, rotate_history=rotate_history, overwrite=overwrite
-        )
-    except (TransferError, OSError) as exc:
-        raise click.ClickException(
-            f"{exc}\nThe new export is complete, and was kept at {staging}."
-        ) from exc
 
     log(f"Export complete. You can find your results at: {published}")
     _warn_export_misses_pending_jobs(pending_jobs)

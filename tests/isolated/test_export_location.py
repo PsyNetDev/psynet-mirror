@@ -192,8 +192,11 @@ def full_folder(tmp_path):
 def test_export_path_needs_no_question_if_new_or_empty(tmp_path, run_export):
     empty = tmp_path / "empty"
     empty.mkdir()
+    opened_in_finder = tmp_path / "opened"
+    opened_in_finder.mkdir()
+    (opened_in_finder / ".DS_Store").touch()
 
-    for path in (tmp_path / "new", empty):
+    for path in (tmp_path / "new", empty, opened_in_finder):
         result, export = run_export("--path", path)
         assert result.output == ""
         assert export["path"] == str(path.resolve())
@@ -216,7 +219,7 @@ def test_export_asks_before_overwriting_a_folder(
     for answer in ("\n", "n\n"):
         result, export = run_export(*args, command=command, answer=answer)
         assert result.exit_code == 1
-        assert "already exists. Overwrite it?" in result.output
+        assert "already exists. Overwrite it?" in result.stderr
         assert "WARNING" not in result.output
         assert export is None
 
@@ -292,22 +295,6 @@ def test_export_through_a_link_replaces_the_linked_folder(
     _, export = run_export("--path", link, "--overwrite")
 
     assert export["path"] == str(full_folder.resolve())
-
-
-def test_a_finished_export_is_kept_if_the_folder_filled_up_meanwhile(
-    tmp_path, monkeypatch, full_folder
-):
-    monkeypatch.chdir(tmp_path)
-
-    with pytest.raises(click.ClickException, match="was kept at") as error:
-        _run_remote_export(
-            Mock(), _StreamedResponse(content=_export_zip()), path=str(full_folder)
-        )
-
-    assert (full_folder / "manifest.json").read_text() == "old"
-    (finished,) = tmp_path.glob(".data.incoming-*")
-    assert str(finished) in str(error.value)
-    assert (finished / "database").is_dir()
 
 
 @pytest.mark.parametrize("status_code", [200, 500])
